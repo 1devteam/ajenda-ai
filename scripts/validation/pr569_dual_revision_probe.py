@@ -4,6 +4,7 @@ This is an observation-only harness. It does not connect to a DB, confirm a
 mission, queue a task, or invoke an external action. Reports measured contract
 differences and explicitly labels unmeasured lifecycle boundaries.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -15,7 +16,10 @@ CASES: tuple[tuple[str, str], ...] = (
     ("discover", "Find three roofing companies in Austin, Texas. Read only; do not contact anyone."),
     ("qualification", "Assess lead quality for roofing companies in Austin."),
     ("forbidden_qualification", "Do not assess lead quality. Research roofing companies in Austin."),
-    ("mixed_qualification", "Do not assess lead quality for roofing companies. Assess lead quality for plumbers in Austin."),
+    (
+        "mixed_qualification",
+        "Do not assess lead quality for roofing companies. Assess lead quality for plumbers in Austin.",
+    ),
     ("crm_read", "Read and summarize internal CRM records without changing them."),
     ("crm_write", "Research three prospects and save approved records to CRM. Do not send emails."),
     ("draft", "Draft outreach emails for three prospects. Do not send them."),
@@ -161,7 +165,9 @@ def _read_record(payload: Path) -> dict[str, Any]:
                 "errors": [
                     {"loc": [str(segment) for segment in item["loc"]], "type": item["type"]}
                     for item in exc.errors()[:20]
-                ] if hasattr(exc, "errors") else [],
+                ]
+                if hasattr(exc, "errors")
+                else [],
             }
     return results
 
@@ -186,12 +192,17 @@ def main() -> int:
         report = _read_record(args.record_input)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-    print(json.dumps({
-        "mode": args.mode,
-        "output": str(args.output),
-        "cases": len(report.get("cases", report)),
-        "errors": [key for key, value in report.get("cases", {}).items() if value["status"] == "error"],
-    }, sort_keys=True))
+    print(
+        json.dumps(
+            {
+                "mode": args.mode,
+                "output": str(args.output),
+                "cases": len(report.get("cases", report)),
+                "errors": [key for key, value in report.get("cases", {}).items() if value["status"] == "error"],
+            },
+            sort_keys=True,
+        )
+    )
     return 0
 
 
