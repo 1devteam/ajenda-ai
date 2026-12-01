@@ -7,7 +7,7 @@ interpreter's source-derived contracts. Providers are supplied explicitly.
 
 from __future__ import annotations
 
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -20,7 +20,7 @@ class FeedbackContext(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: int = Field(default=1, ge=1, le=1)
+    schema_version: Literal[1] = 1
     instruction: str = Field(min_length=1, max_length=8000)
     pass_number: int = Field(ge=2, le=3)
     intent: MissionIntent
@@ -38,7 +38,7 @@ class FeedbackProposal(BaseModel):
     outcome_hints: tuple[str, ...] = Field(default=(), max_length=10)
     source_text: str | None = Field(default=None, max_length=500)
     evidence_concept_id: str | None = Field(default=None, max_length=120)
-    grants_execution_authority: bool = Field(default=False)
+    grants_execution_authority: Literal[False] = False
 
 
 @runtime_checkable
