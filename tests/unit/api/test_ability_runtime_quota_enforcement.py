@@ -206,7 +206,7 @@ def test_launch_task_records_mission_and_task_quota_before_queueing() -> None:
     assert snapshot["intent"]["interpretation_passes"]
 
 
-test_ability_launch_diagnostic_failure_does_not_block_approved_action -> None:
+def test_ability_launch_diagnostic_failure_does_not_block_approved_action() -> None:
     from backend.domain.execution_task import ExecutionTask
     from backend.domain.mission import Mission
 
