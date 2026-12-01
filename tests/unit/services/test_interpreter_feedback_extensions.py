@@ -1,4 +1,5 @@
 """Contract and behavior proof for opt-in interpreter feedback providers."""
+
 from __future__ import annotations
 
 import pytest
