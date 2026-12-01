@@ -118,7 +118,7 @@ def _collect_feedback(
     intent: MissionIntent,
     selection: SemanticSelection,
     providers: tuple[FeedbackProvider, ...],
-) -> frozenset[str]:
+) -> tuple[frozenset[str], tuple[str, ...]]:
     """Validate builtin and opt-in providers before passing hints to the core."""
 
     context = FeedbackContext(
@@ -140,14 +140,18 @@ def _collect_feedback(
         proposals.append(proposal)
     merged: set[str] = set()
     provider_ids: set[str] = set()
+    contributing: set[str] = set()
     for proposal in proposals:
         if proposal.provider_id in provider_ids:
             raise FeedbackContractError("feedback_duplicate_provider")
         provider_ids.add(proposal.provider_id)
-        merged.update(validated_hints(proposal, context=context))
-    # Providers may repeat an already accepted hint on later passes; resolved
-    # outcomes must not schedule redundant re-interpretation or create cycles.
-    return frozenset(merged.difference(intent.requested_outcomes))
+        candidate_hints = validated_hints(proposal, context=context)
+        novel = candidate_hints.difference(intent.requested_outcomes)
+        if novel:
+            contributing.add(proposal.provider_id)
+            merged.update(novel)
+    # Providers may repeat already accepted hints without causing cycles.
+    return frozenset(merged), tuple(sorted(contributing))
 
 
 def interpret_with_semantic_feedback(
@@ -208,7 +212,7 @@ def interpret_with_semantic_feedback(
             validate_job_bindings=False,
         )
         try:
-            hints = _collect_feedback(
+            hints, contributor_ids = _collect_feedback(
                 instruction=instruction,
                 pass_number=pass_number,
                 intent=current,
@@ -257,6 +261,7 @@ def interpret_with_semantic_feedback(
                 requested_outcomes=tuple(candidate.requested_outcomes),
                 concept_ids=next_selection.concepts,
                 feedback_hints=tuple(sorted(hints)),
+                feedback_provider_ids=contributor_ids,
                 decision="rejected" if rejection else "accepted",
                 reason=rejection or "new_semantic_information",
             )
