@@ -6,9 +6,16 @@ No job selection, execution authority, persistence, or failure evaluation lives 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from backend.services.mission_composition.contracts import InterpretationPassTrace, MissionIntent
+from backend.services.mission_composition.interpretation.feedback_contract import (
+    FeedbackContext,
+    FeedbackContractError,
+    FeedbackProposal,
+    FeedbackProvider,
+    validated_hints,
+)
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 
@@ -81,6 +88,65 @@ def _semantic_outcome_feedback(
     return frozenset()
 
 
+def _builtin_qualification_proposal(context: FeedbackContext) -> FeedbackProposal:
+    """Preserve the existing grounded qualification behavior as default provider."""
+
+    hints = _semantic_outcome_feedback(
+        context.instruction,
+        context.semantic_selection,
+        context.intent,
+    )
+    normalized = normalize_concept_text(context.instruction)
+    source = next(
+        (term for term in ("lead quality", "qualification") if term in normalized),
+        None,
+    )
+    return FeedbackProposal(
+        provider_id="builtin.qualification",
+        provider_version="1.0.0",
+        outcome_hints=tuple(sorted(hints)),
+        source_text=source if hints else None,
+        evidence_concept_id="qualification" if hints else None,
+    )
+
+
+def _collect_feedback(
+    *,
+    instruction: str,
+    pass_number: int,
+    intent: MissionIntent,
+    selection: SemanticSelection,
+    providers: tuple[FeedbackProvider, ...],
+) -> frozenset[str]:
+    """Validate builtin and opt-in providers before passing hints to the core."""
+
+    context = FeedbackContext(
+        instruction=instruction,
+        pass_number=pass_number,
+        intent=intent.model_copy(deep=True),
+        semantic_selection=selection.model_copy(deep=True),
+    )
+    proposals: list[FeedbackProposal] = [_builtin_qualification_proposal(context)]
+    for provider in providers:
+        # Each provider receives an independent snapshot. Mutating one snapshot
+        # cannot alter the accepted intent or influence another provider.
+        provider_context = context.model_copy(deep=True)
+        try:
+            raw = provider.propose(provider_context)
+            proposal = FeedbackProposal.model_validate(raw)
+        except Exception as exc:
+            raise FeedbackContractError("feedback_provider_failure") from exc
+        proposals.append(proposal)
+    merged: set[str] = set()
+    provider_ids: set[str] = set()
+    for proposal in proposals:
+        if proposal.provider_id in provider_ids:
+            raise FeedbackContractError("feedback_duplicate_provider")
+        provider_ids.add(proposal.provider_id)
+        merged.update(validated_hints(proposal, context=context))
+    return frozenset(merged)
+
+
 def interpret_with_semantic_feedback(
     instruction: str,
     *,
@@ -88,6 +154,7 @@ def interpret_with_semantic_feedback(
     spelling_enabled: bool | None = None,
     fuzzy_enabled: bool | None = None,
     semantic_selection: SemanticSelection | None = None,
+    feedback_providers: Iterable[FeedbackProvider] = (),
 ) -> MissionIntent:
     """Interpret, revisit grounded unresolved meaning, and stop at convergence.
 
@@ -125,6 +192,7 @@ def interpret_with_semantic_feedback(
     seen = {(tuple(current.requested_outcomes), tuple(selection.concepts))}
     stop_reason = "converged"
     initial_conflicts = selection.conflicts
+    providers = tuple(feedback_providers)
     for pass_number in range(2, _MAX_INTERPRETATION_PASSES + 1):
         # The lattice consumes candidate meaning without checking for jobs that
         # cannot exist until the interpreter has finished.
@@ -136,7 +204,26 @@ def interpret_with_semantic_feedback(
             tenant_override_conflicts=initial_conflicts,
             validate_job_bindings=False,
         )
-        hints = _semantic_outcome_feedback(instruction, next_selection, current)
+        try:
+            hints = _collect_feedback(
+                instruction=instruction,
+                pass_number=pass_number,
+                intent=current,
+                selection=next_selection,
+                providers=providers,
+            )
+        except (FeedbackContractError, ValueError) as exc:
+            history.append(
+                InterpretationPassTrace(
+                    pass_number=pass_number,
+                    requested_outcomes=tuple(current.requested_outcomes),
+                    concept_ids=next_selection.concepts,
+                    decision="rejected",
+                    reason="feedback_contract_rejected",
+                )
+            )
+            stop_reason = "rejected"
+            break
         concepts_changed = set(next_selection.concepts) != set(selection.concepts)
         if not hints and not concepts_changed:
             break
