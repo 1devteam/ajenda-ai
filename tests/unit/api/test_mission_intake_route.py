@@ -163,6 +163,55 @@ def test_mission_intake_creates_tenant_owned_mission_without_queueing_runtime_wo
     coordinator_cls.assert_not_called()
 
 
+def test_mission_intake_diagnostic_failure_does_not_block_valid_structured_mission() -> None:
+    tenant_id = uuid.uuid4()
+    mission_id = uuid.uuid4()
+    payload = _valid_payload()
+    app = _build_app(tenant_id)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    repo = MagicMock()
+    repo.add.return_value = _persisted_mission(tenant_id=tenant_id, mission_id=mission_id, payload=payload)
+    quota_svc = MagicMock()
+
+    with (
+        patch("backend.api.routes.mission.MissionRepository", return_value=repo),
+        patch(
+            "backend.services.mission_composition.interpretation.entrypoint.build_objective_interpretation_snapshot",
+            side_effect=ValueError("synthetic diagnostic failure"),
+        ),
+        patch("backend.api.routes.mission.QuotaEnforcementService", return_value=quota_svc),
+        patch("backend.api.routes.mission.ExecutionTaskRepository") as task_repo_cls,
+        patch("backend.api.routes.mission.MissionExecutor") as executor_cls,
+        patch("backend.api.routes.mission.ExecutionCoordinator") as coordinator_cls,
+    ):
+        response = client.post("/v1/missions", json=payload)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["mission_id"] == str(mission_id)
+    assert body["tenant_id"] == str(tenant_id)
+    assert body["objective"] == payload["objective"]
+    assert body["status"] == "planned"
+    assert body["compliance_category"] == "operational"
+    assert body["jurisdiction"] == "US-ALL"
+    assert body["intake"]["success_criteria"] == payload["success_criteria"]
+    assert body["intake"]["constraints"] == payload["constraints"]
+    assert body["intake"]["priority"] == "high"
+    assert body["intake"]["approval_required"] is True
+    assert body["intake"]["budget_limits"] == payload["budget_limits"]
+    quota_svc.check_and_record_mission_creation.assert_called_once_with(tenant_id)
+    created_mission = repo.add.call_args.args[0]
+    assert created_mission.tenant_id == str(tenant_id)
+    assert created_mission.metadata_json[MISSION_INTAKE_METADATA_KEY]["allowed_tools"] == ["crm", "analytics"]
+    assert "objective_interpretation" not in created_mission.metadata_json[MISSION_INTAKE_METADATA_KEY]
+    assert created_mission.metadata_json[MISSION_INTAKE_METADATA_KEY]["allowed_actions"] == payload["allowed_actions"]
+    assert created_mission.metadata_json[MISSION_INTAKE_METADATA_KEY]["constraints"] == payload["constraints"]
+    task_repo_cls.assert_not_called()
+    executor_cls.assert_not_called()
+    coordinator_cls.assert_not_called()
+
+
 def test_mission_intake_resolves_tenant_aliases_without_granting_actions() -> None:
     tenant_id = uuid.uuid4()
     mission_id = uuid.uuid4()

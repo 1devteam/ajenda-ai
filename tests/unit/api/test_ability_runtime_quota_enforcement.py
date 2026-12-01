@@ -206,6 +206,50 @@ def test_launch_task_records_mission_and_task_quota_before_queueing() -> None:
     assert snapshot["intent"]["interpretation_passes"]
 
 
+def test_ability_launch_diagnostic_failure_does_not_block_approved_action() -> None:
+    from backend.domain.execution_task import ExecutionTask
+    from backend.domain.mission import Mission
+
+    tenant_id = uuid.uuid4()
+    mission_id = uuid.uuid4()
+    task_id = uuid.uuid4()
+    db = MagicMock()
+    queue = MagicMock()
+    request = _authorized_request()
+    body = AbilityTaskCreate(action="sales.research", input={"lead": {"company": "Acme"}})
+
+    def _assign_ids(obj: object) -> None:
+        if isinstance(obj, Mission):
+            obj.id = mission_id
+        elif isinstance(obj, ExecutionTask):
+            obj.id = task_id
+
+    db.add.side_effect = _assign_ids
+
+    quota_svc = MagicMock()
+    coordinator = MagicMock()
+    coordinator.queue_task.return_value = CoordinationResult(ok=True, task_id=task_id, state="queued")
+
+    with (
+        patch("backend.api.routes.ability_runtime.QuotaEnforcementService", return_value=quota_svc),
+        patch(
+            "backend.services.mission_composition.interpretation.entrypoint.build_objective_interpretation_snapshot",
+            side_effect=ValueError("synthetic diagnostic failure"),
+        ),
+        patch("backend.api.routes.ability_runtime.ExecutionCoordinator", return_value=coordinator),
+        patch("backend.api.routes.ability_runtime._resolve_runtime_authority", return_value=(None, None)),
+    ):
+        launch_task(body=body, request=request, tenant_id=tenant_id, db=db, queue=queue)
+
+    quota_svc.check_tenant_active.assert_called_once_with(tenant_id)
+    quota_svc.check_and_record_mission_creation.assert_called_once_with(tenant_id)
+    quota_svc.check_and_record_task_creation.assert_called_once_with(tenant_id)
+    coordinator.queue_task.assert_called_once()
+    created_missions = [call.args[0] for call in db.add.call_args_list if isinstance(call.args[0], Mission)]
+    assert len(created_missions) == 1
+    assert created_missions[0].metadata_json["objective_interpretation"] is None
+
+
 def test_launch_task_high_risk_gtm_requires_idempotency_key() -> None:
     tenant_id = uuid.uuid4()
     db = MagicMock()

@@ -49,6 +49,7 @@ jobs:
             backend/services/mission_composition/semantic_lattice/definitions.py \
             backend/services/ontology/algorithms.py \
             tests/unit/services/test_semantic_vocabulary.py \
+            tests/unit/services/test_optional_objective_interpretation.py \
             tests/unit/services/test_algorithms.py \
             tests/unit/services/test_mission_composition_epistemic.py \
             tests/unit/api/test_mission_intake_route.py \
@@ -70,6 +71,7 @@ jobs:
             backend/services/mission_composition/semantic_lattice/definitions.py \
             backend/services/ontology/algorithms.py \
             tests/unit/services/test_semantic_vocabulary.py \
+            tests/unit/services/test_optional_objective_interpretation.py \
             tests/unit/services/test_algorithms.py \
             tests/unit/services/test_mission_composition_epistemic.py \
             tests/unit/api/test_mission_intake_route.py \
@@ -81,6 +83,7 @@ jobs:
         run: |
           pytest -q -ra \
             tests/unit/services/test_semantic_vocabulary.py \
+            tests/unit/services/test_optional_objective_interpretation.py \
             tests/unit/services/test_mission_composition_engine.py \
             tests/unit/services/test_mission_interpreter_upgrade.py \
             tests/unit/services/test_mission_composition_epistemic.py \
