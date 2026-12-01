@@ -108,6 +108,53 @@ def source_audit() -> dict:
     return findings
 
 
+def dependency_graph() -> dict:
+    """Map concrete Python import edges touching the interpretation subsystem.
+
+    Static imports are graph-native evidence. Dynamic imports and runtime
+    dispatch remain a separate execution finding, not falsely inferred edges.
+    """
+
+    root = ROOT / "backend"
+    graph: dict[str, set[str]] = {}
+    python_files = sorted(root.rglob("*.py"))
+    for path in python_files:
+        module = ".".join(path.relative_to(ROOT).with_suffix("").parts)
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        dependencies: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                dependencies.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.level == 0:
+                    dependencies.add(node.module)
+        graph[module] = dependencies
+
+    owners = {
+        owner: ".".join(Path(relative).with_suffix("").parts)
+        for owner, relative in OWNERS.items()
+    }
+    incoming: dict[str, list[str]] = {}
+    outgoing: dict[str, list[str]] = {}
+    for owner, module in owners.items():
+        incoming[owner] = sorted(
+            source for source, imports in graph.items()
+            if source != module and (
+                module in imports or any(imp.startswith(module + ".") for imp in imports)
+            )
+        )
+        outgoing[owner] = sorted(
+            imported for imported in graph.get(module, set())
+            if imported.startswith("backend.")
+        )
+    return {
+        "scanned_python_modules": len(python_files),
+        "direct_import_consumers_by_owner": incoming,
+        "direct_import_dependencies_by_owner": outgoing,
+        "note": "Static import graph only; lazy interpreter-to-feedback import is captured in AST, not call order",
+    }
+
+
 def feedback_guard_probes() -> dict:
     instruction = "Find three roofing companies in Austin."
     initial = intent_interpreter._interpret_instruction_pass(instruction)
@@ -166,6 +213,7 @@ def main() -> int:
         "audit_scope": "PR569 interpreter integration, architecture extension contracts",
         "source_branch": "recovery/pr569-base",
         "source_functions": structural,
+        "source_import_graph": dependency_graph(),
         "guard_probes": probes,
         "simulations": {
             "count": len(scenarios),
