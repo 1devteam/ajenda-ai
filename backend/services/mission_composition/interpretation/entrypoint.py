@@ -7,7 +7,8 @@ normalization, not mission composition, persistence or execution.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import logging
+from collections.abc import Callable, Iterable
 from typing import Any, Literal
 
 from backend.services.business_profile.record_sync import build_profile_brief
@@ -133,3 +134,39 @@ def build_objective_interpretation_snapshot(
         "grants_execution_authority": False,
         "intent": intent.model_dump(mode="json"),
     }
+
+
+
+def optional_objective_interpretation_snapshot(
+    instruction: str,
+    *,
+    source_kind: Literal["direct_intake", "vertical_template", "ability_action"],
+    input_origin: Literal["user", "template", "generated_action"] = "user",
+    profile: Any = None,
+    profile_loader: Callable[[], Any] | None = None,
+) -> dict[str, Any] | None:
+    """Observe meaning without changing structured mission admission.
+
+    This adapter belongs exclusively to diagnostic-only mission entrypoints.
+    The canonical interpreter and freeform composition still surface failures
+    normally. A failure to obtain optional profile context or interpret the
+    objective cannot change a route's independently validated action grants,
+    quota checks, or mission creation decision.
+    """
+    try:
+        if profile_loader is not None:
+            profile = profile_loader()
+        return build_objective_interpretation_snapshot(
+            instruction,
+            profile=profile,
+            source_kind=source_kind,
+            input_origin=input_origin,
+        )
+    except Exception as exc:
+        # Never log instruction text, tenant profile, or provider output.
+        logging.getLogger(__name__).warning(
+            "diagnostic_objective_interpretation_failed source_kind=%s error_type=%s",
+            source_kind,
+            type(exc).__name__,
+        )
+        return None
