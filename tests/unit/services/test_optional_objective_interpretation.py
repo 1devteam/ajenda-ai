@@ -76,9 +76,12 @@ def test_diagnostic_failure_does_not_log_instruction_or_profile(caplog: object) 
         "backend.services.mission_composition.interpretation.entrypoint.build_objective_interpretation_snapshot",
         side_effect=RuntimeError(secret),
     ):
-        assert optional_objective_interpretation_snapshot(
-            secret,
-            source_kind="ability_action",
-        ) is None
+        assert (
+            optional_objective_interpretation_snapshot(
+                secret,
+                source_kind="ability_action",
+            )
+            is None
+        )
     assert secret not in caplog.text
     assert "diagnostic_objective_interpretation_failed" in caplog.text
