@@ -45,18 +45,17 @@ def _evaluate() -> dict[str, Any]:
         MissionCompositionRecord,
         MissionIntent,
     )
-    from backend.services.mission_composition.intent_interpreter import interpret_instruction
     from backend.services.mission_composition.proposal_store import (
         clear_proposals_for_tests,
         get_proposal,
     )
-    from backend.services.mission_composition.service import MissionCompositionService
     from backend.services.mission_composition.semantic_lattice.definitions import (
         build_semantic_selection as legacy_lattice_selection,
     )
     from backend.services.mission_composition.semantic_lattice.resolver import (
         build_semantic_selection as canonical_lattice_selection,
     )
+    from backend.services.mission_composition.service import MissionCompositionService
 
     clear_proposals_for_tests()
     service = MissionCompositionService(db=None)
