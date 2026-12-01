@@ -208,7 +208,7 @@ def test_feedback_rejects_invalid_mutated_candidate_without_leaking_authority(
     monkeypatch.setattr(interpreter_module, "_interpret_instruction_pass", invalid_second_pass)
     result = interpret_instruction(instruction)
     assert calls >= 2
-    assert result.requested_outcomes == baseline.interpretation_passes[0].requested_outcomes
+    assert tuple(result.requested_outcomes) == baseline.interpretation_passes[0].requested_outcomes
     assert result.requested_quantity == baseline.requested_quantity
     assert result.interpretation_stop_reason == "rejected"
     assert result.interpretation_passes[-1].reason == "invalid_feedback_candidate"
