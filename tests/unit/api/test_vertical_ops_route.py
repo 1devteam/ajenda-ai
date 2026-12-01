@@ -249,7 +249,7 @@ def test_create_mission_from_template_apply_only() -> None:
     assert snapshot["intent"]["interpretation_passes"]
 
 
-test_template_mission_diagnostic_failure_does_not_block_valid_template -> None:
+def test_template_mission_diagnostic_failure_does_not_block_valid_template() -> None:
     tenant_id = uuid.uuid4()
     mission_id = uuid.uuid4()
     task_id = uuid.uuid4()
