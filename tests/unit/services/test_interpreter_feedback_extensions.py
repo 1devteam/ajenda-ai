@@ -1,8 +1,6 @@
 """Contract and behavior proof for opt-in interpreter feedback providers."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
 from backend.services.mission_composition.intent_interpreter import interpret_instruction
@@ -11,7 +9,6 @@ from backend.services.mission_composition.interpretation.feedback_contract impor
     FeedbackContext,
     FeedbackProposal,
 )
-from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 
 
 class AuditLeadQualityProvider:
