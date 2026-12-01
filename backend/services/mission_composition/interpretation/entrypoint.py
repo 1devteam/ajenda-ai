@@ -7,12 +7,13 @@ normalization, not mission composition, persistence or execution.
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Literal
+from collections.abc import Iterable
+from typing import Any, Literal
 
 from backend.services.business_profile.record_sync import build_profile_brief
 from backend.services.mission_composition.contracts import MissionIntent
-from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
 from backend.services.mission_composition.intent_interpreter import interpret_instruction
+from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 from backend.services.mission_composition.semantic_vocabulary import TenantSemanticOverride
 
