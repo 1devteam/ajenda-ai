@@ -6,7 +6,8 @@ No job selection, execution authority, persistence, or failure evaluation lives 
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from backend.services.mission_composition.contracts import InterpretationPassTrace, MissionIntent
 from backend.services.mission_composition.interpretation.feedback_contract import (
@@ -212,7 +213,7 @@ def interpret_with_semantic_feedback(
                 selection=next_selection,
                 providers=providers,
             )
-        except (FeedbackContractError, ValueError) as exc:
+        except (FeedbackContractError, ValueError):
             history.append(
                 InterpretationPassTrace(
                     pass_number=pass_number,
