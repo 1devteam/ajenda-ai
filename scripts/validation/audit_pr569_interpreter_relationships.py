@@ -162,7 +162,7 @@ def _case(name: str, instruction: str) -> dict[str, Any]:
         "proposal_status": record.proposal_status,
         "typed_roundtrip": MissionIntent.model_validate(intent.model_dump(mode="json")) == intent,
         "deterministic": replay == intent,
-        "no_diagnostic_authority": record.intelligence_envelope.grants_execution_authority is False
+        "no_diagnostic_authority": record.intelligence_envelope.authority_class == "read_model"
         if record.intelligence_envelope is not None
         else True,
     }
