@@ -9,7 +9,8 @@ Each compose submit is a standalone raw instruction — no client fragment merge
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable
+from collections.abc import Iterable
+from typing import Any
 
 from backend.services.mission_composition.ability_vocab import (
     match_outcome_phrases,
