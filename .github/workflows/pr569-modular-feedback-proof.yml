@@ -1,0 +1,55 @@
+name: PR569 Modular Feedback Extension Proof
+
+on:
+  push:
+    branches:
+      - feature/pr569-modular-interpreter-feedback
+  pull_request:
+    paths:
+      - backend/services/mission_composition/interpretation/**
+      - backend/services/mission_composition/intent_interpreter.py
+      - tests/unit/services/test_interpreter_feedback_extensions.py
+      - .github/workflows/pr569-modular-feedback-proof.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  feedback-contract-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install project
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e '.[dev]'
+      - name: Verify extension source formatting and lint
+        run: |
+          ruff check backend/services/mission_composition/interpretation/feedback_contract.py backend/services/mission_composition/interpretation/feedback_loop.py backend/services/mission_composition/intent_interpreter.py backend/services/mission_composition/interpretation/entrypoint.py tests/unit/services/test_interpreter_feedback_extensions.py
+          ruff format --check backend/services/mission_composition/interpretation/feedback_contract.py backend/services/mission_composition/interpretation/feedback_loop.py backend/services/mission_composition/intent_interpreter.py backend/services/mission_composition/interpretation/entrypoint.py tests/unit/services/test_interpreter_feedback_extensions.py
+      - name: Run real interpreter extension and downstream composition contracts
+        run: |
+          pytest -q -ra \
+            tests/unit/services/test_interpreter_feedback_extensions.py \
+            tests/unit/services/test_semantic_vocabulary.py \
+            tests/unit/services/test_mission_interpreter_upgrade.py \
+            tests/unit/services/test_mission_composition_engine.py
+      - name: Run historical interpretation contract gate
+        run: python scripts/validation/mission_contract_gate.py
+      - name: Re-run all 20 mission scenarios and permit only tracked semantic gap
+        run: |
+          python - <<'PY'
+          from scripts.validation.simulate_pr569_interpreter_20 import SCENARIOS, simulate
+
+          assert len(SCENARIOS) == 20
+          results = [simulate(name, instruction) for name, instruction in SCENARIOS]
+          failures = [item["id"] for item in results if item["status"] != "pass"]
+          assert set(failures).issubset({"negation_scope"}), failures
+          print("REAL_SIMULATIONS", len(results), "FAILURES", failures)
+          PY

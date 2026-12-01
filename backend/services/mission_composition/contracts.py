@@ -292,6 +292,7 @@ class InterpretationPassTrace(BaseModel):
     requested_outcomes: tuple[str, ...] = Field(default=(), max_length=30)
     concept_ids: tuple[str, ...] = Field(default=(), max_length=40)
     feedback_hints: tuple[str, ...] = Field(default=(), max_length=10)
+    feedback_provider_ids: tuple[str, ...] = Field(default=(), max_length=10)
     decision: Literal["initial", "accepted", "rejected"] = "initial"
     reason: str = Field(default="", max_length=120)
 
