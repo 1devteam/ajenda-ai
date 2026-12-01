@@ -4,6 +4,7 @@ Providers can *suggest* canonical outcomes with source-grounded evidence.
 They cannot select jobs, grant authority, persist state, or mutate the
 interpreter's source-derived contracts. Providers are supplied explicitly.
 """
+
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
@@ -65,10 +66,7 @@ def validated_hints(
         return frozenset()
     if not proposal.source_text or not proposal.evidence_concept_id:
         raise FeedbackContractError("feedback_missing_provenance")
-    if (
-        normalize_concept_text(proposal.source_text)
-        not in normalize_concept_text(context.instruction)
-    ):
+    if normalize_concept_text(proposal.source_text) not in normalize_concept_text(context.instruction):
         raise FeedbackContractError("feedback_source_not_in_instruction")
     if proposal.evidence_concept_id not in context.semantic_selection.concepts:
         raise FeedbackContractError("feedback_concept_not_grounded")
