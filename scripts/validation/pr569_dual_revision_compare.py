@@ -1,4 +1,5 @@
 """Summarize measured PR569 frozen/current behavior without hiding differences."""
+
 from __future__ import annotations
 
 import argparse
@@ -18,9 +19,7 @@ CONTRACT_FIELDS = (
     "in_memory_roundtrip",
     "schema_roundtrip",
 )
-INTERPRETATION_FIELDS = (
-    "outcomes", "readiness", "readiness_reasons", "targets", "quantity"
-)
+INTERPRETATION_FIELDS = ("outcomes", "readiness", "readiness_reasons", "targets", "quantity")
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -45,13 +44,15 @@ def main() -> int:
             for field in (*CONTRACT_FIELDS, *INTERPRETATION_FIELDS)
             if before.get(field) != after.get(field)
         }
-        scenarios.append({
-            "name": name,
-            "frozen_status": before.get("status"),
-            "current_status": after.get("status"),
-            "changed_fields": changes,
-            "stable_contract": not any(field in changes for field in CONTRACT_FIELDS),
-        })
+        scenarios.append(
+            {
+                "name": name,
+                "frozen_status": before.get("status"),
+                "current_status": after.get("status"),
+                "changed_fields": changes,
+                "stable_contract": not any(field in changes for field in CONTRACT_FIELDS),
+            }
+        )
     lattice = {
         name: {
             "frozen_internal_equivalence": frozen["lattices"].get(name, {}).get("legacy_matches_canonical"),
@@ -82,15 +83,10 @@ def main() -> int:
             "current_case_errors": [x["name"] for x in scenarios if x["current_status"] != "ok"],
             "changed_contract_cases": [x["name"] for x in scenarios if not x["stable_contract"]],
             "changed_interpretation_cases": [
-                x["name"] for x in scenarios
-                if any(field in x["changed_fields"] for field in INTERPRETATION_FIELDS)
+                x["name"] for x in scenarios if any(field in x["changed_fields"] for field in INTERPRETATION_FIELDS)
             ],
-            "frozen_cannot_read_current": [
-                name for name, item in frozen_reads_current.items() if not item["readable"]
-            ],
-            "current_cannot_read_frozen": [
-                name for name, item in current_reads_frozen.items() if not item["readable"]
-            ],
+            "frozen_cannot_read_current": [name for name, item in frozen_reads_current.items() if not item["readable"]],
+            "current_cannot_read_frozen": [name for name, item in current_reads_frozen.items() if not item["readable"]],
         },
         "not_verified": [
             "real_db_write_readback",
