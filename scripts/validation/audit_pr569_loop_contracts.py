@@ -242,7 +242,15 @@ def main() -> int:
           len(report["simulations"]["failed"]))
     print("FAILED", json.dumps([x["id"] for x in report["simulations"]["failed"]]))
     # Record substantive functional gaps without obscuring source wiring failures.
-    return 0 if all(x["success"] for x in structural.values()) else 1
+    essential_checks = (
+        all(item["success"] for item in structural.values())
+        and probes["quantity_protected"]
+        and probes["approval_preference_protected"]
+        and probes["context_requirements_protected"]
+        and len(scenarios) == 20
+        and all(item["status"] != "error" for item in scenarios)
+    )
+    return 0 if essential_checks else 1
 
 
 if __name__ == "__main__":
