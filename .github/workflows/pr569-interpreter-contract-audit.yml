@@ -23,6 +23,16 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev]'
+      - name: Verify changed interpreter source style
+        run: |
+          ruff check backend/services/mission_composition/interpretation/feedback_loop.py
+          ruff format --check backend/services/mission_composition/interpretation/feedback_loop.py
+      - name: Exercise existing interpreter, lattice and composition contracts
+        run: |
+          pytest -q -ra \
+            tests/unit/services/test_semantic_vocabulary.py \
+            tests/unit/services/test_mission_interpreter_upgrade.py \
+            tests/unit/services/test_mission_composition_engine.py
       - name: Audit source edges, typed feedback guards, and 20 real simulations
         run: python scripts/validation/audit_pr569_loop_contracts.py
       - name: Archive detailed audit
