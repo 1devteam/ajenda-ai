@@ -517,9 +517,7 @@ def create_mission_from_template(
     objective_text = body.mission_objective or body.objective or bundle.objective
     objective_interpretation = optional_objective_interpretation_snapshot(
         objective_text,
-        profile_loader=lambda: BusinessProfileRepository(db).get_active_profile_for_tenant(
-            tenant_id=str(tenant_id)
-        ),
+        profile_loader=lambda: BusinessProfileRepository(db).get_active_profile_for_tenant(tenant_id=str(tenant_id)),
         source_kind="vertical_template",
         input_origin="user" if (body.mission_objective or body.objective) else "template",
     )
