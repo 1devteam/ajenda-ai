@@ -1,0 +1,126 @@
+name: PR569 Frozen vs Current Lifecycle Parity
+
+on:
+  push:
+    branches:
+      - audit/pr569-frozen-current-lifecycle-parity
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dual-revision-proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout isolated audit
+        uses: actions/checkout@v4
+        with:
+          path: audit
+      - name: Checkout exact frozen PR569
+        uses: actions/checkout@v4
+        with:
+          ref: f995ab9098b6837ac38978ffb0ae1a37a43ab9b8
+          path: frozen
+      - name: Checkout exact integrated recovery
+        uses: actions/checkout@v4
+        with:
+          ref: 4727f4ead0b72debc7de9a08f41a855bae99a6c5
+          path: current
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: current/pyproject.toml
+      - name: Install recovery test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e './current[dev]'
+      - name: Verify exact revisions and audit code
+        run: |
+          test "$(git -C frozen rev-parse HEAD)" = f995ab9098b6837ac38978ffb0ae1a37a43ab9b8
+          test "$(git -C current rev-parse HEAD)" = 4727f4ead0b72debc7de9a08f41a855bae99a6c5
+          ruff check audit/scripts/validation/pr569_dual_revision_probe.py audit/scripts/validation/pr569_dual_revision_compare.py
+          ruff format --check audit/scripts/validation/pr569_dual_revision_probe.py audit/scripts/validation/pr569_dual_revision_compare.py
+      - name: Execute frozen read-only lifecycle
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/artifacts"
+          cd frozen
+          PYTHONPATH="$PWD" python ../audit/scripts/validation/pr569_dual_revision_probe.py \
+            --mode evaluate \
+            --output ../artifacts/frozen.json \
+            --record-output ../artifacts/frozen-records.json
+      - name: Execute integrated recovery read-only lifecycle
+        run: |
+          cd current
+          PYTHONPATH="$PWD" python ../audit/scripts/validation/pr569_dual_revision_probe.py \
+            --mode evaluate \
+            --output ../artifacts/current.json \
+            --record-output ../artifacts/current-records.json
+      - name: Cross-read current records through frozen model
+        run: |
+          cd frozen
+          PYTHONPATH="$PWD" python ../audit/scripts/validation/pr569_dual_revision_probe.py \
+            --mode read \
+            --record-input ../artifacts/current-records.json \
+            --output ../artifacts/frozen_reads_current.json
+      - name: Cross-read frozen records through current model
+        run: |
+          cd current
+          PYTHONPATH="$PWD" python ../audit/scripts/validation/pr569_dual_revision_probe.py \
+            --mode read \
+            --record-input ../artifacts/frozen-records.json \
+            --output ../artifacts/current_reads_frozen.json
+      - name: Compare behavior and report compatibility differences
+        run: |
+          python audit/scripts/validation/pr569_dual_revision_compare.py --artifact-dir artifacts
+      - name: Test frozen intake, confirm, and graph lifecycle
+        id: frozen-tests
+        continue-on-error: true
+        run: |
+          cd frozen
+          PYTHONPATH="$PWD" python -m pytest -q -ra \
+            tests/unit/api/test_mission_intake_route.py::test_mission_intake_creates_tenant_owned_mission_without_queueing_runtime_work \
+            tests/unit/api/test_vertical_ops_route.py::test_create_mission_from_template_apply_only \
+            tests/unit/api/test_ability_runtime_quota_enforcement.py::test_launch_task_records_mission_and_task_quota_before_queueing \
+            tests/contract/api/test_mission_composition_routes.py::test_confirm_creates_mission_plan_graph_not_queue \
+            tests/unit/api/test_mission_intake_route.py::test_graph_materialization_persists_metadata_without_queueing_or_runtime_calls
+      - name: Test recovery intake, confirm, and graph lifecycle
+        id: current-tests
+        continue-on-error: true
+        run: |
+          cd current
+          PYTHONPATH="$PWD" python -m pytest -q -ra \
+            tests/unit/api/test_mission_intake_route.py::test_mission_intake_creates_tenant_owned_mission_without_queueing_runtime_work \
+            tests/unit/api/test_vertical_ops_route.py::test_create_mission_from_template_apply_only \
+            tests/unit/api/test_ability_runtime_quota_enforcement.py::test_launch_task_records_mission_and_task_quota_before_queueing \
+            tests/contract/api/test_mission_composition_routes.py::test_confirm_creates_mission_plan_graph_not_queue \
+            tests/unit/api/test_mission_intake_route.py::test_graph_materialization_persists_metadata_without_queueing_or_runtime_calls
+      - name: Record test outcomes and enforce dual-revision coverage
+        if: always()
+        env:
+          FROZEN_RESULT: ${{ steps.frozen-tests.outcome }}
+          CURRENT_RESULT: ${{ steps.current-tests.outcome }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          report = {
+              "frozen_tests": os.environ["FROZEN_RESULT"],
+              "current_tests": os.environ["CURRENT_RESULT"],
+              "test_type": "mocked_api_and_composition_contracts_not_live_db",
+          }
+          Path("artifacts").mkdir(exist_ok=True)
+          Path("artifacts/test_status.json").write_text(json.dumps(report, indent=2))
+          print("LIFECYCLE_TEST_STATUS", json.dumps(report))
+          PY
+          test "$FROZEN_RESULT" = success
+          test "$CURRENT_RESULT" = success
+      - name: Archive both revisions and measured differential
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr569-frozen-current-differential-evidence
+          path: artifacts
+          if-no-files-found: warn
