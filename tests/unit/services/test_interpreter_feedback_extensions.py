@@ -166,3 +166,64 @@ def test_output_schema_rejects_unsupported_version_and_unknown_keys() -> None:
                 "selected_jobs": ["email.deliver_outreach"],
             }
         )
+
+
+def test_proposal_schema_rejects_execution_authority_before_feedback_validation() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        FeedbackProposal(
+            provider_id="example.invalid",
+            provider_version="1.0.0",
+            grants_execution_authority=True,
+        )
+    with pytest.raises(ValidationError):
+        FeedbackProposal.model_validate(
+            {
+                "provider_id": "example.invalid",
+                "provider_version": "1.0.0",
+                "schema_version": 2,
+            }
+        )
+
+
+def test_feedback_rejects_invalid_mutated_candidate_without_leaking_authority(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.services.mission_composition import intent_interpreter as interpreter_module
+
+    instruction = "Assess lead quality for roofing companies in Austin."
+    baseline = interpret_instruction(instruction)
+    original_pass = interpreter_module._interpret_instruction_pass
+    calls = 0
+
+    def invalid_second_pass(*args: object, **kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        candidate = original_pass(*args, **kwargs)
+        if calls > 1:
+            return candidate.model_copy(update={"requested_quantity": 0})
+        return candidate
+
+    monkeypatch.setattr(interpreter_module, "_interpret_instruction_pass", invalid_second_pass)
+    result = interpret_instruction(instruction)
+    assert calls >= 2
+    assert result.requested_outcomes == baseline.interpretation_passes[0].requested_outcomes
+    assert result.requested_quantity == baseline.requested_quantity
+    assert result.interpretation_stop_reason == "rejected"
+    assert result.interpretation_passes[-1].reason == "invalid_feedback_candidate"
+    assert result == type(result).model_validate(result.model_dump(mode="json"))
+
+
+def test_final_trace_is_model_validated_after_convergence() -> None:
+    from backend.services.mission_composition.contracts import MissionIntent
+
+    for instruction in (
+        "Assess lead quality for roofing companies in Austin.",
+        "Find three companies in Austin. Do not send email.",
+        "Review the lead quality glossary.",
+    ):
+        result = interpret_instruction(instruction)
+        assert result == MissionIntent.model_validate(result.model_dump(mode="json"))
+        assert 1 <= len(result.interpretation_passes) <= 3
+        assert result.interpretation_passes[0].decision == "initial"
