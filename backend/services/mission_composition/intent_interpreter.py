@@ -9,7 +9,7 @@ Each compose submit is a standalone raw instruction — no client fragment merge
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Iterable
 
 from backend.services.mission_composition.ability_vocab import (
     match_outcome_phrases,
@@ -30,6 +30,7 @@ from backend.services.mission_composition.contracts import (
     TargetEntity,
 )
 from backend.services.mission_composition.deliverable_contract import extract_deliverable_request
+from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
 from backend.services.mission_composition.interpretation.fuzzy import fuzzy_outcome_candidates
 from backend.services.mission_composition.interpretation.lexical import classify_lexical_frame
 from backend.services.mission_composition.interpretation.normalize import normalize_instruction_text
@@ -2377,6 +2378,7 @@ def interpret_instruction(
     spelling_enabled: bool | None = None,
     fuzzy_enabled: bool | None = None,
     semantic_selection: SemanticSelection | None = None,
+    feedback_providers: Iterable[FeedbackProvider] = (),
 ) -> MissionIntent:
     """Interpret with the existing engine and bounded semantic feedback."""
     from backend.services.mission_composition.interpretation.feedback_loop import (
@@ -2389,4 +2391,5 @@ def interpret_instruction(
         spelling_enabled=spelling_enabled,
         fuzzy_enabled=fuzzy_enabled,
         semantic_selection=semantic_selection,
+        feedback_providers=feedback_providers,
     )
