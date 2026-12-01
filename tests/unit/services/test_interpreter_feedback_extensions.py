@@ -157,8 +157,10 @@ def test_output_schema_rejects_unsupported_version_and_unknown_keys() -> None:
     with pytest.raises(ValidationError):
         FeedbackProposal(provider_id="custom", provider_version="1.0.0", schema_version=2)
     with pytest.raises(ValidationError):
-        FeedbackProposal.model_validate({
-            "provider_id": "custom",
-            "provider_version": "1.0.0",
-            "selected_jobs": ["email.deliver_outreach"],
-        })
+        FeedbackProposal.model_validate(
+            {
+                "provider_id": "custom",
+                "provider_version": "1.0.0",
+                "selected_jobs": ["email.deliver_outreach"],
+            }
+        )
