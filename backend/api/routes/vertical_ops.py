@@ -510,22 +510,19 @@ def create_mission_from_template(
 
     _enforce_profile_readiness(db=db, tenant_id=tenant_id, template_id=body.template_id)
 
-    from backend.services.mission_composition.interpretation.entrypoint import build_objective_interpretation_snapshot
+    from backend.services.mission_composition.interpretation.entrypoint import (
+        optional_objective_interpretation_snapshot,
+    )
 
     objective_text = body.mission_objective or body.objective or bundle.objective
-    profile = BusinessProfileRepository(db).get_active_profile_for_tenant(tenant_id=str(tenant_id))
-    try:
-        objective_interpretation = build_objective_interpretation_snapshot(
-            objective_text,
-            profile=profile,
-            source_kind="vertical_template",
-            input_origin="user" if (body.mission_objective or body.objective) else "template",
-        )
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={"code": "MISSION_INTERPRETATION_INVALID", "message": str(exc)[:500]},
-        ) from exc
+    objective_interpretation = optional_objective_interpretation_snapshot(
+        objective_text,
+        profile_loader=lambda: BusinessProfileRepository(db).get_active_profile_for_tenant(
+            tenant_id=str(tenant_id)
+        ),
+        source_kind="vertical_template",
+        input_origin="user" if (body.mission_objective or body.objective) else "template",
+    )
 
     # Charter gates apply whenever runtime-bound tasks will be materialized or queued.
     if bundle.allows_runtime_queue:
