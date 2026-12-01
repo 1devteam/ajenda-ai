@@ -23,6 +23,41 @@ _SEMANTIC_QUALIFICATION_NEGATION = re.compile(
 )
 _MAX_INTERPRETATION_PASSES = 3
 
+# Semantic feedback may enrich canonical requested outcomes and their evidence.
+# Source-derived scope and authority must remain owned by the initial pass.
+# Keep this tuple explicit and regression-probed when MissionIntent evolves.
+_IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
+    "raw_instruction",
+    "normalized_instruction",
+    "target_entities",
+    "requested_quantity",
+    "quantity_provenance",
+    "qualification_quantity",
+    "send_policy",
+    "contact_policy",
+    "publish_policy",
+    "write_policy",
+    "timing_constraints",
+    "forbidden_actions",
+    "forbidden_canonical_outcomes",
+    "forbidden_outcomes",
+    "constraints",
+    "contradictions",
+    "approval_preference",
+    "budget_limits",
+    "context_requirements",
+    "deliverable_request",
+)
+
+
+def _source_contract_changed(current: MissionIntent, candidate: MissionIntent) -> bool:
+    """Reject any semantic feedback that rewrites original scope or authority."""
+
+    return any(
+        getattr(current, field_name) != getattr(candidate, field_name)
+        for field_name in _IMMUTABLE_SOURCE_CONTRACT_FIELDS
+    )
+
 
 def _semantic_outcome_feedback(
     instruction: str,
@@ -124,20 +159,7 @@ def interpret_with_semantic_feedback(
             rejection = "existing_outcome_removed"
         elif current.interpretation_ready and not candidate.interpretation_ready:
             rejection = "readiness_regressed"
-        elif (
-            candidate.target_entities != current.target_entities
-            or candidate.requested_quantity != current.requested_quantity
-            or candidate.qualification_quantity != current.qualification_quantity
-            or candidate.send_policy != current.send_policy
-            or candidate.contact_policy != current.contact_policy
-            or candidate.publish_policy != current.publish_policy
-            or candidate.write_policy != current.write_policy
-            or candidate.timing_constraints != current.timing_constraints
-            or candidate.forbidden_actions != current.forbidden_actions
-            or candidate.forbidden_canonical_outcomes != current.forbidden_canonical_outcomes
-            or candidate.constraints != current.constraints
-            or candidate.contradictions != current.contradictions
-        ):
+        elif _source_contract_changed(current, candidate):
             rejection = "source_or_authority_contract_changed"
         history.append(
             InterpretationPassTrace(
