@@ -17,6 +17,8 @@ The canonical route is unchanged unless an explicit `feedback_providers` argumen
 
 The built-in qualification feedback is adapted to this contract while preserving the existing `_semantic_outcome_feedback` recognition and the three-pass bounded loop.
 
+Accepted interpretation passes retain `feedback_provider_ids` alongside outcome hints in `InterpretationPassTrace`, so an extension contribution is attributable without migrating existing records. Already-accepted outcomes are filtered from later suggestions to prevent artificial feedback cycles.
+
 A provider output is only advisory. Hints are applied to a **new interpreter pass using the original raw instruction**. The candidate must retain existing outcomes, readiness and protected source/authority fields or the feedback loop rejects the candidate. Unrecognized hints cannot become jobs unless the current deterministic interpreter can map them.
 
 ## Source contracts
