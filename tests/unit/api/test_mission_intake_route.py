@@ -163,7 +163,7 @@ def test_mission_intake_creates_tenant_owned_mission_without_queueing_runtime_wo
     coordinator_cls.assert_not_called()
 
 
-test_mission_intake_diagnostic_failure_does_not_block_valid_structured_mission -> None:
+def test_mission_intake_diagnostic_failure_does_not_block_valid_structured_mission() -> None:
     tenant_id = uuid.uuid4()
     mission_id = uuid.uuid4()
     payload = _valid_payload()
