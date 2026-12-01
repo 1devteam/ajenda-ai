@@ -242,6 +242,24 @@ def interpret_with_semantic_feedback(
             semantic_selection=next_selection,
             semantic_outcome_hints=hints,
         )
+        # A future interpreter module must not smuggle invalid nested state
+        # through a model_copy or in-place mutation before guard comparison.
+        try:
+            candidate = MissionIntent.model_validate(candidate.model_dump(mode="python"))
+        except ValueError:
+            history.append(
+                InterpretationPassTrace(
+                    pass_number=pass_number,
+                    requested_outcomes=tuple(current.requested_outcomes),
+                    concept_ids=next_selection.concepts,
+                    feedback_hints=tuple(sorted(hints)),
+                    feedback_provider_ids=contributor_ids,
+                    decision="rejected",
+                    reason="invalid_feedback_candidate",
+                )
+            )
+            stop_reason = "rejected"
+            break
         signature = (tuple(candidate.requested_outcomes), tuple(next_selection.concepts))
         rejection = ""
         if signature in seen:
@@ -275,9 +293,12 @@ def interpret_with_semantic_feedback(
         selection = next_selection
     else:
         stop_reason = "pass_limit"
-    return current.model_copy(
-        update={
-            "interpretation_passes": history,
+    # Revalidate the complete nested intent contract, not just the new trace.
+    # Pydantic model_copy(update=...) skips validation of updated fields.
+    return MissionIntent.model_validate(
+        {
+            **current.model_dump(mode="python"),
+            "interpretation_passes": [item.model_dump(mode="python") for item in history],
             "interpretation_stop_reason": stop_reason,
         }
     )
