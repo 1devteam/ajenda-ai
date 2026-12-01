@@ -151,6 +151,32 @@ def simulate(identifier: str, instruction: str) -> dict:
         checks["approval_blocks_send"] = final.blocks_send()
     if identifier == "read_only_market":
         checks["no_send"] = final.blocks_send()
+    expected_outcomes = {
+        "discovery_three": {"research_prospects"},
+        "score_prospects": {"qualify_prospects"},
+        "internal_crm": {"read_crm"},
+        "hubspot_read": {"read_crm"},
+        "draft_no_send": {"prepare_outreach"},
+        "approval_required": {"prepare_outreach"},
+        "gmail_read": {"read_email"},
+        "calendar_read": {"read_calendar"},
+        "competitors": {"synthesize_research_report"},
+        "product_comparison": {"synthesize_research_report"},
+        "public_contact": {"observe_contacts"},
+        "write_governance": {"update_crm"},
+        "mixed_qualification_report": {
+            "research_prospects", "qualify_prospects", "synthesize_research_report"
+        },
+        "negation_scope": {"qualify_prospects"},
+    }
+    if identifier in expected_outcomes:
+        checks["required_intent_preserved"] = expected_outcomes[identifier].issubset(
+            final.requested_outcomes
+        )
+    if identifier in {"ambiguous", "contradiction"}:
+        checks["not_ready_for_execution"] = final.interpretation_ready is False
+    if identifier == "contradiction":
+        checks["contradiction_blocks_send"] = final.blocks_send()
     return {
         "id": identifier,
         "instruction": instruction,
