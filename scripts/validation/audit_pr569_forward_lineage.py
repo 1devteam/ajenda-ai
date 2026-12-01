@@ -258,7 +258,7 @@ def markdown_index(data: dict[str, Any]) -> str:
         "Merge-base labels are request-time base branches; intermediate branch",
         "reachability into main requires separate commit ancestry verification.",
         "",
-        f"Range: PR #{START_PR}–#{END_PR}. Records: {data['pr_count']}.",
+        f"Range: PR #{START_PR}-#{END_PR}. Records: {data['pr_count']}.",
         "",
         "## Every PR, numerical order",
         "",
