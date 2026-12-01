@@ -145,7 +145,9 @@ def _collect_feedback(
             raise FeedbackContractError("feedback_duplicate_provider")
         provider_ids.add(proposal.provider_id)
         merged.update(validated_hints(proposal, context=context))
-    return frozenset(merged)
+    # Providers may repeat an already accepted hint on later passes; resolved
+    # outcomes must not schedule redundant re-interpretation or create cycles.
+    return frozenset(merged.difference(intent.requested_outcomes))
 
 
 def interpret_with_semantic_feedback(
