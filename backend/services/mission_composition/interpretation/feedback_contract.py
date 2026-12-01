@@ -33,7 +33,7 @@ class FeedbackProposal(BaseModel):
 
     schema_version: int = Field(default=1, ge=1, le=1)
     provider_id: str = Field(pattern=r"^[a-z][a-z0-9_.-]*$", max_length=100)
-    provider_version: str = Field(pattern=r"^[1-9]\\d*\\.\\d*\\.\\d+$", max_length=40)
+    provider_version: str = Field(pattern=r"^[1-9][0-9]*[.][0-9]+[.][0-9]+$", max_length=40)
     outcome_hints: tuple[str, ...] = Field(default=(), max_length=10)
     source_text: str | None = Field(default=None, max_length=500)
     evidence_concept_id: str | None = Field(default=None, max_length=120)
