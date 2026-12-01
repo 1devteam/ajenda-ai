@@ -1,0 +1,43 @@
+name: PR569 Interpreter Relationship Evidence
+
+on:
+  push:
+    branches:
+      - audit/pr569-interpreter-relational-contract
+  pull_request:
+    paths:
+      - scripts/validation/audit_pr569_interpreter_relationships.py
+      - .github/workflows/pr569-interpreter-relationship-evidence.yml
+      - docs/architecture/pr569-interpreter-relationship-audit.md
+
+permissions:
+  contents: read
+
+jobs:
+  relationship-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install validated project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e '.[dev]'
+      - name: Validate observer hygiene
+        run: |
+          ruff check scripts/validation/audit_pr569_interpreter_relationships.py
+          ruff format --check scripts/validation/audit_pr569_interpreter_relationships.py
+      - name: Trace live source contracts and composition relationships
+        run: |
+          python scripts/validation/audit_pr569_interpreter_relationships.py --output artifacts/pr569-interpreter-relationships.json
+      - name: Preserve inspectable source and behavior evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr569-interpreter-relationship-evidence
+          path: artifacts/pr569-interpreter-relationships.json
+          if-no-files-found: warn
