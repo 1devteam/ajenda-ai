@@ -68,6 +68,7 @@ def test_opt_in_provider_adds_explicit_grounded_work_through_real_core() -> None
     assert "qualify_prospects" not in baseline.requested_outcomes
     assert "qualify_prospects" in extended.requested_outcomes
     assert any("qualify_prospects" in step.feedback_hints for step in extended.interpretation_passes)
+    assert any("example.audit" in step.feedback_provider_ids for step in extended.interpretation_passes)
     assert extended.interpretation_stop_reason == "converged"
     assert extended.target_entities == baseline.target_entities
     assert extended.send_policy == baseline.send_policy
