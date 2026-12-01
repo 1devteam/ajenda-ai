@@ -7,10 +7,11 @@ normalization, not mission composition, persistence or execution.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from backend.services.business_profile.record_sync import build_profile_brief
 from backend.services.mission_composition.contracts import MissionIntent
+from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
 from backend.services.mission_composition.intent_interpreter import interpret_instruction
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 from backend.services.mission_composition.semantic_vocabulary import TenantSemanticOverride
@@ -83,6 +84,7 @@ def interpret_instruction_with_profile(
     instruction: str,
     *,
     profile: Any,
+    feedback_providers: Iterable[FeedbackProvider] = (),
 ) -> tuple[MissionIntent, tuple[TenantSemanticOverride, ...], tuple[str, ...]]:
     """Share the canonical interpreter input contract across mission entry points.
 
@@ -102,6 +104,7 @@ def interpret_instruction_with_profile(
         instruction,
         profile_context=_profile_context(profile),
         semantic_selection=concept_selection,
+        feedback_providers=feedback_providers,
     )
     return intent, overrides, override_conflicts
 
