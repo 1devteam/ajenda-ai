@@ -1596,9 +1596,7 @@ def create_mission(
 
     objective_interpretation = optional_objective_interpretation_snapshot(
         body.objective,
-        profile_loader=lambda: BusinessProfileRepository(db).get_active_profile_for_tenant(
-            tenant_id=str(tenant_id)
-        ),
+        profile_loader=lambda: BusinessProfileRepository(db).get_active_profile_for_tenant(tenant_id=str(tenant_id)),
         source_kind="direct_intake",
     )
 
