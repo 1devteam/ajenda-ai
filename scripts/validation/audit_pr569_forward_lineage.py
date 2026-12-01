@@ -92,15 +92,11 @@ class GitHubClient:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 if exc.code not in {429, 502, 503, 504} or attempt == 2:
-                    raise GitHubReadError(
-                        f"GitHub returned HTTP {exc.code} for {endpoint}"
-                    ) from exc
+                    raise GitHubReadError(f"GitHub returned HTTP {exc.code} for {endpoint}") from exc
                 time.sleep(1 + attempt)
             except (TimeoutError, urllib.error.URLError) as exc:
                 if attempt == 2:
-                    raise GitHubReadError(
-                        f"GitHub source unavailable for {endpoint}"
-                    ) from exc
+                    raise GitHubReadError(f"GitHub source unavailable for {endpoint}") from exc
                 time.sleep(1 + attempt)
         raise GitHubReadError(f"Source request exhausted retries: {endpoint}")
 
@@ -127,17 +123,14 @@ def _files(client: GitHubClient, repo: str, number: int) -> list[dict[str, Any]]
     """Read every changed-file page, not just the first hundred."""
     files: list[dict[str, Any]] = []
     for page in range(1, 21):
-        result = client.get(
-            f"/repos/{repo}/pulls/{number}/files?per_page=100&page={page}"
-        )
+        result = client.get(f"/repos/{repo}/pulls/{number}/files?per_page=100&page={page}")
         if not isinstance(result, list):
             raise GitHubReadError(f"Unexpected file response for PR #{number}")
         for item in result:
             path = str(item["filename"])
             categories = _classify(path)
             is_scoped = bool(
-                {"interpretation", "composition_consumer", "observer", "runtime_boundary"}
-                & set(categories)
+                {"interpretation", "composition_consumer", "observer", "runtime_boundary"} & set(categories)
             )
             patch = item.get("patch")
             files.append(
@@ -150,9 +143,7 @@ def _files(client: GitHubClient, repo: str, number: int) -> list[dict[str, Any]]
                     "source_url": item.get("blob_url"),
                     "categories": list(categories),
                     "patch_excerpt": patch[:6000] if is_scoped and isinstance(patch, str) else None,
-                    "patch_excerpt_is_truncated": (
-                        is_scoped and isinstance(patch, str) and len(patch) > 6000
-                    ),
+                    "patch_excerpt_is_truncated": (is_scoped and isinstance(patch, str) and len(patch) > 6000),
                     "patch_unavailable": is_scoped and patch is None,
                 }
             )
@@ -165,15 +156,10 @@ def _prs(client: GitHubClient, repo: str) -> list[dict[str, Any]]:
     """Load the complete PR list instead of assuming PR numbers are contiguous."""
     found: list[dict[str, Any]] = []
     for page in range(1, 31):
-        items = client.get(
-            f"/repos/{repo}/pulls?state=all&sort=created&direction=asc"
-            f"&per_page=100&page={page}"
-        )
+        items = client.get(f"/repos/{repo}/pulls?state=all&sort=created&direction=asc&per_page=100&page={page}")
         if not isinstance(items, list):
             raise GitHubReadError("Unexpected repository pull list response")
-        found.extend(
-            item for item in items if START_PR <= int(item["number"]) <= END_PR
-        )
+        found.extend(item for item in items if START_PR <= int(item["number"]) <= END_PR)
         if len(items) < 100:
             return sorted(found, key=lambda item: int(item["number"]))
     raise GitHubReadError("PR listing reached its protective pagination limit")
@@ -222,8 +208,7 @@ def collect(client: GitHubClient, repo: str) -> dict[str, Any]:
         }
         entries.append(entry)
         print(
-            f"PR_LINEAGE {i}/{len(prs)} #{number} {entry['status']} "
-            f"files={len(paths)} paths={','.join(categories)}",
+            f"PR_LINEAGE {i}/{len(prs)} #{number} {entry['status']} files={len(paths)} paths={','.join(categories)}",
             flush=True,
         )
     counts: dict[str, int] = {}
@@ -267,13 +252,12 @@ def markdown_index(data: dict[str, Any]) -> str:
         scoped_paths = [
             f["path"]
             for f in item["changed_files"]
-            if {"interpretation", "composition_consumer", "observer", "runtime_boundary"}
-            & set(f["categories"])
+            if {"interpretation", "composition_consumer", "observer", "runtime_boundary"} & set(f["categories"])
         ]
         category = ",".join(item["classification_by_changed_paths"]) or "outside_scoped_paths"
         paths_text = "; ".join(scoped_paths[:12]) or "none"
         if len(scoped_paths) > 12:
-            paths_text += f"; and {len(scoped_paths)-12} further source paths"
+            paths_text += f"; and {len(scoped_paths) - 12} further source paths"
         lines.extend(
             [
                 f"### PR #{item['number']}: {item['title']}",
@@ -315,14 +299,18 @@ def main() -> int:
     (args.output_dir / "pr569-forward-pr-lineage.json").write_text(
         json.dumps(data, indent=2, sort_keys=True), encoding="utf-8"
     )
-    (args.output_dir / "pr569-forward-pr-lineage.md").write_text(
-        markdown_index(data), encoding="utf-8"
+    (args.output_dir / "pr569-forward-pr-lineage.md").write_text(markdown_index(data), encoding="utf-8")
+    print(
+        "PR_LINEAGE_SUMMARY",
+        json.dumps(
+            {
+                "count": data["pr_count"],
+                "statuses": data["counts"],
+                "source_reads": client.request_count,
+            },
+            sort_keys=True,
+        ),
     )
-    print("PR_LINEAGE_SUMMARY", json.dumps({
-        "count": data["pr_count"],
-        "statuses": data["counts"],
-        "source_reads": client.request_count,
-    }, sort_keys=True))
     return 0
 
 
