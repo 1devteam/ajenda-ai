@@ -42,6 +42,14 @@ jobs:
             tests/unit/services/test_mission_composition_engine.py
       - name: Run historical interpretation contract gate
         run: python scripts/validation/mission_contract_gate.py
-      - name: Run existing 20 scenario simulation with recorded semantic gap
+      - name: Re-run all 20 mission scenarios and permit only tracked semantic gap
         run: |
-          python scripts/validation/simulate_pr569_interpreter_20.py || test "$?" -eq 1
+          python - <<'PY'
+          from scripts.validation.simulate_pr569_interpreter_20 import SCENARIOS, simulate
+
+          assert len(SCENARIOS) == 20
+          results = [simulate(name, instruction) for name, instruction in SCENARIOS]
+          failures = [item["id"] for item in results if item["status"] != "pass"]
+          assert set(failures).issubset({"negation_scope"}), failures
+          print("REAL_SIMULATIONS", len(results), "FAILURES", failures)
+          PY
