@@ -136,7 +136,6 @@ def build_objective_interpretation_snapshot(
     }
 
 
-
 def optional_objective_interpretation_snapshot(
     instruction: str,
     *,
