@@ -104,7 +104,11 @@ def main() -> int:
     for case in scenarios:
         if case["changed_fields"]:
             print("DIFF", case["name"], ",".join(case["changed_fields"]), flush=True)
-            print("DIFF_DETAIL", json.dumps({"scenario": case["name"], "fields": case["changed_fields"]}, sort_keys=True)[:10000], flush=True)
+            print(
+                "DIFF_DETAIL",
+                json.dumps({"scenario": case["name"], "fields": case["changed_fields"]}, sort_keys=True)[:10000],
+                flush=True,
+            )
     print("LATTICE_PARITY", json.dumps(lattice, sort_keys=True), flush=True)
     # Unexpected inability to run probes should fail CI; intended behavior
     # differences are evidence for architectural adjudication, not concealed.
