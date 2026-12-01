@@ -249,6 +249,57 @@ def test_create_mission_from_template_apply_only() -> None:
     assert snapshot["intent"]["interpretation_passes"]
 
 
+test_template_mission_diagnostic_failure_does_not_block_valid_template -> None:
+    tenant_id = uuid.uuid4()
+    mission_id = uuid.uuid4()
+    task_id = uuid.uuid4()
+    app = _build_app(tenant_id)
+    client = TestClient(app, raise_server_exceptions=False)
+
+    applied = VerticalTemplateApplyResult(
+        mission_id=mission_id,
+        template_id="vertical.research.v1",
+        created_task_ids=(task_id,),
+        plan_contract={"schema_version": 1},
+        task_graph={"schema_version": 1, "nodes": [], "edges": [], "metadata": {}, "graph_status": "draft"},
+    )
+
+    with (
+        patch.object(vertical_ops_module, "require_route_permission"),
+        patch(
+            "backend.services.mission_composition.interpretation.entrypoint.build_objective_interpretation_snapshot",
+            side_effect=ValueError("synthetic diagnostic failure"),
+        ),
+        patch.object(vertical_ops_module, "_enforce_quota_and_features"),
+        patch.object(vertical_ops_module, "BusinessProfileRepository") as profile_repo_cls,
+        patch.object(vertical_ops_module.VerticalOpsTemplateService, "build_bundle") as build_bundle,
+        patch.object(vertical_ops_module.VerticalOpsTemplateService, "apply_to_mission", return_value=applied),
+        patch.object(vertical_ops_module, "Mission", wraps=Mission) as mission_constructor,
+    ):
+        profile_repo_cls.return_value.get_active_profile_for_tenant.return_value = MagicMock(
+            approved_facts={"business_name": {"value": "Acme"}, "target_customers": {"value": "Operators"}}
+        )
+        build_bundle.return_value = MagicMock(
+            role_key="vertical.research",
+            planned_tasks=(MagicMock(),),
+            objective="Research competitors",
+        )
+        response = client.post(
+            "/v1/vertical-ops/missions",
+            json={"template_id": "vertical.research.v1", "queue": False},
+            headers={"X-Tenant-Id": str(tenant_id)},
+        )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["mission_id"] == str(mission_id)
+    assert body["template_id"] == "vertical.research.v1"
+    assert body["queued"] is False
+    assert body["grants_execution_authority"] is False
+    assert body["created_task_ids"] == [str(task_id)]
+    assert mission_constructor.call_args.kwargs["metadata_json"]["objective_interpretation"] is None
+
+
 def test_create_mission_with_queue_uses_apply_and_queue() -> None:
     tenant_id = uuid.uuid4()
     mission_id = uuid.uuid4()
