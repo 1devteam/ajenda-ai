@@ -5,6 +5,7 @@ mutation of application code. It inventories AST consumers and exercises the
 real interpreter, feedback, resolver and proposal composition in-process.
 Failing semantics are reported as findings, never silently counted as proofs.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -55,12 +56,30 @@ CRITICAL_FUNCTIONS = frozenset(
 )
 SCENARIOS: tuple[tuple[str, str], ...] = (
     ("affirmative_qualification", "Assess lead quality for roofing companies in Austin."),
-    ("negative_then_positive_entity", "Do not assess lead quality for roofing companies. Assess lead quality for plumbers in Austin."),
-    ("positive_then_negative_entity", "Assess lead quality for plumbers in Austin. Do not assess lead quality for roofing companies."),
-    ("two_complete_entity_scopes", "Do not assess lead quality for roofing companies in Dallas. Assess lead quality for plumbers in Austin."),
-    ("inverse_complete_entity_scopes", "Assess lead quality for plumbers in Austin. Do not assess lead quality for roofing companies in Dallas."),
-    ("both_targets_positive", "Assess lead quality for roofing companies in Dallas. Assess lead quality for plumbers in Austin."),
-    ("same_entity_conflict", "Assess lead quality for plumbers in Austin. Do not assess lead quality for plumbers in Austin."),
+    (
+        "negative_then_positive_entity",
+        "Do not assess lead quality for roofing companies. Assess lead quality for plumbers in Austin.",
+    ),
+    (
+        "positive_then_negative_entity",
+        "Assess lead quality for plumbers in Austin. Do not assess lead quality for roofing companies.",
+    ),
+    (
+        "two_complete_entity_scopes",
+        "Do not assess lead quality for roofing companies in Dallas. Assess lead quality for plumbers in Austin.",
+    ),
+    (
+        "inverse_complete_entity_scopes",
+        "Assess lead quality for plumbers in Austin. Do not assess lead quality for roofing companies in Dallas.",
+    ),
+    (
+        "both_targets_positive",
+        "Assess lead quality for roofing companies in Dallas. Assess lead quality for plumbers in Austin.",
+    ),
+    (
+        "same_entity_conflict",
+        "Assess lead quality for plumbers in Austin. Do not assess lead quality for plumbers in Austin.",
+    ),
     ("negation_only", "Do not assess lead quality for roofing companies in Austin."),
     ("affirmative_only", "Assess lead quality for plumbers in Austin."),
     ("two_market_discoveries", "Find three roofing companies in Dallas and five plumbers in Austin."),
@@ -71,7 +90,10 @@ SCENARIOS: tuple[tuple[str, str], ...] = (
     ("crm_read_only", "Review CRM records but do not modify or save them."),
     ("crm_write_with_read", "Read approved internal CRM records and save approved changes; do not send emails."),
     ("comparison", "Compare three project management software products and provide a sourced report."),
-    ("explicit_report", "Find five roofing companies in Austin, assess lead quality, and produce an evidence-backed report."),
+    (
+        "explicit_report",
+        "Find five roofing companies in Austin, assess lead quality, and produce an evidence-backed report.",
+    ),
     ("explicit_quantity", "Find three plumbers in Austin and score the strongest two prospects."),
     ("public_contacts", "Research companies in Austin and observe public contact details; do not contact anyone."),
 )
@@ -96,8 +118,10 @@ def _static_inventory() -> dict[str, Any]:
                 usage = "write" if isinstance(node.ctx, (ast.Store, ast.Del)) else "read"
                 field_uses[node.attr].append({"file": relative, "line": node.lineno, "usage": usage})
             if isinstance(node, ast.Call):
-                method = node.func.id if isinstance(node.func, ast.Name) else (
-                    node.func.attr if isinstance(node.func, ast.Attribute) else None
+                method = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else (node.func.attr if isinstance(node.func, ast.Attribute) else None)
                 )
                 if method in CRITICAL_FUNCTIONS:
                     function_calls[method].append({"file": relative, "line": node.lineno})
@@ -108,10 +132,7 @@ def _static_inventory() -> dict[str, Any]:
             key: {"total": len(values), "files": sorted({item["file"] for item in values}), "sites": values}
             for key, values in sorted(field_uses.items())
         },
-        "named_calls": {
-            key: {"total": len(values), "sites": values}
-            for key, values in sorted(function_calls.items())
-        },
+        "named_calls": {key: {"total": len(values), "sites": values} for key, values in sorted(function_calls.items())},
     }
 
 
@@ -199,14 +220,21 @@ def main() -> int:
         except Exception as exc:
             result = {"id": name, "status": "error", "error_type": type(exc).__name__, "error": str(exc)[:500]}
         data["cases"].append(result)
-        print("RELATION_CASE", json.dumps({
-            "id": name,
-            "status": result["status"],
-            "outcomes": result.get("requested_outcomes"),
-            "entities": result.get("target_entities"),
-            "ready": result.get("interpretation_ready"),
-            "jobs": result.get("selected_jobs"),
-        }, sort_keys=True), flush=True)
+        print(
+            "RELATION_CASE",
+            json.dumps(
+                {
+                    "id": name,
+                    "status": result["status"],
+                    "outcomes": result.get("requested_outcomes"),
+                    "entities": result.get("target_entities"),
+                    "ready": result.get("interpretation_ready"),
+                    "jobs": result.get("selected_jobs"),
+                },
+                sort_keys=True,
+            ),
+            flush=True,
+        )
     errors = [case for case in data["cases"] if case["status"] == "error"]
     invariants_failed = [
         case["id"]
@@ -228,10 +256,17 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
     print("RELATION_SUMMARY", json.dumps(data["summary"], sort_keys=True), flush=True)
-    print("FIELD_CONSUMERS", json.dumps({
-        k: {"total": v["total"], "files": len(v["files"])}
-        for k, v in data["inventory"]["field_references"].items()
-    }, sort_keys=True), flush=True)
+    print(
+        "FIELD_CONSUMERS",
+        json.dumps(
+            {
+                k: {"total": v["total"], "files": len(v["files"])}
+                for k, v in data["inventory"]["field_references"].items()
+            },
+            sort_keys=True,
+        ),
+        flush=True,
+    )
     return 1 if errors or invariants_failed or data["inventory"]["syntax_parse_errors"] else 0
 
 
