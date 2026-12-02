@@ -1,0 +1,157 @@
+name: Pinned Runtime Registry Contract Parity (Audit Only)
+
+on:
+  push:
+    branches:
+      - audit/runtime-control-coverage-census
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registration-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  registry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: recovery
+            ref: 16fb8b169f086396b704bb6b1ce7f69b16a7e26c
+            python: "3.12"
+          - target: later-main
+            ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+            python: "3.13"
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Execute actual registration and preserve source-linked action contracts
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+          from backend.workers.task_dispatcher import _HANDLER_REGISTRY
+          from backend.services.tools.action_registry import get_default_action_registry
+
+          registry = get_default_action_registry(rebuild=True)
+          actions = {}
+          for alias, spec in sorted(registry.actions.items()):
+              cls = spec.side_effect_class
+              actions[alias] = {
+                  "name": spec.name,
+                  "handler": f"{spec.handler.__module__}.{spec.handler.__qualname__}",
+                  "provider": spec.provider,
+                  "side_effect_class": str(getattr(cls, "value", cls)),
+                  "required_tools": list(spec.required_tools),
+                  "required_permissions": list(spec.required_permissions),
+                  "aliases": list(spec.aliases),
+                  "credential_required": spec.credential_requirement is not None,
+                  "has_side_effect_resolver": spec.side_effect_resolver is not None,
+                  "input_model": None if spec.input_model is None else
+                      f"{spec.input_model.__module__}.{spec.input_model.__qualname__}",
+              }
+
+          data = {
+              "source_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "task_handlers": {
+                  key: f"{fn.__module__}.{fn.__qualname__}"
+                  for key, fn in sorted(_HANDLER_REGISTRY.items())
+              },
+              "action_count": len(actions),
+              "actions": actions,
+          }
+          Path("runtime-registry-contracts.json").write_text(
+              json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+          )
+          print("SOURCE_SHA", data["source_sha"])
+          print("TASK_HANDLERS", json.dumps(data["task_handlers"], sort_keys=True))
+          print("ACTION_COUNT", data["action_count"])
+          print("ACTION_NAMES", json.dumps(sorted(actions)))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-${{ matrix.target }}-${{ github.sha }}
+          retention-days: 30
+          path: runtime-registry-contracts.json
+
+  compare:
+    needs: registry
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: registry-*
+          path: registry-artifacts
+
+      - name: Compare action names, callable owners and declared authorities
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          names = sorted(Path("registry-artifacts").glob("registry-*/runtime-registry-contracts.json"))
+          assert len(names) == 2, [str(x) for x in names]
+          payloads = [json.loads(p.read_text()) for p in names]
+          by_sha = {p["source_sha"]: p for p in payloads}
+          recovery = by_sha["16fb8b169f086396b704bb6b1ce7f69b16a7e26c"]
+          main = by_sha["6c90f7933fd23bacfe7a28bc11d56d8a8c50986a"]
+          a, b = recovery["actions"], main["actions"]
+          shared = sorted(a.keys() & b.keys())
+          differences = {}
+          for name in shared:
+              if a[name] != b[name]:
+                  differences[name] = {"recovery": a[name], "later": b[name]}
+          report = {
+              "recovery_actions": len(a),
+              "later_actions": len(b),
+              "shared_names": len(shared),
+              "later_only_names": sorted(b.keys() - a.keys()),
+              "recovery_only_names": sorted(a.keys() - b.keys()),
+              "changed_declared_action_contracts": differences,
+              "recovery_task_handlers": recovery["task_handlers"],
+              "later_task_handlers": main["task_handlers"],
+              "boundary": "dynamic registration contracts; does not establish behavioral equivalence",
+          }
+          Path("registry-contract-delta.json").write_text(
+              json.dumps(report, indent=2, sort_keys=True) + "\n"
+          )
+          print("REGISTRY_COMPARE", json.dumps({
+              "recovery_actions": len(a),
+              "later_actions": len(b),
+              "shared_names": len(shared),
+              "later_only_names": report["later_only_names"],
+              "recovery_only_names": report["recovery_only_names"],
+              "changed_declared_action_contract_count": len(differences),
+              "changed_action_names": sorted(differences),
+              "task_handlers_identical": report["recovery_task_handlers"] == report["later_task_handlers"],
+          }, sort_keys=True))
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: registry-comparison-${{ github.sha }}
+          retention-days: 30
+          path: registry-contract-delta.json
