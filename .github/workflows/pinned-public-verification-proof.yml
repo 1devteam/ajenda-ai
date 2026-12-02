@@ -1,0 +1,120 @@
+name: Pinned Public Identity Verification and Report Proof (Audit Only)
+
+on:
+  push:
+    branches:
+      - audit/runtime-control-coverage-census
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pinned-public-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run existing verifier, binding and compilation contract suites
+        run: |
+          git rev-parse HEAD | tee verified-source-sha.txt
+          python -m pytest -q -ra \
+            tests/unit/tools/test_web_actions.py \
+            tests/unit/services/test_mission_input_binding.py \
+            tests/unit/services/test_mission_composition_engine.py \
+            --junitxml=verified-public-contracts.xml
+
+      - name: Validate JUnit completeness
+        if: success()
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          r=ET.parse("verified-public-contracts.xml").getroot()
+          s=[r] if r.tag=="testsuite" else list(r.iter("testsuite"))
+          c={k:sum(int(x.get(k,"0")) for x in s) for k in ("tests","failures","errors","skipped")}
+          print("PUBLIC_VERIFIER_UNIT",c)
+          if not s or c["tests"] == 0 or any(c[k] for k in ("failures","errors","skipped")):
+              raise SystemExit("Public verifier source contract incomplete")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-identity-unit-${{ github.sha }}
+          retention-days: 30
+          path: |
+            verified-source-sha.txt
+            verified-public-contracts.xml
+
+  offline-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Execute non-live full public research runtime cases with PostgreSQL/Redis
+        run: |
+          git rev-parse HEAD | tee runtime-source-sha.txt
+          docker info --format '{{.ServerVersion}}'
+          python -m pytest -q -ra -m "not live" \
+            tests/integration/runtime/test_public_research_runtime_live.py \
+            --junitxml=public-research-runtime.xml
+
+      - name: Validate JUnit completeness
+        if: success()
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          r=ET.parse("public-research-runtime.xml").getroot()
+          s=[r] if r.tag=="testsuite" else list(r.iter("testsuite"))
+          c={k:sum(int(x.get(k,"0")) for x in s) for k in ("tests","failures","errors","skipped")}
+          print("PUBLIC_VERIFIER_REAL",c)
+          if not s or c["tests"] == 0 or any(c[k] for k in ("failures","errors","skipped")):
+              raise SystemExit("Public research offline runtime proof incomplete")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-identity-runtime-${{ github.sha }}
+          retention-days: 30
+          path: |
+            runtime-source-sha.txt
+            public-research-runtime.xml
