@@ -78,3 +78,42 @@ jobs:
             /tmp/ajenda-reviewed-authority-sinks.json
             /tmp/ajenda-canonical-graph.json
             /tmp/ajenda-runtime-control-census.json
+
+  compare:
+    needs: census
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout independent comparator
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Download both pinned-source census artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-control-*
+          path: audit-evidence
+          merge-multiple: false
+
+      - name: Build source-only candidate difference report
+        shell: bash
+        run: |
+          set -euo pipefail
+          recovery=($(find audit-evidence -path '*/runtime-control-recovery-*/ajenda-runtime-control-census.json' -type f))
+          later=($(find audit-evidence -path '*/runtime-control-later-main-*/ajenda-runtime-control-census.json' -type f))
+          test "${#recovery[@]}" -eq 1
+          test "${#later[@]}" -eq 1
+          python scripts/validation/compare_runtime_control_census.py \
+            --recovery "${recovery[0]}" \
+            --later "${later[0]}" \
+            --output /tmp/runtime-control-source-delta.json
+
+      - name: Preserve independent comparison
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-control-recovery-vs-main-${{ github.sha }}
+          retention-days: 30
+          path: /tmp/runtime-control-source-delta.json
