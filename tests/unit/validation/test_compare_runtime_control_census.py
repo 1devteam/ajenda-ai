@@ -48,3 +48,24 @@ def test_different_scope_requires_owner_review() -> None:
 def test_invalid_schema_fails_closed() -> None:
     with pytest.raises(ValueError, match="schema"):
         module.compare({"schema_version": 99}, _report({}, []))
+
+
+def test_repeated_identical_calls_preserve_occurrence_count() -> None:
+    """Repeated invocations in one scope must not disappear in set comparison."""
+    item = {"path": "backend/worker.py", "line": 8, "scope": "Worker.run",
+            "category": "runtime_execution", "evidence_kind": "call",
+            "expression": "self.execute"}
+    earlier = _report({"backend/worker.py": "old"}, [item, {**item, "line": 9}])
+    later = _report({"backend/worker.py": "new"}, [
+        item, {**item, "line": 19}, {**item, "line": 20},
+    ])
+    diff = module.compare(earlier, later)
+    assert diff["candidate_identities_unchanged_count"] == 2
+    assert diff["candidate_occurrences_added_count"] == 1
+    assert diff["candidate_occurrences_removed_count"] == 0
+    assert diff["candidate_identities_added"][0]["occurrence_count"] == 1
+    assert (
+        diff["candidate_identities_unchanged_count"]
+        + diff["candidate_occurrences_added_count"]
+        == diff["later_candidate_count"]
+    )
