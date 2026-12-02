@@ -42,6 +42,7 @@ jobs:
             tests/unit/tools/test_web_actions.py \
             tests/unit/tools/test_research_report_action.py \
             tests/unit/services/test_mission_composition_engine.py \
+            tests/unit/services/test_revops_vertical_know_how.py \
             tests/unit/services/test_mission_input_binding.py \
             tests/unit/tools/test_action_registry.py \
             tests/contract/runtime/test_canonical_execution_path_contract.py \
