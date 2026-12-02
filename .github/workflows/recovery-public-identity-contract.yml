@@ -77,6 +77,7 @@ jobs:
         run: |
           git rev-parse HEAD > runtime-sha.txt
           python -m pytest -q -ra \
+            tests/integration/runtime/test_recovery_public_identity_report_real.py \
             tests/integration/runtime/test_hvac_dallas_research_artifact_real.py \
             tests/integration/runtime/test_vertical_ops_research_template_runtime_real.py \
             tests/integration/runtime/test_worker_executes_tool_invoke_task_real.py \
