@@ -36,11 +36,15 @@ def compare(recovery: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
     a = recovery["source_digests"]
     b = later["source_digests"]
     a_keys, b_keys = set(a), set(b)
-    a_candidates = {_identity(item) for item in recovery["findings"]}
-    b_candidates = {_identity(item) for item in later["findings"]}
+    # A set loses repeated same-callee invocations in one function. Compare
+    # multisets so occurrence totals remain internally consistent while line
+    # number moves alone do not imply a changed operation.
+    a_candidates = Counter(_identity(item) for item in recovery["findings"])
+    b_candidates = Counter(_identity(item) for item in later["findings"])
+    unchanged_candidates = a_candidates & b_candidates
     new_candidates = b_candidates - a_candidates
     missing_candidates = a_candidates - b_candidates
-    review_paths = sorted({x[0] for x in new_candidates | missing_candidates})
+    review_paths = sorted({x[0] for x in new_candidates.keys() | missing_candidates.keys()})
     return {
         "schema_version": 1,
         "scope": "source_candidate_diff_not_runtime_reachability_or_authority_proof",
@@ -52,12 +56,24 @@ def compare(recovery: dict[str, Any], later: dict[str, Any]) -> dict[str, Any]:
         "later_removed_source_paths": sorted(a_keys - b_keys),
         "recovery_candidate_count": len(recovery["findings"]),
         "later_candidate_count": len(later["findings"]),
-        "candidate_identities_unchanged_count": len(a_candidates & b_candidates),
-        "candidate_identities_added": [list(x) for x in sorted(new_candidates)],
-        "candidate_identities_removed": [list(x) for x in sorted(missing_candidates)],
+        "candidate_identities_unchanged_count": sum(unchanged_candidates.values()),
+        "candidate_occurrences_added_count": sum(new_candidates.values()),
+        "candidate_occurrences_removed_count": sum(missing_candidates.values()),
+        "candidate_identities_added": [
+            {"identity": list(x), "occurrence_count": new_candidates[x]} for x in sorted(new_candidates)
+        ],
+        "candidate_identities_removed": [
+            {"identity": list(x), "occurrence_count": missing_candidates[x]} for x in sorted(missing_candidates)
+        ],
         "candidate_diff_review_paths": review_paths,
-        "added_candidate_categories": dict(sorted(Counter(x[2] for x in new_candidates).items())),
-        "removed_candidate_categories": dict(sorted(Counter(x[2] for x in missing_candidates).items())),
+        "added_candidate_categories": dict(sorted(
+            Counter({category: sum(n for x, n in new_candidates.items() if x[2] == category)
+                     for category in {x[2] for x in new_candidates}}).items()
+        )),
+        "removed_candidate_categories": dict(sorted(
+            Counter({category: sum(n for x, n in missing_candidates.items() if x[2] == category)
+                     for category in {x[2] for x in missing_candidates}}).items()
+        )),
         "recovery_graph_parity": recovery.get("graph_parity"),
         "later_graph_parity": later.get("graph_parity"),
     }
@@ -78,8 +94,8 @@ def main() -> int:
     print(f"Sources: {result['recovery_file_count']} recovery / {result['later_file_count']} later")
     print(f"Candidate sites: {result['recovery_candidate_count']} recovery / {result['later_candidate_count']} later")
     print(f"Unchanged candidate identities: {result['candidate_identities_unchanged_count']}")
-    print(f"Added candidate identities: {len(result['candidate_identities_added'])}")
-    print(f"Removed candidate identities: {len(result['candidate_identities_removed'])}")
+    print(f"Added candidate occurrences: {result['candidate_occurrences_added_count']}")
+    print(f"Removed candidate occurrences: {result['candidate_occurrences_removed_count']}")
     print(f"Changed candidate identity paths to review: {len(result['candidate_diff_review_paths'])}")
     return 0
 
