@@ -2,6 +2,12 @@
 
 These instructions apply to AI agents, Codex sessions, connector-assisted edits, and local automation working in this repository.
 
+## Binding Ajenda engineering standard
+
+The owner-approved **Ajenda Durable Engineering & Coding Standard v1.0.0** is published in [`docs/AJENDA_CFC.md`](docs/AJENDA_CFC.md) (Google Drive owner approval: 2026-12-02). **Read the complete current standard before nontrivial investigation, implementation, review, merging, migrations, releases, or engineering reporting.** Follow it alongside `PROJECT_SPEC.md`, applicable security/architecture/migration contracts, and this `AGENTS.md`.
+
+The standard governs contributor conduct; it does **not** add a runtime policy decision engine, replace the existing runtime/security owners, or constitute proof that a runtime requirement is already implemented. If it conflicts with an existing mandatory contract, preserve the safe state and obtain an accountable owner decision; do not silently weaken tenant isolation, authorization, evidence integrity, or durable state.
+
 ## Operating doctrine
 
 - Treat implementation files, tests, migrations, and runtime proof as the source of truth.
