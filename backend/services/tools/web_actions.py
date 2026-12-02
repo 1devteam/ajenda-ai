@@ -26,6 +26,7 @@ from backend.services.tools.schemas import (
     ActionRuntimeContext,
     EvidenceItem,
     ResearchObserveContactsInput,
+    ResearchVerifyPublicCandidatesInput,
     ResearchVerifyPublicIdentityInput,
     SideEffectClass,
     ToolInvocation,
@@ -501,9 +502,10 @@ def web_open_write(invocation: ToolInvocation, context: ActionRuntimeContext) ->
 
 def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = ResearchObserveContactsInput.model_validate(invocation.input)
+    action_name = invocation.action
     raw_prospects = [item for item in payload.prospects if isinstance(item, dict)]
     if payload.binding_required and not raw_prospects:
-        raise ValueError("research.observe_contacts requires bound prospect_candidates")
+        raise ValueError(f"{action_name} requires bound prospect_candidates")
 
     seen_urls: set[str] = set()
     duplicate_url_count = 0
@@ -515,6 +517,14 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     followed_link_hosts: set[str] = set()
     limit = payload.requested_quantity
     page_attempt_limit = min(max(limit * 3, limit), 50)
+    location = str(payload.context.get("location") or "").casefold()
+    location_markers = tuple(
+        token for token in re.findall(r"[a-z0-9]{3,}", location) if token not in {"the", "and", "area"}
+    )
+    # Preserve the original local observation fallback if the caller supplies no
+    # typed market location; composition binds the actual location for public verification.
+    if not location_markers:
+        location_markers = ("dallas", "dfw", "texas", " tx ")
 
     for prospect in raw_prospects:
         if len(verified_prospect_candidates) >= limit:
@@ -609,6 +619,43 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     }
                 )
                 continue
+            if not fixture_contacts and not payload.collect_contacts:
+                # An identity-only fixture proves the company, not a contact field.
+                company = prospect.get("company") or prospect.get("name")
+                source_url = f"fixture://{prospect.get('prospect_id') or prospect.get('id') or company}"
+                description = str(
+                    prospect.get("product_description") or prospect.get("description")
+                    or prospect.get("automation_opportunity") or "Local fixture company record."
+                )
+                research_summary = str(
+                    prospect.get("research_summary") or prospect.get("automation_opportunity") or description
+                )
+                pages.append({
+                    "url": source_url,
+                    "real": False,
+                    "status_code": None,
+                    "title": company,
+                    "error": None,
+                    "company": company,
+                    "domain": prospect.get("domain"),
+                    "identity_status": "verified",
+                    "source_reliability": "local_fixture",
+                    "identity_evidence_urls": [source_url],
+                    "evidence_class": "fixture",
+                })
+                verified_prospect_candidates.append({
+                    **prospect,
+                    "company": company,
+                    "real": False,
+                    "source": "local_fixture",
+                    "product_description": description,
+                    "research_summary": research_summary,
+                    "identity_status": "verified",
+                    "identity_evidence_urls": [source_url],
+                    "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
+                    "observed_contacts": [],
+                })
+                continue
             if not fixture_contacts:
                 unobserved.append(
                     {
@@ -666,7 +713,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
                 }
             )
-            for item in fixture_contacts:
+            for item in (fixture_contacts if payload.collect_contacts else []):
                 observed_contacts.append(
                     {
                         **item,
@@ -779,7 +826,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         snapshot = fetch_public_page(
             url_or_domain=url,
             timeout_seconds=payload.timeout_seconds,
-            action_name="research.observe_contacts",
+            action_name=action_name,
             text_preview_chars=8000,
         )
         page_record: dict[str, object] = {
@@ -820,7 +867,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             or prospect.get("company")
         )
         industry_evidence = any(marker in page_text for marker in industry_markers)
-        locality_evidence = any(marker in page_text for marker in ("dallas", "dfw", "texas", " tx "))
+        locality_evidence = any(marker in page_text for marker in location_markers)
         identity_status = (
             "verified"
             if host_matches
@@ -904,7 +951,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                 identity_text_match = bool(tokens) and any(token in linked_text for token in tokens)
                 host_text_match = bool(host_tokens) and any(token in linked_text for token in host_tokens)
                 industry_text_match = any(marker in linked_text for marker in industry_markers)
-                locality_text_match = any(marker in linked_text for marker in ("dallas", "dfw", "texas", " tx "))
+                locality_text_match = any(marker in linked_text for marker in location_markers)
                 if (
                     not linked_snapshot.real
                     or linked_actual_host != linked_host
