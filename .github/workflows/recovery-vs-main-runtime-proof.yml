@@ -1,0 +1,180 @@
+name: Pinned Recovery vs Main Runtime Contract Proof
+
+on:
+  pull_request:
+    branches:
+      - recovery/pr569-base
+  push:
+    branches:
+      - audit/runtime-control-coverage-census
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-vs-main-runtime-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: recovery
+            ref: 16fb8b169f086396b704bb6b1ce7f69b16a7e26c
+            python: "3.12"
+          - target: later-main
+            ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+            python: "3.13"
+    env:
+      AJENDA_ENV: test
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_RATE_LIMIT_REQUESTS: "10000"
+      AJENDA_RATE_LIMIT_WINDOW_SECONDS: "60"
+    steps:
+      - name: Checkout exact target revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Capture source and interpreter
+        run: |
+          git rev-parse HEAD | tee runtime-source-sha.txt
+          python --version
+
+      - name: Run common source and contract tests
+        run: |
+          python -m pytest -q -ra \
+            tests/unit/services/test_mission_intake_quality.py \
+            tests/unit/services/test_execution_coordinator.py \
+            tests/unit/services/test_mission_status_rollup.py \
+            tests/unit/services/test_mission_composition_engine.py \
+            tests/contract/api/test_mission_queue_contract.py \
+            tests/contract/runtime/test_canonical_execution_path_contract.py \
+            tests/unit/tools/test_tool_runtime_authority.py \
+            tests/unit/services/test_execution_coordinator_policy_denial_contract.py \
+            tests/unit/services/test_execution_coordinator_policy_review_contract.py \
+            tests/unit/api/test_worker_http_admission_removed.py \
+            --junitxml=runtime-source-tests.xml
+
+      - name: Validate result accounting
+        if: success()
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("runtime-source-tests.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+          counts = {key: sum(int(s.get(key, "0")) for s in suites)
+                    for key in ("tests", "failures", "errors", "skipped")}
+          print("SOURCE", counts)
+          if not suites or counts["tests"] == 0 or any(
+              counts[k] for k in ("failures", "errors", "skipped")
+          ):
+              raise SystemExit("Common-source contract proof incomplete")
+          PY
+
+      - name: Preserve unit contract evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-contract-${{ matrix.target }}-${{ github.sha }}
+          retention-days: 30
+          path: |
+            runtime-source-sha.txt
+            runtime-source-tests.xml
+
+  real-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: recovery
+            ref: 16fb8b169f086396b704bb6b1ce7f69b16a7e26c
+            python: "3.12"
+          - target: later-main
+            ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+            python: "3.13"
+    env:
+      AJENDA_ENV: test
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_RATE_LIMIT_REQUESTS: "10000"
+      AJENDA_RATE_LIMIT_WINDOW_SECONDS: "60"
+    steps:
+      - name: Checkout exact target revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Capture Docker and source identity
+        run: |
+          git rev-parse HEAD | tee runtime-real-sha.txt
+          docker info --format '{{.ServerVersion}}'
+          python --version
+
+      - name: Run common real-DB/Redis execution and recovery suites
+        run: |
+          python -m pytest -q -ra \
+            tests/integration/queue/test_queue_flow_real.py \
+            tests/integration/runtime/test_worker_executes_tool_invoke_task_real.py \
+            tests/integration/runtime/test_runtime_reconciliation_enforcement_real.py \
+            tests/integration/runtime/test_mixed_tenant_selective_recovery_real.py \
+            tests/integration/runtime/test_lease_recovery_real.py \
+            tests/integration/runtime/test_task_graph_runtime_admission_real.py \
+            tests/integration/runtime/test_claim_start_failure_recovery_real.py \
+            tests/integration/runtime/test_worker_loop_dispatcher_compensation_real.py \
+            tests/integration/assurance/test_continuous_assurance_real.py \
+            --junitxml=runtime-real-tests.xml
+
+      - name: Validate result accounting
+        if: success()
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse("runtime-real-tests.xml").getroot()
+          suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
+          counts = {key: sum(int(s.get(key, "0")) for s in suites)
+                    for key in ("tests", "failures", "errors", "skipped")}
+          print("REAL", counts)
+          if not suites or counts["tests"] == 0 or any(
+              counts[k] for k in ("failures", "errors", "skipped")
+          ):
+              raise SystemExit("Common real-runtime proof incomplete")
+          PY
+
+      - name: Preserve real-runtime test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-runtime-${{ matrix.target }}-${{ github.sha }}
+          retention-days: 30
+          path: |
+            runtime-real-sha.txt
+            runtime-real-tests.xml
