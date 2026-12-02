@@ -1,0 +1,64 @@
+name: Runtime Control Census (Audit Only)
+
+on:
+  pull_request:
+    branches:
+      - recovery/pr569-base
+  push:
+    branches:
+      - audit/runtime-control-coverage-census
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-control-census-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install project development dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+
+      - name: Verify census unit tests
+        run: python -m pytest -q tests/unit/validation/test_runtime_control_census.py
+
+      - name: Verify existing authority sink inventory
+        run: python scripts/validation/runtime_authority_inventory_check.py --json > /tmp/ajenda-reviewed-authority-sinks.json
+
+      - name: Generate canonical GRAFT source graph
+        run: python scripts/validation/build_dependency_graph.py --output /tmp/ajenda-canonical-graph.json
+
+      - name: Run independent complete-backend control candidate census and GRAFT module parity
+        run: |
+          python scripts/validation/runtime_control_census.py \
+            --root backend \
+            --repository-root . \
+            --graph /tmp/ajenda-canonical-graph.json \
+            --require-graph-parity \
+            --output /tmp/ajenda-runtime-control-census.json
+
+      - name: Preserve source, GRAFT and authority inventories
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-control-census-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            /tmp/ajenda-reviewed-authority-sinks.json
+            /tmp/ajenda-canonical-graph.json
+            /tmp/ajenda-runtime-control-census.json
