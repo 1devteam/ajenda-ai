@@ -1,0 +1,191 @@
+"""End-to-end fixture proof for public company identity → saved research report.
+
+Runs the canonical HTTP compose/confirm/launch and worker/dispatcher chain under
+real PostgreSQL and Redis. No external company or provider claims are made.
+"""
+from __future__ import annotations
+
+import uuid
+from unittest.mock import patch
+
+import pytest
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import sessionmaker
+
+from backend.api.routes import mission as mission_module
+from backend.api.routes import mission_composition as composition_module
+from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
+from backend.app.dependencies.services import get_queue_adapter
+from backend.auth.principal import Principal, PrincipalType
+from backend.db.tenant_session import activate_tenant_session
+from backend.domain.enums import ExecutionTaskState
+from backend.domain.execution_task import ExecutionTask
+from backend.domain.tenant import Tenant
+from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
+from backend.services.ajenda_demo_fixtures import supplemental_demo_records
+from backend.services.mission_composition.proposal_store import clear_proposals_for_tests
+from backend.services.quota_enforcement import QuotaEnforcementService
+from backend.services.worker_runtime_service import WorkerRuntimeService
+from backend.workers.task_dispatcher import TaskDispatcher
+
+pytestmark = pytest.mark.integration
+INSTRUCTION = (
+    "Find three software development companies in Austin using local fixture data only. "
+    "Write a research report with source evidence and evidence gaps. Do not contact anyone."
+)
+
+
+def _application(*, tenant_id: uuid.UUID, session, queue_adapter) -> FastAPI:
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def principal(request: Request, call_next):  # type: ignore[no-untyped-def]
+        request.state.principal = Principal(
+            subject_id="public-identity-fixture-operator",
+            tenant_id=str(tenant_id),
+            principal_type=PrincipalType.USER,
+            roles=("tenant_admin",),
+        )
+        return await call_next(request)
+
+    app.include_router(composition_module.router, prefix="/v1")
+    app.include_router(mission_module.router, prefix="/v1")
+    app.dependency_overrides[get_request_tenant_id] = lambda: tenant_id
+    app.dependency_overrides[get_tenant_db_session] = lambda: session
+    app.dependency_overrides[get_queue_adapter] = lambda: queue_adapter
+    return app
+
+
+def test_three_austin_software_companies_save_verified_identity_report(
+    pg_engine, queue_adapter, redis_client
+) -> None:
+    clear_proposals_for_tests()
+    tenant_id = uuid.uuid4()
+    tenant = str(tenant_id)
+    worker_id = "worker-austin-public-identity"
+    session_factory = sessionmaker(bind=pg_engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    setup = session_factory()
+    try:
+        activate_tenant_session(setup, tenant)
+        setup.add(Tenant(
+            id=tenant_id, name="Austin Fixture Research", slug=f"austin-fixture-{tenant_id.hex[:8]}",
+            plan="free",
+        ))
+        setup.flush()
+        QuotaEnforcementService(setup).check_and_record_mission_creation(tenant_id)
+        records = TenantInternalRecordRepository(setup)
+        source = supplemental_demo_records()["account"]
+        eligible = {
+            record_id: value for record_id, value in source.items()
+            if value.get("source") == "local_fixture"
+            and value.get("industry") == "software development"
+            and value.get("location") == "Austin"
+        }
+        assert len(eligible) >= 3
+        for record_id, value in eligible.items():
+            records.write_record(
+                tenant_id=tenant,
+                record_type="account",
+                record_id=record_id,
+                data=value,
+            )
+        setup.commit()
+
+        app = _application(tenant_id=tenant_id, session=setup, queue_adapter=queue_adapter)
+        with (
+            patch.object(composition_module, "require_route_permission", return_value=None),
+            patch.object(mission_module, "require_route_permission", return_value=None),
+        ):
+            client = TestClient(app, raise_server_exceptions=False)
+            response = client.post("/v1/missions/compose", json={"instruction": INSTRUCTION})
+            assert response.status_code == 200, response.text
+            composition = response.json()
+            assert composition["ready_to_start"] is True, composition
+            actions = [item["action_name"] for item in composition["planned_steps"]]
+            assert "web.research" in actions
+            assert "research.verify_public_candidates" in actions
+            assert "research.synthesize_report" in actions
+            assert "research.observe_contacts" not in actions
+
+            confirmation = client.post(
+                f"/v1/missions/proposals/{composition['proposal_id']}/confirm",
+                json={"composition": composition["composition"]},
+            )
+            assert confirmation.status_code == 200, confirmation.text
+            mission_id = uuid.UUID(confirmation.json()["mission_id"])
+            launch = client.post(f"/v1/missions/{mission_id}/launch")
+            assert launch.status_code == 200, launch.text
+            assert launch.json()["runtime_admitted"] is True, launch.text
+            assert launch.json()["queued_task_ids"], launch.text
+        setup.commit()
+    finally:
+        setup.close()
+
+    completed_actions: list[str] = []
+    # Each task must be claimed and run by canonical WorkerRuntimeService /
+    # TaskDispatcher. No ad-hoc direct handler execution or fake task updates.
+    for _ in range(10):
+        session = session_factory()
+        try:
+            activate_tenant_session(session, tenant)
+            tasks = list(session.scalars(select(ExecutionTask).where(
+                ExecutionTask.tenant_id == tenant,
+                ExecutionTask.mission_id == mission_id,
+            )).all())
+            if not tasks:
+                pytest.fail("Mission launched without materialized execution tasks")
+            runtime = WorkerRuntimeService(session, queue_adapter)
+            task = runtime.claim_next_task(tenant_id=tenant, worker_id=worker_id)
+            if task is None:
+                break
+            lease_id = uuid.UUID(str(task.metadata_json["worker_lease_id"]))
+            action = task.metadata_json["tool_invocation"]["action"]
+            runtime.heartbeat(tenant_id=tenant, lease_id=lease_id, worker_id=worker_id)
+            runtime.start_execution(tenant_id=tenant, lease_id=lease_id, worker_id=worker_id)
+            session.commit()
+            task_id = task.id
+        finally:
+            session.close()
+        TaskDispatcher(
+            session_factory=session_factory,
+            queue=queue_adapter,
+            worker_id=worker_id,
+            tenant_id=tenant,
+        ).execute(task_id=task_id, lease_id=lease_id)
+        completed_actions.append(action)
+
+    verify = session_factory()
+    try:
+        activate_tenant_session(verify, tenant)
+        tasks = list(verify.scalars(select(ExecutionTask).where(
+            ExecutionTask.tenant_id == tenant,
+            ExecutionTask.mission_id == mission_id,
+        )).all())
+        by_action = {
+            task.metadata_json["tool_invocation"]["action"]: task
+            for task in tasks if isinstance(task.metadata_json.get("tool_invocation"), dict)
+        }
+        assert {"web.research", "research.verify_public_candidates", "research.synthesize_report"} <= set(by_action)
+        for action in ("web.research", "research.verify_public_candidates", "research.synthesize_report"):
+            assert action in completed_actions, {"completed": completed_actions, "tasks": {
+                a: t.status for a, t in by_action.items()
+            }}
+            assert by_action[action].status == ExecutionTaskState.COMPLETED.value
+
+        verified = by_action["research.verify_public_candidates"].metadata_json["handler_result"]["output"]
+        assert verified["accept_met"] is True
+        assert verified["observed_contacts"] == []
+        assert len(verified["verified_prospect_candidates"]) == 3
+        assert all(row.get("identity_status") == "verified" for row in verified["verified_prospect_candidates"])
+        assert all(row.get("real") is False for row in verified["verified_prospect_candidates"])
+
+        report = by_action["research.synthesize_report"].metadata_json["handler_result"]["output"]["research_report"]
+        assert report["candidate_count"] == 3
+        assert len(report["comparison"]) == 3
+        assert all(row["identity_status"] == "verified" for row in report["comparison"])
+        assert report["market_opportunities"] == []
+        assert report["result_semantics"] == "observed_candidates"
+    finally:
+        verify.close()
