@@ -358,8 +358,8 @@ def test_detailed_report_deliverable_materializes_synthesis_node() -> None:
     assert synthesis["input_contract"]["tool_invocation"]["input"]["binding_required"] is True
     assert synthesis["metadata"]["input_bindings"] == [
         {
-            "from_step": "ability-web-research",
-            "output_path": "$.prospect_candidates",
+            "from_step": "ability-research-verify_public_candidates",
+            "output_path": "$.verified_prospect_candidates",
             "to_step": "ability-research-synthesize_report",
             "input_path": "$.input.prospects",
         }
@@ -476,6 +476,7 @@ def test_valid_injected_structured_planner_is_persisted_as_non_authoritative_pro
             clause_ids = tuple(item["clause_id"] for item in request.material_clauses)  # type: ignore[attr-defined]
             job_keys = (
                 "research.discover_prospects",
+                "research.verify_public_candidates",
                 "research.observe_sources",
                 "sales.qualify_prospects",
                 "gtm.enrich_contacts",
@@ -562,7 +563,9 @@ def test_public_discovery_always_routes_through_identity_observation() -> None:
     keys = {job.job_key for job in route_jobs_for_intent(intent)}
 
     assert "research.discover_prospects" in keys
-    assert "research.observe_sources" in keys
+    assert "research.verify_public_candidates" in keys
+    # Plain company research must not collect emails/phones without a request.
+    assert "research.observe_sources" not in keys
     assert "sales.qualify_prospects" not in keys
 
 
