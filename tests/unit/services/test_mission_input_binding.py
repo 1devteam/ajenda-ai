@@ -535,3 +535,86 @@ def test_bind_raises_dependency_not_ready() -> None:
             task=draft,
             mission_tasks=[research, draft],
         )
+
+
+def test_verified_public_research_empty_outcome_preserves_source_lineage() -> None:
+    mission_id = uuid.uuid4()
+    tenant_id = str(uuid.uuid4())
+    research = _task(
+        node_key="ability-web-research",
+        status=ExecutionTaskState.COMPLETED.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        output={
+            "prospect_candidates": [],
+            "include_public_search": True,
+            "public_search_real": True,
+            "valid_empty_result": {
+                "classification": "valid_empty",
+                "reason": "completed discovery found no company sources",
+            },
+        },
+    )
+    research.metadata_json["tool_invocation"]["action"] = "web.research"
+    verifier = _task(
+        node_key="ability-research-verify_public_candidates",
+        status=ExecutionTaskState.RUNNING.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        dependency_keys=["ability-web-research"],
+        tool_input={"prospects": [], "binding_required": True, "collect_contacts": False},
+        input_bindings=[{
+            "from_step": "ability-web-research",
+            "output_path": "$.prospect_candidates",
+            "input_path": "$.input.prospects",
+        }],
+    )
+    verifier.metadata_json["tool_invocation"]["action"] = "research.verify_public_candidates"
+
+    bound, audit = apply_input_bindings(
+        tool_input=verifier.metadata_json["tool_invocation"]["input"],
+        task=verifier,
+        mission_tasks=[research, verifier],
+    )
+    assert bound["prospects"] == []
+    assert bound["context"]["valid_empty_upstream"][0]["source_task_id"] == str(research.id)
+    assert audit["valid_empty_upstream"][0]["source_action"] == "web.research"
+
+
+def test_provider_failure_never_becomes_valid_empty_verification() -> None:
+    mission_id = uuid.uuid4()
+    tenant_id = str(uuid.uuid4())
+    research = _task(
+        node_key="ability-web-research",
+        status=ExecutionTaskState.COMPLETED.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        output={
+            "prospect_candidates": [],
+            "include_public_search": True,
+            "public_search_real": False,
+            "search_error": "provider unavailable",
+        },
+    )
+    research.metadata_json["tool_invocation"]["action"] = "web.research"
+    verifier = _task(
+        node_key="ability-research-verify_public_candidates",
+        status=ExecutionTaskState.RUNNING.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        dependency_keys=["ability-web-research"],
+        tool_input={"prospects": [], "binding_required": True, "collect_contacts": False},
+        input_bindings=[{
+            "from_step": "ability-web-research",
+            "output_path": "$.prospect_candidates",
+            "input_path": "$.input.prospects",
+        }],
+    )
+    verifier.metadata_json["tool_invocation"]["action"] = "research.verify_public_candidates"
+
+    with pytest.raises(Exception, match="public search provider did not return evidence"):
+        apply_input_bindings(
+            tool_input=verifier.metadata_json["tool_invocation"]["input"],
+            task=verifier,
+            mission_tasks=[research, verifier],
+        )
