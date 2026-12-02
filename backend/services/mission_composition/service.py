@@ -370,7 +370,10 @@ class MissionCompositionService:
         coverage_assessment = assess_coverage(intent, internal_capacity=internal_capacity)
         epistemic_context = build_epistemic_context(intent, coverage_assessment)
         jobs = route_jobs_for_intent(intent)
-        know_how = select_vertical_know_how(intent.requested_outcomes)
+        know_how = select_vertical_know_how(
+            intent.requested_outcomes,
+            context_requirements=intent.context_requirements,
+        )
         if know_how is not None:
             validate_know_how_runtime_references(know_how)
         planner_proposal: dict[str, Any] | None = None
@@ -752,7 +755,10 @@ class MissionCompositionService:
             _runtime_deliverable_request(record.intent),
             coverage_assessment=record.coverage_assessment,
             epistemic_context=record.epistemic_context,
-            know_how=select_vertical_know_how(record.intent.requested_outcomes) or REVOPS_V1_KNOW_HOW,
+            know_how=select_vertical_know_how(
+                    record.intent.requested_outcomes,
+                    context_requirements=record.intent.context_requirements,
+                ) or REVOPS_V1_KNOW_HOW,
             minimum_rows=record.intent.requested_quantity or 0,
             minimum_rows_by_artifact={
                 "qualified_prospects": record.intent.qualification_quantity or record.intent.requested_quantity or 0,
@@ -1146,7 +1152,10 @@ class MissionCompositionService:
                 _runtime_deliverable_request(record.intent),
                 coverage_assessment=record.coverage_assessment,
                 epistemic_context=record.epistemic_context,
-                know_how=select_vertical_know_how(record.intent.requested_outcomes) or REVOPS_V1_KNOW_HOW,
+                know_how=select_vertical_know_how(
+                    record.intent.requested_outcomes,
+                    context_requirements=record.intent.context_requirements,
+                ) or REVOPS_V1_KNOW_HOW,
                 minimum_rows=record.intent.requested_quantity or 0,
                 minimum_rows_by_artifact={
                     "qualified_prospects": record.intent.qualification_quantity
