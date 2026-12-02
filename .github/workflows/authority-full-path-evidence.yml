@@ -140,3 +140,67 @@ jobs:
           path: |
             full-path-real-sha.txt
             full-path-real.xml
+
+  graft-authority-map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Record source SHA and generate canonical dependency graph
+        run: |
+          git rev-parse HEAD | tee full-path-graph-sha.txt
+          python scripts/validation/build_dependency_graph.py --output full-path-graph.json
+      - name: Compute explicit authority/mission blockers impact and proof selection
+        run: |
+          python scripts/validation/graph_impact_analysis.py \
+            --changed-file backend/services/mission_intake_quality.py \
+            --changed-file backend/services/mission_runtime_queue_admission_service.py \
+            --changed-file backend/services/execution_coordinator.py \
+            --changed-file backend/services/tools/runtime_authority.py \
+            --changed-file backend/services/mission_composition/confirmation_phase.py \
+            --changed-file backend/services/mission_composition/compile_phase.py \
+            --changed-file backend/services/worker_runtime_rollup.py \
+            --changed-file backend/services/mission_bridge/materialization.py \
+            --changed-file backend/api/routes/mission.py \
+            --output full-path-impact.json
+          python scripts/validation/graph_proof_selection.py \
+            --impact-report full-path-impact.json \
+            --output full-path-proof-selection.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          graph = json.loads(Path("full-path-graph.json").read_text())
+          impact = json.loads(Path("full-path-impact.json").read_text())
+          proof = json.loads(Path("full-path-proof-selection.json").read_text())
+          print("GRAPH nodes=", len(graph["nodes"]), "edges=", len(graph["edges"]))
+          print("GRAPH_SHA256", impact["graph_sha256"])
+          print("IMPACT", json.dumps(impact["metrics"], sort_keys=True))
+          print("UNMAPPED", json.dumps(impact["unmapped_changed_files"], sort_keys=True))
+          print("INVARIANTS", json.dumps([x["id"] for x in impact["relevant_invariants"]], sort_keys=True))
+          print("PROOF_SELECTION", json.dumps(proof["metrics"], sort_keys=True))
+          print("SELECTED_TESTS", json.dumps(proof["required_tests"], sort_keys=True))
+          if impact["unmapped_changed_files"]:
+              raise SystemExit("Authority seed(s) absent from GRAFT graph")
+          PY
+      - name: Prove declared runtime authority sinks still converge on canonical owners
+        run: |
+          python scripts/validation/runtime_authority_inventory_check.py
+          python scripts/validation/runtime_authority_inventory_check.py --json > full-path-authority-sinks.json
+      - name: Upload graph and authority evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-path-authority-graph-evidence
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            full-path-graph-sha.txt
+            full-path-graph.json
+            full-path-impact.json
+            full-path-proof-selection.json
+            full-path-authority-sinks.json
