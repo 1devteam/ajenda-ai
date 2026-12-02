@@ -33,7 +33,7 @@ jobs:
       - name: Python syntax and source lint
         run: |
           python -m compileall -q backend/services/tools/web_actions.py backend/services/tools/schemas.py backend/services/mission_composition tests/unit/tools/test_recovery_verified_public_candidates.py
-          python -m ruff check backend/services/tools/web_actions.py backend/services/tools/schemas.py backend/services/tools/mission_input_binding.py backend/services/mission_composition/action_inputs.py backend/services/mission_composition/plan_compiler.py backend/services/mission_composition/capability_resolver.py backend/services/mission_composition/job_catalog.py backend/services/abilities/catalog.py tests/unit/tools/test_recovery_verified_public_candidates.py
+          python -m ruff check backend/services/tools/web_actions.py backend/services/tools/schemas.py backend/services/tools/mission_input_binding.py backend/services/mission_composition/action_inputs.py backend/services/mission_composition/plan_compiler.py backend/services/mission_composition/capability_resolver.py backend/services/mission_composition/job_catalog.py backend/services/abilities/catalog.py tests/unit/tools/test_recovery_verified_public_candidates.py tests/unit/validation/test_build_dependency_graph.py
       - name: Test complete source-owned public verification and existing contracts
         run: |
           git rev-parse HEAD > source-sha.txt
@@ -43,6 +43,7 @@ jobs:
             tests/unit/tools/test_research_report_action.py \
             tests/unit/services/test_mission_composition_engine.py \
             tests/unit/services/test_revops_vertical_know_how.py \
+            tests/unit/validation/test_build_dependency_graph.py \
             tests/unit/services/test_mission_input_binding.py \
             tests/unit/tools/test_action_registry.py \
             tests/contract/runtime/test_canonical_execution_path_contract.py \
