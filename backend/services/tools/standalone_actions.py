@@ -597,6 +597,17 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         "local_fixture_only": payload.local_fixture_only,
         "public_search_real": public_search_real,
         "search_error": search_error,
+        "valid_empty_result": (
+            {
+                "classification": "valid_empty",
+                "reason": "completed public discovery returned no candidate company sources",
+            }
+            if payload.include_public_search
+            and public_search_real
+            and not search_error
+            and not prospect_candidates
+            else None
+        ),
         "access_mode": "public_search" if payload.include_public_search else "internal_research",
         "business_context_source": business_context.source,
         "source": (
