@@ -49,6 +49,14 @@ jobs:
             tests/unit/services/test_mission_composition_engine.py \
             tests/unit/tools/test_tool_runtime_authority.py \
             tests/unit/architecture/test_authority_blocker_audit_witnesses.py \
+            tests/contract/runtime/test_canonical_execution_path_contract.py \
+            tests/unit/api/test_worker_http_admission_removed.py \
+            tests/unit/services/test_execution_coordinator_policy_denial_contract.py \
+            tests/unit/services/test_execution_coordinator_policy_review_contract.py \
+            tests/unit/api/test_ability_runtime_authority_resolution.py \
+            tests/unit/api/test_admin_approve_review.py \
+            tests/unit/api/test_review_queue_routes.py \
+            tests/unit/services/test_confirmation_rls_scope_contract.py \
             --junitxml=full-path-unit.xml
       - name: Verify test suite accounting
         if: success()
@@ -112,6 +120,10 @@ jobs:
             tests/integration/runtime/test_runtime_reconciliation_enforcement_real.py \
             tests/integration/runtime/test_mixed_tenant_selective_recovery_real.py \
             tests/integration/runtime/test_lease_recovery_real.py \
+            tests/integration/runtime/test_task_graph_runtime_admission_real.py \
+            tests/integration/runtime/test_runtime_queue_dispatch_atomicity_real.py \
+            tests/integration/runtime/test_claim_start_failure_recovery_real.py \
+            tests/integration/runtime/test_worker_loop_dispatcher_compensation_real.py \
             --junitxml=full-path-real.xml
       - name: Verify test suite accounting
         if: success()
