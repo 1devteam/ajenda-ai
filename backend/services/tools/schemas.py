@@ -255,6 +255,9 @@ class ResearchReportInput(BaseModel):
     objective: str = Field(min_length=1, max_length=1000)
     prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     binding_required: bool = False
+    # A read-only result can explain a completed, source-proven empty search;
+    # unverifiable provider failures must never become valid-empty success.
+    valid_empty_upstream: list[dict[str, str]] = Field(default_factory=list, max_length=10)
 
 
 class FollowupDraftInput(BaseModel):
