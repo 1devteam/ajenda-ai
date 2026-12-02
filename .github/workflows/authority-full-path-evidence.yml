@@ -48,6 +48,7 @@ jobs:
             tests/contract/api/test_mission_queue_contract.py \
             tests/unit/services/test_mission_composition_engine.py \
             tests/unit/tools/test_tool_runtime_authority.py \
+            tests/unit/architecture/test_authority_blocker_audit_witnesses.py \
             --junitxml=full-path-unit.xml
       - name: Verify test suite accounting
         if: success()
