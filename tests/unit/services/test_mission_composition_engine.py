@@ -366,7 +366,7 @@ def test_detailed_report_deliverable_materializes_synthesis_node() -> None:
     ]
     assert record.task_graph_preview["edges"]
     assert record.composition_provenance.know_how_id == "revops.gtm-crm-communications"
-    assert record.composition_provenance.know_how_version == "2.0.0"
+    assert record.composition_provenance.know_how_version == "2.1.0"
     assert record.composition_provenance.grants_execution_authority is False
 
 
@@ -447,7 +447,7 @@ def test_revops_composition_is_pinned_to_selected_know_how_version() -> None:
         instruction=ROOFING_INSTRUCTION,
     )
     assert record.composition_provenance.know_how_id == "revops.research-to-approved-outreach"
-    assert record.composition_provenance.know_how_version == "1.0.0"
+    assert record.composition_provenance.know_how_version == "1.1.0"
 
 
 def test_unrepresentable_action_scope_returns_named_work_with_planner_gap(
