@@ -1,0 +1,91 @@
+name: Recovery Public Identity Contract — Isolated Proof
+
+on:
+  push:
+    branches:
+      - recovery/public-identity-verification-contract
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-public-identity-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract-and-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Python syntax and source lint
+        run: |
+          python -m compileall -q backend/services/tools/web_actions.py backend/services/tools/schemas.py backend/services/mission_composition tests/unit/tools/test_recovery_verified_public_candidates.py
+          python -m ruff check backend/services/tools/web_actions.py backend/services/tools/schemas.py backend/services/tools/mission_input_binding.py backend/services/mission_composition/action_inputs.py backend/services/mission_composition/plan_compiler.py backend/services/mission_composition/capability_resolver.py backend/services/mission_composition/job_catalog.py backend/services/abilities/catalog.py tests/unit/tools/test_recovery_verified_public_candidates.py
+      - name: Test complete source-owned public verification and existing contracts
+        run: |
+          git rev-parse HEAD > source-sha.txt
+          python -m pytest -q -ra \
+            tests/unit/tools/test_recovery_verified_public_candidates.py \
+            tests/unit/tools/test_web_actions.py \
+            tests/unit/services/test_mission_composition_engine.py \
+            tests/unit/services/test_mission_input_binding.py \
+            tests/unit/tools/test_action_registry.py \
+            tests/contract/runtime/test_canonical_execution_path_contract.py \
+            --junitxml=public-verification-contracts.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-public-identity-contracts-${{ github.sha }}
+          retention-days: 30
+          path: |
+            source-sha.txt
+            public-verification-contracts.xml
+
+  integrated-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+      AJENDA_RATE_LIMIT_REQUESTS: "10000"
+      AJENDA_RATE_LIMIT_WINDOW_SECONDS: "60"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Test PostgreSQL/Redis mission and runtime path
+        run: |
+          git rev-parse HEAD > runtime-sha.txt
+          python -m pytest -q -ra \
+            tests/integration/runtime/test_hvac_dallas_research_artifact_real.py \
+            tests/integration/runtime/test_vertical_ops_research_template_runtime_real.py \
+            tests/integration/runtime/test_worker_executes_tool_invoke_task_real.py \
+            tests/integration/runtime/test_task_graph_runtime_admission_real.py \
+            --junitxml=public-verification-runtime.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: recovery-public-identity-runtime-${{ github.sha }}
+          retention-days: 30
+          path: |
+            runtime-sha.txt
+            public-verification-runtime.xml
