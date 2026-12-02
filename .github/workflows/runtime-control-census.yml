@@ -50,7 +50,7 @@ jobs:
           python -m pip install "./target[dev]"
 
       - name: Verify independent census unit tests
-        run: python -m pytest -q tests/unit/validation/test_runtime_control_census.py
+        run: python -m pytest -q tests/unit/validation/test_runtime_control_census.py tests/unit/validation/test_compare_runtime_control_census.py
 
       - name: Verify target authority sink inventory
         run: python target/scripts/validation/runtime_authority_inventory_check.py --json > /tmp/ajenda-reviewed-authority-sinks.json
