@@ -979,13 +979,17 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     "observed_contacts": [],
                 }
                 verified_prospect_candidates.append(candidate)
-                extracted = extract_observed_contacts(
-                    text=" ".join(
-                        part
-                        for part in (linked_snapshot.title, linked_snapshot.text_preview, linked_snapshot.body_preview)
-                        if isinstance(part, str)
-                    ),
-                    source_url=linked_snapshot.url,
+                extracted = (
+                    extract_observed_contacts(
+                        text=" ".join(
+                            part
+                            for part in (linked_snapshot.title, linked_snapshot.text_preview, linked_snapshot.body_preview)
+                            if isinstance(part, str)
+                        ),
+                        source_url=linked_snapshot.url,
+                    )
+                    if payload.collect_contacts
+                    else []
                 )
                 for item in extracted:
                     contact = {
@@ -1002,7 +1006,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     }
                     observed_contacts.append(contact)
                     candidate["observed_contacts"].append(contact)
-                if not extracted:
+                if payload.collect_contacts and not extracted:
                     contact = {
                         "kind": None,
                         "value": None,
@@ -1036,7 +1040,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         ]
         if snapshot.url and snapshot.url not in sources:
             sources.append(snapshot.url[:500])
-        extracted = extract_observed_contacts(text=haystack, source_url=snapshot.url)
+        extracted = extract_observed_contacts(text=haystack, source_url=snapshot.url) if payload.collect_contacts else []
         if not extracted:
             if identity_status == "verified":
                 # Identity verification is independent of contact extraction.
@@ -1068,11 +1072,12 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                         "observed_contacts": [],
                     }
                 )
-                observed_contacts.append(
-                    {
-                        "kind": None,
-                        "value": None,
-                        "source_url": snapshot.url,
+                if payload.collect_contacts:
+                    observed_contacts.append(
+                        {
+                            "kind": None,
+                            "value": None,
+                            "source_url": snapshot.url,
                         "real": True,
                         "company": prospect.get("company"),
                         "domain": page_record["domain"],
