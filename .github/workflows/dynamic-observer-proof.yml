@@ -1,0 +1,141 @@
+name: Pinned Dynamic Ownership and Observer Failure Proof
+
+on:
+  push:
+    branches:
+      - audit/runtime-control-coverage-census
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dynamic-observer-proof-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  source-and-failure-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - name: Checkout audit-only evidence
+        uses: actions/checkout@v7
+
+      - name: Checkout exact later-main source
+        uses: actions/checkout@v7
+        with:
+          ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+          path: target
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Install pinned target dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "./target[dev]"
+
+      - name: Preserve exact source and test identities
+        run: |
+          git rev-parse HEAD > audit-source-sha.txt
+          git -C target rev-parse HEAD > target-source-sha.txt
+          cp tests/audit/test_runtime_observer_failure_isolation.py target/tests/unit/services/test_runtime_observer_failure_isolation_audit.py
+
+      - name: Run existing and new observer/registration/worker-transaction tests
+        working-directory: target
+        run: |
+          python -m pytest -q -ra \
+            tests/unit/services/test_runtime_observation_delivery.py \
+            tests/unit/services/test_runtime_observer_failure_isolation_audit.py \
+            tests/unit/services/test_worker_runtime_service_transaction_contract.py \
+            tests/contract/runtime/test_canonical_execution_path_contract.py \
+            tests/unit/tools/test_action_registry.py \
+            --junitxml=../dynamic-ownership-tests.xml
+
+      - name: Check strict test accounting
+        if: success()
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('dynamic-ownership-tests.xml').getroot()
+          suites = [root] if root.tag == 'testsuite' else list(root.iter('testsuite'))
+          counts = {k: sum(int(s.get(k, '0')) for s in suites)
+                    for k in ('tests', 'failures', 'errors', 'skipped')}
+          print('DYNAMIC_OBSERVER', counts)
+          if not suites or counts['tests'] == 0 or any(
+              counts[k] for k in ('failures', 'errors', 'skipped')
+          ):
+              raise SystemExit('Observer/dispatcher proof incomplete')
+          PY
+
+      - name: Enumerate imported live task handlers and registered action definitions
+        working-directory: target
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from backend.workers.task_dispatcher import _HANDLER_REGISTRY
+          from backend.services.tools.action_registry import get_default_action_registry
+          registry = get_default_action_registry(rebuild=True)
+          data = {
+              "task_handlers": {
+                  key: f"{fn.__module__}.{fn.__qualname__}"
+                  for key, fn in sorted(_HANDLER_REGISTRY.items())
+              },
+              "action_names": sorted(registry.actions),
+              "action_count": len(registry.actions),
+          }
+          Path('../runtime-registration.json').write_text(
+              json.dumps(data, indent=2, sort_keys=True) + '\n', encoding='utf-8'
+          )
+          print('REGISTERED_TASK_HANDLERS', data['task_handlers'])
+          print('REGISTERED_ACTION_COUNT', data['action_count'])
+          PY
+
+      - name: Run existing GRAFT graph impact and proof selection for authority and observer files
+        working-directory: target
+        run: |
+          python scripts/validation/graph_impact_analysis.py \
+            --changed-file backend/workers/task_dispatcher.py \
+            --changed-file backend/workers/handlers/tool_invoke.py \
+            --changed-file backend/services/tools/runtime_authority.py \
+            --changed-file backend/services/runtime_observation_delivery.py \
+            --changed-file backend/services/worker_runtime_service.py \
+            --changed-file backend/services/runtime_queue_dispatcher.py \
+            --output ../dynamic-runtime-impact.json
+          python scripts/validation/graph_proof_selection.py \
+            --impact-report ../dynamic-runtime-impact.json \
+            --output ../dynamic-runtime-proof-selection.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('../dynamic-runtime-impact.json').read_text())
+          p=json.loads(Path('../dynamic-runtime-proof-selection.json').read_text())
+          print('GRAPH_METRICS', json.dumps(r['metrics'], sort_keys=True))
+          print('UNMAPPED', json.dumps(r['unmapped_changed_files']))
+          print('SELECTED_PROOF_METRICS', json.dumps(p['metrics'], sort_keys=True))
+          if r['unmapped_changed_files']:
+              raise SystemExit('Requested authority source missing in canonical GRAFT')
+          PY
+
+      - name: Preserve exact source, graph and runtime registration evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pinned-dynamic-observer-proof-${{ github.sha }}
+          retention-days: 30
+          if-no-files-found: warn
+          path: |
+            audit-source-sha.txt
+            target-source-sha.txt
+            dynamic-ownership-tests.xml
+            runtime-registration.json
+            dynamic-runtime-impact.json
+            dynamic-runtime-proof-selection.json
