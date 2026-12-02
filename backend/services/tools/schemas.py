@@ -585,7 +585,15 @@ class ResearchObserveContactsInput(BaseModel):
     timeout_seconds: float = Field(default=8.0, ge=0.5, le=15.0)
     binding_required: bool = False
     local_fixture_only: bool = False
+    # Company verification and contact observation are separate outcomes.
+    collect_contacts: bool = True
     context: dict[str, Any] = Field(default_factory=dict)
+
+
+class ResearchVerifyPublicCandidatesInput(ResearchObserveContactsInput):
+    """Verify bound company identities without extracting contact details."""
+
+    collect_contacts: Literal[False] = False
 
 
 class ResearchVerifyPublicIdentityInput(BaseModel):
