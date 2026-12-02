@@ -19,43 +19,59 @@ concurrency:
 jobs:
   census:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: recovery
+            ref: 16fb8b169f086396b704bb6b1ce7f69b16a7e26c
+            python: "3.12"
+          - target: later-main
+            ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+            python: "3.13"
     steps:
-      - name: Checkout source
+      - name: Checkout independent census implementation
         uses: actions/checkout@v7
+
+      - name: Checkout pinned Ajenda target
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          path: target
 
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python }}
 
-      - name: Install project development dependencies
+      - name: Install target development dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ".[dev]"
+          python -m pip install "./target[dev]"
 
-      - name: Verify census unit tests
+      - name: Verify independent census unit tests
         run: python -m pytest -q tests/unit/validation/test_runtime_control_census.py
 
-      - name: Verify existing authority sink inventory
-        run: python scripts/validation/runtime_authority_inventory_check.py --json > /tmp/ajenda-reviewed-authority-sinks.json
+      - name: Verify target authority sink inventory
+        run: python target/scripts/validation/runtime_authority_inventory_check.py --json > /tmp/ajenda-reviewed-authority-sinks.json
 
-      - name: Generate canonical GRAFT source graph
-        run: python scripts/validation/build_dependency_graph.py --output /tmp/ajenda-canonical-graph.json
+      - name: Generate pinned canonical GRAFT source graph
+        run: python target/scripts/validation/build_dependency_graph.py --output /tmp/ajenda-canonical-graph.json
 
-      - name: Run independent complete-backend control candidate census and GRAFT module parity
+      - name: Run source candidate census and exact GRAFT module parity
         run: |
           python scripts/validation/runtime_control_census.py \
-            --root backend \
-            --repository-root . \
+            --root target/backend \
+            --repository-root target \
             --graph /tmp/ajenda-canonical-graph.json \
             --require-graph-parity \
             --output /tmp/ajenda-runtime-control-census.json
 
-      - name: Preserve source, GRAFT and authority inventories
+      - name: Preserve target source, graph and authority evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-control-census-${{ github.sha }}
+          name: runtime-control-${{ matrix.target }}-${{ github.sha }}
           if-no-files-found: warn
           retention-days: 30
           path: |
