@@ -504,7 +504,18 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     payload = ResearchObserveContactsInput.model_validate(invocation.input)
     action_name = invocation.action
     raw_prospects = [item for item in payload.prospects if isinstance(item, dict)]
-    if payload.binding_required and not raw_prospects:
+    candidate_empty_sources = payload.context.get("valid_empty_upstream")
+    valid_empty_upstream = [
+        item for item in candidate_empty_sources
+        if isinstance(item, dict)
+        and item.get("classification") == "valid_empty"
+        and isinstance(item.get("source_task_id"), str)
+        and isinstance(item.get("reason"), str)
+        and item["reason"].strip()
+    ] if isinstance(candidate_empty_sources, list) else []
+    if payload.binding_required and not raw_prospects and not (
+        not payload.collect_contacts and valid_empty_upstream
+    ):
         raise ValueError(f"{action_name} requires bound prospect_candidates")
 
     seen_urls: set[str] = set()
@@ -1232,10 +1243,22 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             else None
         ),
         "valid_empty_result": (
-            {"classification": "valid_empty",
-             "reason": "completed public identity verification rejected all candidate sources"}
-            if completed_identity_rejection
-            else None
+            {
+                "classification": "valid_empty",
+                "reason": valid_empty_upstream[0]["reason"],
+                "source_task_id": valid_empty_upstream[0]["source_task_id"],
+                "source_action": valid_empty_upstream[0].get("source_action"),
+                **(
+                    {"evidence_coverage": "incomplete"}
+                    if valid_empty_upstream[0].get("evidence_coverage") == "incomplete"
+                    else {}
+                ),
+            }
+            if not raw_prospects and valid_empty_upstream and not payload.collect_contacts
+            else {
+                "classification": "valid_empty",
+                "reason": "completed public identity verification rejected all candidate sources",
+            } if completed_identity_rejection else None
         ),
         "real": (
             any(item.get("real") is True for item in observed_contacts)
