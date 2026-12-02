@@ -146,3 +146,52 @@ def test_fixture_identity_only_does_not_invent_real_source_or_contact() -> None:
     assert result.output["real"] is False
     assert result.output["observed_contacts"] == []
     assert result.output["verified_prospect_candidates"][0]["identity_status"] == "verified"
+
+
+def test_completed_empty_discovery_is_attributed_but_not_accepted_as_verified_company() -> None:
+    registry = get_default_action_registry(rebuild=True)
+    source_task_id = str(uuid.uuid4())
+    result = registry.invoke(
+        ToolInvocation(
+            action="research.verify_public_candidates",
+            input={
+                "prospects": [],
+                "requested_quantity": 2,
+                "binding_required": True,
+                "collect_contacts": False,
+                "context": {
+                    "location": "Austin",
+                    "source": "public_search",
+                    "valid_empty_upstream": [{
+                        "classification": "valid_empty",
+                        "source_task_id": source_task_id,
+                        "source_action": "web.research",
+                        "reason": "completed search found no company sources",
+                    }],
+                },
+            },
+        ),
+        _context(),
+    )
+    assert result.output["accept_met"] is False
+    assert result.output["verified_prospect_candidates"] == []
+    assert result.output["valid_empty_result"]["source_task_id"] == source_task_id
+    assert result.output["observed_contacts"] == []
+
+
+def test_empty_verifier_input_without_producer_evidence_fails_closed() -> None:
+    registry = get_default_action_registry(rebuild=True)
+    with pytest.raises(ValueError, match="requires bound prospect_candidates"):
+        registry.invoke(
+            ToolInvocation(
+                action="research.verify_public_candidates",
+                input={
+                    "prospects": [],
+                    "requested_quantity": 2,
+                    "binding_required": True,
+                    "collect_contacts": False,
+                    "context": {"location": "Austin"},
+                },
+            ),
+            _context(),
+        )
