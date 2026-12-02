@@ -1081,15 +1081,15 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                             "real": True,
                             "company": prospect.get("company"),
                             "domain": page_record["domain"],
-                        "website": str(prospect.get("website") or prospect.get("url") or snapshot.url)[:500],
-                        "product_description": str(prospect.get("product_description") or "")[:1000],
-                        "research_summary": str(prospect.get("research_summary") or "")[:1000],
-                        "sources": sources,
-                        "prospect_id": prospect.get("prospect_id"),
-                        "identity_status": "verified",
-                        "identity_evidence_urls": page_record["identity_evidence_urls"],
-                    }
-                )
+                            "website": str(prospect.get("website") or prospect.get("url") or snapshot.url)[:500],
+                            "product_description": str(prospect.get("product_description") or "")[:1000],
+                            "research_summary": str(prospect.get("research_summary") or "")[:1000],
+                            "sources": sources,
+                            "prospect_id": prospect.get("prospect_id"),
+                            "identity_status": "verified",
+                            "identity_evidence_urls": page_record["identity_evidence_urls"],
+                        }
+                    )
                 if len(verified_prospect_candidates) >= limit:
                     break
             else:
