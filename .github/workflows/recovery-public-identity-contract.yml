@@ -40,6 +40,7 @@ jobs:
           python -m pytest -q -ra \
             tests/unit/tools/test_recovery_verified_public_candidates.py \
             tests/unit/tools/test_web_actions.py \
+            tests/unit/tools/test_research_report_action.py \
             tests/unit/services/test_mission_composition_engine.py \
             tests/unit/services/test_mission_input_binding.py \
             tests/unit/tools/test_action_registry.py \
