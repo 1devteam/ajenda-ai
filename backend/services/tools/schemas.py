@@ -587,7 +587,18 @@ class ResearchObserveContactsInput(BaseModel):
     local_fixture_only: bool = False
     # Company verification and contact observation are separate outcomes.
     collect_contacts: bool = True
+    minimum_verified_quantity: int | None = Field(default=None, ge=1, le=20)
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_verification_minimum(self) -> ResearchObserveContactsInput:
+        if self.minimum_verified_quantity is not None and (
+            self.collect_contacts or self.minimum_verified_quantity > self.requested_quantity
+        ):
+            raise ValueError(
+                "minimum_verified_quantity requires identity-only verification and cannot exceed the cap"
+            )
+        return self
 
 
 class ResearchVerifyPublicCandidatesInput(ResearchObserveContactsInput):
