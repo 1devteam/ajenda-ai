@@ -97,6 +97,10 @@ def main() -> int:
     print(f"Added candidate occurrences: {result['candidate_occurrences_added_count']}")
     print(f"Removed candidate occurrences: {result['candidate_occurrences_removed_count']}")
     print(f"Changed candidate identity paths to review: {len(result['candidate_diff_review_paths'])}")
+    print("Added categories: " + json.dumps(result["added_candidate_categories"], sort_keys=True))
+    print("Removed categories: " + json.dumps(result["removed_candidate_categories"], sort_keys=True))
+    for path in result["candidate_diff_review_paths"]:
+        print(f"REVIEW PATH: {path}")
     return 0
 
 
