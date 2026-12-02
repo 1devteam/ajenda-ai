@@ -756,9 +756,10 @@ class MissionCompositionService:
             coverage_assessment=record.coverage_assessment,
             epistemic_context=record.epistemic_context,
             know_how=select_vertical_know_how(
-                    record.intent.requested_outcomes,
-                    context_requirements=record.intent.context_requirements,
-                ) or REVOPS_V1_KNOW_HOW,
+                record.intent.requested_outcomes,
+                context_requirements=record.intent.context_requirements,
+            )
+            or REVOPS_V1_KNOW_HOW,
             minimum_rows=record.intent.requested_quantity or 0,
             minimum_rows_by_artifact={
                 "qualified_prospects": record.intent.qualification_quantity or record.intent.requested_quantity or 0,
@@ -1155,7 +1156,8 @@ class MissionCompositionService:
                 know_how=select_vertical_know_how(
                     record.intent.requested_outcomes,
                     context_requirements=record.intent.context_requirements,
-                ) or REVOPS_V1_KNOW_HOW,
+                )
+                or REVOPS_V1_KNOW_HOW,
                 minimum_rows=record.intent.requested_quantity or 0,
                 minimum_rows_by_artifact={
                     "qualified_prospects": record.intent.qualification_quantity
