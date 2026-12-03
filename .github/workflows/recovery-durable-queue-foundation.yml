@@ -192,3 +192,64 @@ jobs:
         run: |
           npm run build
           npm test -- --run
+
+  graft-change-impact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install graph tooling dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Pin recovery base and record GRAFT impact
+        env:
+          RECOVERY_BASE_SHA: d89948ff57294aa1f7ba4b87f99613e5005a62a3
+        run: |
+          git rev-parse HEAD | tee graft-source-sha.txt
+          git fetch --no-tags --depth=1 origin recovery/pr569-base
+          test "$(git rev-parse FETCH_HEAD)" = "$RECOVERY_BASE_SHA"
+          mkdir -p artifacts
+          python scripts/validation/graph_impact_analysis.py \
+            --base-ref "$RECOVERY_BASE_SHA" --head-ref "$GITHUB_SHA" \
+            --output artifacts/pr748-graft-impact.json
+          python scripts/validation/graph_proof_selection.py \
+            --impact-report artifacts/pr748-graft-impact.json \
+            --output artifacts/pr748-graft-proof-selection.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          impact = json.loads(Path("artifacts/pr748-graft-impact.json").read_text())
+          proof = json.loads(Path("artifacts/pr748-graft-proof-selection.json").read_text())
+          metrics = impact["metrics"]
+          print("Graph SHA256:", impact["graph_sha256"])
+          print("Changed files:", metrics["changed_file_count"])
+          print("Changed graph nodes:", metrics["changed_node_count"])
+          print("Upstream consumers:", metrics["upstream_consumer_count"])
+          print("Downstream dependencies:", metrics["downstream_dependency_count"])
+          print("Impacted tests:", metrics["impacted_test_count"])
+          print("Unmapped changed files:", metrics["unmapped_changed_file_count"])
+          print("Relevant invariants:", metrics["relevant_invariant_count"])
+          print("Required proof gates:", proof["required_gates"])
+          print("Review gates:", proof["review_gates"])
+          for item in proof["manual_review"]:
+              print("MANUAL REVIEW:", item)
+          assert metrics["changed_file_count"] > 0, "missing changed-file seeds"
+          assert metrics["changed_node_count"] > 0, "GRAFT failed to map any changed source nodes"
+          assert proof["metrics"]["required_test_count"] > 0, "GRAFT selected no test obligations"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-graft-impact-${{ github.sha }}
+          retention-days: 30
+          path: |
+            graft-source-sha.txt
+            artifacts/pr748-graft-impact.json
+            artifacts/pr748-graft-proof-selection.json
