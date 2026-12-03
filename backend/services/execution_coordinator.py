@@ -13,17 +13,17 @@ from backend.domain.execution_task import ExecutionTask
 from backend.domain.governance_event import GovernanceEvent
 from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY
 from backend.queue.base import QueueAdapter
+from backend.repositories.audit_event_repository import AuditEventRepository
+from backend.repositories.execution_task_repository import ExecutionTaskRepository
+from backend.repositories.governance_event_repository import GovernanceEventRepository
+from backend.repositories.mission_repository import MissionRepository
+from backend.runtime.transitions import transition_mission, transition_task
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.runtime_governance import (
     AbilityAuthorizationV1,
     ability_authorized,
     manifest_fingerprint,
 )
-from backend.repositories.audit_event_repository import AuditEventRepository
-from backend.repositories.execution_task_repository import ExecutionTaskRepository
-from backend.repositories.governance_event_repository import GovernanceEventRepository
-from backend.repositories.mission_repository import MissionRepository
-from backend.runtime.transitions import transition_mission, transition_task
 from backend.services.mission_bridge.queue_admission import record_reviewed_task_admission
 from backend.services.policy_guardian import PolicyGuardian
 from backend.services.runtime_governor import RuntimeGovernor
