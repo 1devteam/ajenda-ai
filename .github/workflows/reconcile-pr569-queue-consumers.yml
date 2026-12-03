@@ -1,0 +1,36 @@
+name: Reconcile — PR569 durable queue contract consumers
+on:
+  push:
+    branches:
+      - reconcile/pr569-durable-queue-consumers
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  queue-consumer-contracts:
+    name: Real PostgreSQL / Redis queue and intelligence witnesses
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AJENDA_ENV: test
+      AJENDA_DATABASE_URL: postgresql+psycopg://ajenda_test:ajenda_test@localhost:5432/ajenda_test
+      AJENDA_QUEUE_URL: redis://localhost:6379/0
+      AJENDA_QUEUE_ADAPTER: redis
+      AJENDA_OIDC_ISSUER: ""
+      AJENDA_OIDC_AUDIENCE: ajenda-api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+      - name: Confirm Docker daemon
+        run: docker info
+      - name: Prove canonical decision runtime after-commit queue consumer
+        run: |
+          python -m pytest -q -ra --tb=short --timeout=60 -m "integration and not live"             tests/integration/intelligence/test_decision_episode_materialization_real.py             tests/integration/intelligence/test_durable_experience_consolidation_real.py             tests/integration/intelligence/test_knowledge_decision_support_real.py
