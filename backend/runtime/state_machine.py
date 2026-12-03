@@ -62,7 +62,9 @@ class StateMachine:
         "running": {"paused", "completed", "failed", "cancelled"},
         "paused": {"running"},
         "completed": {"archived"},
-        "failed": {"archived"},
+        # A governed task retry may re-open the current execution projection.
+        # Earlier failed acceptance remains in immutable audit/history.
+        "failed": {"running", "archived"},
         "cancelled": {"archived"},
     }
 
