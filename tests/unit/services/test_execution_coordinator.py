@@ -8,7 +8,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from backend.domain.enums import ExecutionTaskState
-from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY
+from backend.domain.mission import (
+    MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY,
+    MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY,
+)
 from backend.queue.base import QueueOperationResult
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.runtime_governance import ability_authorized
@@ -116,7 +119,7 @@ def test_queue_task_fails_closed_before_audit_when_outbox_write_fails() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PLANNED.value)
     queue = MagicMock()
-    
+
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
     coordinator._dispatches.admit.side_effect = ValueError("outbox unavailable")
@@ -201,7 +204,9 @@ def test_reviewed_queue_admission_fails_closed_when_receipt_is_missing() -> None
     queue = MagicMock()
     queue.enqueue_task.return_value = QueueOperationResult(ok=True)
     coordinator = _coordinator_with_task(task=task, queue=queue)
-    coordinator._session.scalar.return_value.metadata_json = {}
+    coordinator._session.scalar.return_value.metadata_json = {
+        MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY: {"materialization_status": "materialized"}
+    }
 
     with pytest.raises(ValueError, match="runtime queue admission receipt is missing"):
         coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="admin-test")
@@ -209,6 +214,26 @@ def test_reviewed_queue_admission_fails_closed_when_receipt_is_missing() -> None
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
     queue.enqueue_task.assert_not_called()
     assert coordinator._governance.append.call_count == 0
+
+
+def test_direct_tenant_task_review_does_not_require_mission_graph_receipt() -> None:
+    """Standalone task review retains authorization without forged graph lineage."""
+
+    tenant_id = str(uuid.uuid4())
+    task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PENDING_REVIEW.value)
+    coordinator = _coordinator_with_task(task=task)
+    mission = coordinator._session.scalar.return_value
+    mission.metadata_json = {"unrelated_metadata": "untouched"}
+
+    approved = coordinator.approve_review_and_queue(
+        tenant_id=tenant_id, task_id=task.id, actor="authenticated-reviewer"
+    )
+
+    assert approved.ok is True
+    assert task.status == ExecutionTaskState.QUEUED.value
+    assert mission.metadata_json == {"unrelated_metadata": "untouched"}
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    assert coordinator._governance.append.call_args.args[0].event_type == "human_review_approved"
 
 
 def test_side_effect_task_requires_review_then_approval_issues_exact_action_grant() -> None:
@@ -610,9 +635,7 @@ def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> Non
     assert not reviewed.ok
     assert task.status == ExecutionTaskState.PENDING_REVIEW.value
     assert "ability manifest" in (reviewed.reason or "")
-    coordinator._dispatches.admit.assert_called_once_with(
-        task=task, held_for_review=True
-    )
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
     queue.enqueue_task.assert_not_called()
 
     approved = coordinator.approve_review_and_queue(
@@ -638,6 +661,4 @@ def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> Non
         reason="review withdrawn",
     )
     assert revoked.reason == "approval_revoked"
-    assert not ability_authorized(
-        task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id
-    )
+    assert not ability_authorized(task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id)
