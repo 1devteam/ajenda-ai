@@ -63,6 +63,8 @@ def _coordinator_with_task(*, task: SimpleNamespace, queue: MagicMock | None = N
     coordinator._policy.evaluate_task.return_value = _policy_allowed()
     coordinator._governance = MagicMock()
     coordinator._audit = MagicMock()
+    # Actual outbox behavior is exercised in real PostgreSQL integration tests.
+    coordinator._dispatches = MagicMock()
     return coordinator
 
 
@@ -107,22 +109,24 @@ def test_require_task_returns_task_for_matching_tenant() -> None:
     assert result is task
 
 
-def test_queue_task_restores_previous_planned_state_when_enqueue_fails() -> None:
+def test_queue_task_fails_closed_before_audit_when_outbox_write_fails() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PLANNED.value)
     queue = MagicMock()
-    queue.enqueue_task.return_value = QueueOperationResult(ok=False, reason="redis unavailable")
+    
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
-    with pytest.raises(ValueError, match="redis unavailable"):
+    coordinator._dispatches.admit.side_effect = ValueError("outbox unavailable")
+    with pytest.raises(ValueError, match="outbox unavailable"):
         coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
 
-    assert task.status == ExecutionTaskState.PLANNED.value
-    assert coordinator._session.flush.call_count == 2
+    # The caller's SQL rollback, not a second app-level mutation, reverts it.
+    assert task.status == ExecutionTaskState.QUEUED.value
+    queue.enqueue_task.assert_not_called()
     coordinator._audit.append.assert_not_called()
 
 
-def test_queue_task_enqueues_after_transitioning_planned_task_to_queued() -> None:
+def test_queue_task_records_outbox_before_commit_without_publishing() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PLANNED.value)
     queue = MagicMock()
@@ -134,25 +138,22 @@ def test_queue_task_enqueues_after_transitioning_planned_task_to_queued() -> Non
     assert result.ok is True
     assert result.state == ExecutionTaskState.QUEUED.value
     assert task.status == ExecutionTaskState.QUEUED.value
-    queue.enqueue_task.assert_called_once()
-    queued_message = queue.enqueue_task.call_args.args[0]
-    assert queued_message.tenant_id == tenant_id
-    assert queued_message.task_id == task.id
-    assert queued_message.payload == task.metadata_json
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    queue.enqueue_task.assert_not_called()
     coordinator._audit.append.assert_called_once()
 
 
-def test_queue_task_preserves_previous_retryable_state_on_enqueue_failure() -> None:
+def test_queue_task_does_not_publish_on_outbox_write_failure() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.FAILED.value)
     queue = MagicMock()
-    queue.enqueue_task.return_value = QueueOperationResult(ok=False, reason=None)
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
-    with pytest.raises(ValueError, match="queue enqueue failed"):
+    coordinator._dispatches.admit.side_effect = ValueError("dispatch unavailable")
+    with pytest.raises(ValueError, match="dispatch unavailable"):
         coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
 
-    assert task.status == ExecutionTaskState.FAILED.value
+    queue.enqueue_task.assert_not_called()
     coordinator._audit.append.assert_not_called()
 
 
@@ -168,7 +169,8 @@ def test_approve_review_queues_pending_review_task() -> None:
     assert result.ok is True
     assert result.state == ExecutionTaskState.QUEUED.value
     coordinator._tasks.get_for_update.assert_called_once_with(task.id)
-    queue.enqueue_task.assert_called_once()
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    queue.enqueue_task.assert_not_called()
     assert coordinator._governance.append.call_args.args[0].event_type == "human_review_approved"
     assert coordinator._audit.append.call_count == 2
     receipt = coordinator._session.scalar.return_value.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
@@ -176,17 +178,18 @@ def test_approve_review_queues_pending_review_task() -> None:
     assert receipt["pending_review_execution_task_ids"] == []
 
 
-def test_reviewed_queue_admission_receipt_is_not_updated_when_enqueue_fails() -> None:
+def test_reviewed_queue_admission_receipt_is_not_updated_when_outbox_fails() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PENDING_REVIEW.value)
     queue = MagicMock()
-    queue.enqueue_task.return_value = QueueOperationResult(ok=False, reason="redis unavailable")
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
-    with pytest.raises(ValueError, match="redis unavailable"):
+    coordinator._dispatches.admit.side_effect = ValueError("outbox unavailable")
+    with pytest.raises(ValueError, match="outbox unavailable"):
         coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="admin-test")
 
     coordinator._session.scalar.assert_not_called()
+    queue.enqueue_task.assert_not_called()
 
 
 def test_reviewed_queue_admission_fails_closed_when_receipt_is_missing() -> None:
@@ -200,7 +203,8 @@ def test_reviewed_queue_admission_fails_closed_when_receipt_is_missing() -> None
     with pytest.raises(ValueError, match="runtime queue admission receipt is missing"):
         coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="admin-test")
 
-    queue.enqueue_task.assert_called_once()
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    queue.enqueue_task.assert_not_called()
     assert coordinator._governance.append.call_count == 0
 
 
@@ -243,8 +247,8 @@ def test_side_effect_task_requires_review_then_approval_issues_exact_action_gran
     assert grant["reason"] == "human_review_approved"
     assert grant["approved_by"] == "admin:user-123"
     assert grant["revoked_at"] is None
-    queued = queue.enqueue_task.call_args.args[0]
-    assert queued.payload == task.metadata_json
+    coordinator._dispatches.admit.assert_any_call(task=task, held_for_review=False)
+    queue.enqueue_task.assert_not_called()
     assert side_effect_authorized(
         task.metadata_json,
         "gtm.email_send",
@@ -348,7 +352,9 @@ def test_side_effect_approval_binds_dependency_outputs_before_hashing_and_queuei
         tenant_id=tenant_id,
         task_id=task.id,
     )
-    assert queue.enqueue_task.call_args.args[0].payload["tool_invocation"] == invocation
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    assert task.metadata_json["tool_invocation"] == invocation
+    queue.enqueue_task.assert_not_called()
 
 
 def test_side_effect_approval_fails_closed_before_dependencies_complete() -> None:
@@ -502,7 +508,8 @@ def test_retry_task_reenters_admission_and_canonical_queue_boundary() -> None:
     assert task.status == ExecutionTaskState.QUEUED.value
     coordinator._governor.evaluate.assert_called_once()
     coordinator._policy.evaluate_task.assert_called_once_with(task)
-    queue.enqueue_task.assert_called_once()
+    coordinator._dispatches.retry.assert_called_once_with(task=task)
+    queue.enqueue_task.assert_not_called()
 
 
 def test_retry_side_effect_without_current_grant_returns_to_review() -> None:
