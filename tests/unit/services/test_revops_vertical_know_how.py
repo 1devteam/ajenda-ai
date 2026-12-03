@@ -160,12 +160,8 @@ def test_know_how_rejects_duplicate_job_ownership() -> None:
 
 
 def test_public_identity_know_how_is_new_revision_and_legacy_contract_is_unchanged() -> None:
-    old_v1_jobs = {
-        key for stage in REVOPS_V1_KNOW_HOW.stages for key in stage.job_keys
-    }
-    old_v2_jobs = {
-        key for stage in REVOPS_V2_KNOW_HOW.stages for key in stage.job_keys
-    }
+    old_v1_jobs = {key for stage in REVOPS_V1_KNOW_HOW.stages for key in stage.job_keys}
+    old_v2_jobs = {key for stage in REVOPS_V2_KNOW_HOW.stages for key in stage.job_keys}
     assert "research.verify_public_candidates" not in old_v1_jobs
     assert "research.verify_public_candidates" not in old_v2_jobs
     assert REVOPS_V1_KNOW_HOW.know_how_version == "1.0.0"
@@ -177,32 +173,23 @@ def test_public_identity_know_how_is_new_revision_and_legacy_contract_is_unchang
         assert new.know_how_version == old_version
         assert new.authority_class == "declarative"
         assert new.grants_execution_authority is False
-        assert "research.verify_public_candidates" in {
-            key for stage in new.stages for key in stage.job_keys
-        }
+        assert "research.verify_public_candidates" in {key for stage in new.stages for key in stage.job_keys}
         assert any(
             field.field_key == "verified_prospect_candidates"
             and field.produced_by_jobs == ("research.verify_public_candidates",)
             for field in new.deliverable_fields
         )
-        assert get_vertical_know_how(
-            know_how_id=new.know_how_id, know_how_version=new.know_how_version
-        ) is new
+        assert get_vertical_know_how(know_how_id=new.know_how_id, know_how_version=new.know_how_version) is new
         validate_know_how_runtime_references(new)
 
 
 def test_public_source_chooses_new_revision_but_internal_source_preserves_legacy() -> None:
     outcomes = ["research_prospects", "synthesize_research_report"]
-    assert select_vertical_know_how(
-        outcomes, context_requirements=["local_fixture_only"]
-    ) is REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW
-    assert select_vertical_know_how(
-        outcomes, context_requirements=[]
-    ) is REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW
-    assert select_vertical_know_how(
-        outcomes, context_requirements=["internal_crm_source"]
-    ) is REVOPS_V2_KNOW_HOW
-    assert select_vertical_know_how(
-        outcomes, context_requirements=["hubspot_source"]
-    ) is REVOPS_V2_KNOW_HOW
+    assert (
+        select_vertical_know_how(outcomes, context_requirements=["local_fixture_only"])
+        is REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW
+    )
+    assert select_vertical_know_how(outcomes, context_requirements=[]) is REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW
+    assert select_vertical_know_how(outcomes, context_requirements=["internal_crm_source"]) is REVOPS_V2_KNOW_HOW
+    assert select_vertical_know_how(outcomes, context_requirements=["hubspot_source"]) is REVOPS_V2_KNOW_HOW
     assert select_vertical_know_how(outcomes) is REVOPS_V2_KNOW_HOW
