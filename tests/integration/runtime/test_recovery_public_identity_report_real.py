@@ -28,9 +28,9 @@ from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.domain.tenant import Tenant
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.ajenda_demo_fixtures import supplemental_demo_records
+from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.mission_composition.proposal_store import clear_proposals_for_tests
 from backend.services.quota_enforcement import QuotaEnforcementService
-from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.tools.mission_input_binding import pending_dependency_keys
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.task_dispatcher import TaskDispatcher
