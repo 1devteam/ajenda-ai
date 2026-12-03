@@ -1,0 +1,37 @@
+name: Diagnostic — PR569 baseline contract reproduction
+on:
+  push:
+    branches:
+      - diagnostic/pr569-base-contract-reproduction
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-contracts:
+    name: Real Postgres / Redis inherited contract witness
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      AJENDA_ENV: test
+      AJENDA_DATABASE_URL: postgresql+psycopg://ajenda_test:ajenda_test@localhost:5432/ajenda_test
+      AJENDA_QUEUE_URL: redis://localhost:6379/0
+      AJENDA_QUEUE_ADAPTER: redis
+      AJENDA_OIDC_ISSUER: ""
+      AJENDA_OIDC_AUDIENCE: ajenda-api
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install exact baseline test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev]"
+      - name: Confirm container runtime
+        run: docker info
+      - name: Reproduce inherited owner-contract failures without changing implementation
+        run: |
+          python -m pytest -q -ra --tb=short --timeout=60 -m "integration and not live"             tests/integration/runtime/test_release_gating_runtime_real.py             tests/integration/credentials/test_external_invoke_authority_real.py             tests/integration/intelligence/test_decision_episode_materialization_real.py             tests/integration/api/test_task_queue_route_real.py
