@@ -15,7 +15,9 @@ def test_runtime_admission_coverage_is_unique_and_fail_closed() -> None:
     assert len(ids) == len(set(ids))
     assert all(boundary.fail_closed for boundary in RUNTIME_ADMISSION_COVERAGE)
     assert {"mission.graph_runtime_admission", "mission.runtime_queue_admission", "worker.dispatcher"} <= set(ids)
-    admission = next(item for item in RUNTIME_ADMISSION_COVERAGE if item.boundary_id == "mission.graph_runtime_admission")
+    admission = next(
+        item for item in RUNTIME_ADMISSION_COVERAGE if item.boundary_id == "mission.graph_runtime_admission"
+    )
     assert "evaluate_admission_integrity" not in admission.source_tokens
     assert "GRAFT admission integrity" not in admission.integrity_controls
     assert "rejected outcome review blocks runtime admission" in admission.source_tokens
