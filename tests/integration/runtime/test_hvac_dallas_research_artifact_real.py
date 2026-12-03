@@ -9,11 +9,13 @@ gaps_open and cannot confirm.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from backend.api.routes import mission as mission_module
@@ -29,6 +31,7 @@ from backend.domain.worker_lease import WorkerLease
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.mission_composition.deliverable_runtime_artifacts import collect_materialized_artifacts
 from backend.services.mission_composition.proposal_store import clear_proposals_for_tests
+from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.task_dispatcher import TaskDispatcher
@@ -151,15 +154,44 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             assert launch.status_code == 200, launch.text
             launched = launch.json()
             assert launched["compile_status"] == "ready"
-            assert launched["runtime_admitted"] is True
-            queued_task_ids = launched["queued_task_ids"]
-            assert queued_task_ids, launched
+            assert isinstance(launched["runtime_admitted"], bool)
         setup.commit()
-        task_id = uuid.UUID(queued_task_ids[0])
+        tasks = list(setup.scalars(select(ExecutionTask).where(
+            ExecutionTask.tenant_id == str(tenant_id),
+            ExecutionTask.mission_id == uuid.UUID(mission_id),
+        )).all())
+        source_task = next(
+            task for task in tasks
+            if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
+        )
+        task_id = source_task.id
+        # The vertical's research task is externally readable even when the
+        # fixture itself uses local data; template approval is not authority
+        # to waive the independent ability manifest's human review.
+        assert source_task.status == ExecutionTaskState.PENDING_REVIEW.value
+        approved = ExecutionCoordinator(setup, queue_adapter).approve_review_and_queue(
+            tenant_id=str(tenant_id),
+            task_id=task_id,
+            actor="hvac-fixture-reviewer",
+            approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        assert approved.ok, approved
+        setup.commit()
+        assert queue_adapter.pending_depth(tenant_id=str(tenant_id)) >= 1
+
         runtime = WorkerRuntimeService(setup, queue_adapter)
-        claimed = runtime.claim_next_task(tenant_id=str(tenant_id), worker_id=worker_id)
+        claimed = None
+        for _ in range(10):
+            candidate = runtime.claim_next_task(tenant_id=str(tenant_id), worker_id=worker_id)
+            if candidate is None:
+                continue  # a dependent may be deferred ahead of the source
+            assert candidate.id == task_id
+            claimed = candidate
+            break
         assert claimed is not None
-        assert claimed.id == task_id
+        assert claimed.metadata_json["execution_constraints"]["ability_authorization"]["approved_by"] == (
+            "hvac-fixture-reviewer"
+        )
         lease_id = uuid.UUID(str(claimed.metadata_json["worker_lease_id"]))
         runtime.heartbeat(tenant_id=str(tenant_id), lease_id=lease_id, worker_id=worker_id)
         runtime.start_execution(tenant_id=str(tenant_id), lease_id=lease_id, worker_id=worker_id)
