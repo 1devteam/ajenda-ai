@@ -33,9 +33,7 @@ class MissionAcceptanceContract(BaseModel):
     require_observed_contacts: bool = False
 
 
-def build_mission_acceptance_contract(
-    intent: MissionIntent, *, score_threshold_10: int
-) -> dict[str, object]:
+def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_10: int) -> dict[str, object]:
     """Derive one contract for confirmation and recompilation from the same intent.
 
     A generic research report requires the artifact, not speculative commercial
