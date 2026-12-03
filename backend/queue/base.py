@@ -51,9 +51,7 @@ class QueueAdapter(abc.ABC):
     def enqueue_task(self, message: QueueMessage) -> QueueOperationResult:
         raise NotImplementedError
 
-    def enqueue_task_idempotent(
-        self, message: QueueMessage, *, idempotency_key: str
-    ) -> QueueOperationResult:
+    def enqueue_task_idempotent(self, message: QueueMessage, *, idempotency_key: str) -> QueueOperationResult:
         """Publish a durable dispatch exactly once; unsupported adapters fail closed."""
         return QueueOperationResult(ok=False, reason="idempotent queue admission not supported")
 

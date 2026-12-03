@@ -170,12 +170,12 @@ class ToolRuntimeAuthority:
         # gate must independently validate the same task, tenant, payload,
         # policy fingerprint and unexpired human authorization.
         if manifest.approval_required and not ability_authorized(
-            task.metadata_json, manifest=manifest,
-            tenant_id=task.tenant_id, task_id=task.id,
+            task.metadata_json,
+            manifest=manifest,
+            tenant_id=task.tenant_id,
+            task_id=task.id,
         ):
-            raise ToolRuntimeAuthorityError(
-                "tool.invoke ability manifest requires a current task-bound human approval"
-            )
+            raise ToolRuntimeAuthorityError("tool.invoke ability manifest requires a current task-bound human approval")
         return invocation, action, effective_side_effect_class
 
     @staticmethod

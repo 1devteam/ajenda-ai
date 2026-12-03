@@ -34,9 +34,17 @@ RUNTIME_ADMISSION_COVERAGE: tuple[RuntimeAdmissionCoverage, ...] = (
         boundary_id="mission.graph_runtime_admission",
         kind="route",
         source_path="backend/api/routes/mission.py",
-        source_tokens=("def admit_mission_graph_to_runtime", "evaluate_admission_integrity"),
+        source_tokens=(
+            "def admit_mission_graph_to_runtime",
+            "materialization graph reference does not match current task graph",
+            "rejected outcome review blocks runtime admission",
+        ),
         authority_owner="runtime-admission-governance",
-        integrity_controls=("GRAFT admission integrity", "tenant-scoped capability/adapter visibility"),
+        integrity_controls=(
+            "current task graph/materialization reference match",
+            "rejected outcome review",
+            "tenant-scoped capability/adapter visibility",
+        ),
         mutation_scope="persist graph-to-runtime admission metadata only",
     ),
     RuntimeAdmissionCoverage(

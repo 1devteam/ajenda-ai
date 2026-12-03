@@ -238,9 +238,7 @@ def _propagate_research_provenance(
     bound["context"] = context
 
 
-def _verified_empty_research_source(
-    *, upstream: ExecutionTask, output: dict[str, Any]
-) -> dict[str, str] | None:
+def _verified_empty_research_source(*, upstream: ExecutionTask, output: dict[str, Any]) -> dict[str, str] | None:
     """Accept only a completed source's own explicit, attributable empty result."""
 
     if upstream.status != ExecutionTaskState.COMPLETED.value:
@@ -251,9 +249,7 @@ def _verified_empty_research_source(
     reason = marker.get("reason")
     if not isinstance(reason, str) or not reason.strip():
         return None
-    action = _action_name_from_metadata(
-        upstream.metadata_json if isinstance(upstream.metadata_json, dict) else {}
-    )
+    action = _action_name_from_metadata(upstream.metadata_json if isinstance(upstream.metadata_json, dict) else {})
     if action not in {"web.research", "research.verify_public_candidates", "research.observe_contacts"}:
         return None
     if action == "web.research" and output.get("public_search_real") is not True:
@@ -263,11 +259,7 @@ def _verified_empty_research_source(
         "reason": reason.strip()[:500],
         "source_task_id": str(upstream.id),
         "source_action": action,
-        **(
-            {"evidence_coverage": "incomplete"}
-            if marker.get("evidence_coverage") == "incomplete"
-            else {}
-        ),
+        **({"evidence_coverage": "incomplete"} if marker.get("evidence_coverage") == "incomplete" else {}),
     }
 
 
@@ -356,7 +348,9 @@ def default_bindings_for_action(*, action_name: str, dependency_keys: list[str])
                     "input_path": "$.input.prospects",
                 }
             )
-        elif action_name in {"research.observe_contacts", "research.verify_public_candidates"} and "record-search" in dep:
+        elif (
+            action_name in {"research.observe_contacts", "research.verify_public_candidates"} and "record-search" in dep
+        ):
             specs.append(
                 {
                     "from_step": dep,
@@ -681,9 +675,7 @@ def apply_input_bindings(
             if (not isinstance(prospects, list) or not prospects) and not valid_empty_allowed:
                 # Incomplete source evidence or a failed search never becomes
                 # a successful empty completion merely to satisfy a schema.
-                reason = (
-                    f"binding_required but no upstream prospects were available for {action_name or 'ability'}"
-                )
+                reason = f"binding_required but no upstream prospects were available for {action_name or 'ability'}"
                 if action_name == "research.verify_public_candidates" and public_search_failed:
                     reason += "; public search provider did not return evidence"
                 raise InputBindingError(reason)

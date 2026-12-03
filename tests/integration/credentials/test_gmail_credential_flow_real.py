@@ -15,6 +15,8 @@ from backend.services.network_egress import NetworkEgressResponse, VettedNetwork
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
 from tests.integration.credentials.credential_e2e_support import auth_headers, provision_operational_tenant
 
+from ._invoke_authority_helpers import approve_ability_for_direct_invoke
+
 pytestmark = pytest.mark.integration
 
 
@@ -160,6 +162,7 @@ def test_gmail_email_check_and_send_happy_path_via_egress_contract(
         jurisdiction="US-ALL",
         requires_human_review=False,
     )
+    approve_ability_for_direct_invoke(check_task)
     check_result = tool_invoke_handler(check_task, context)
     check_output = check_result["output"]
     assert check_output["emails"][0]["id"] == "msg-live-1"
@@ -203,6 +206,7 @@ def test_gmail_email_check_and_send_happy_path_via_egress_contract(
         jurisdiction="US-ALL",
         requires_human_review=False,
     )
+    approve_ability_for_direct_invoke(send_task)
     send_result = tool_invoke_handler(send_task, context)
     send_output = send_result["output"]
     assert send_output["real"] is True
@@ -254,6 +258,7 @@ def test_gmail_email_send_without_credential_fails_closed(
         jurisdiction="US-ALL",
         requires_human_review=False,
     )
+    approve_ability_for_direct_invoke(task)
     with pytest.raises(ToolRuntimeAuthorityError, match="credential denied"):
         tool_invoke_handler(
             task,

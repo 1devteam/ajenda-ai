@@ -602,10 +602,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
                 "classification": "valid_empty",
                 "reason": "completed public discovery returned no candidate company sources",
             }
-            if payload.include_public_search
-            and public_search_real
-            and not search_error
-            and not prospect_candidates
+            if payload.include_public_search and public_search_real and not search_error and not prospect_candidates
             else None
         ),
         "access_mode": "public_search" if payload.include_public_search else "internal_research",

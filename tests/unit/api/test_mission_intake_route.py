@@ -2414,7 +2414,9 @@ def test_runtime_admission_rejects_rejected_outcome_review() -> None:
     mission_repo.update_metadata.assert_not_called()
 
 
-def test_runtime_admission_runs_graft_before_auto_provisioning_authority() -> None:
+def test_runtime_admission_uses_canonical_auto_provisioning_without_graft_veto() -> None:
+    """Unselected graph nodes are handled by the admission owner, never GRAFT."""
+
     tenant_id = uuid.uuid4()
     mission_id = uuid.uuid4()
     app = _build_app(tenant_id)
@@ -2428,24 +2430,17 @@ def test_runtime_admission_runs_graft_before_auto_provisioning_authority() -> No
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
         patch("backend.api.routes.mission.OutcomeReviewRepository", return_value=outcome_repo),
-        patch(
-            "backend.api.routes.mission.evaluate_admission_integrity",
-            return_value={
-                "schema_version": "1.0",
-                "status": "blocked",
-                "findings": [{"code": "mission_credential.not_decryptable", "severity": "blocking"}],
-            },
-        ),
         patch("backend.api.routes.mission.provision_bridge_runtime_authority") as provision,
     ):
+        provision.return_value = {"node_authorities": []}
         response = client.post(
             f"/v1/missions/{mission_id}/runtime-admission",
             json={"admission_status": "validated", "selected_nodes": [], "auto_provision_authority": True},
         )
 
+    provision.assert_called_once()
     assert response.status_code == 400
-    assert response.json()["detail"]["message"] == "GRAFT runtime admission blocked"
-    provision.assert_not_called()
+    assert response.json() == {"detail": "no runtime-admissible tool.invoke nodes found on compiled task graph"}
     mission_repo.update_metadata.assert_not_called()
 
 

@@ -370,9 +370,7 @@ return {0, "dead-letter entry not found"}
         except Exception as exc:
             return QueueOperationResult(ok=False, reason=f"enqueue failed: {exc}")
 
-    def enqueue_task_idempotent(
-        self, message: QueueMessage, *, idempotency_key: str
-    ) -> QueueOperationResult:
+    def enqueue_task_idempotent(self, message: QueueMessage, *, idempotency_key: str) -> QueueOperationResult:
         """Atomically claim a dispatch generation in the ORIGINAL Redis list schema."""
         if not idempotency_key.strip():
             return QueueOperationResult(ok=False, reason="idempotency key must not be empty")
