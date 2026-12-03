@@ -96,7 +96,8 @@ def _prime_processing_payload(
     assert claimed.task_id == task_id
 
 
-def test_rg_queue_admission_end_to_end(pg_session, queue_adapter, redis_client) -> None:
+def test_rg_queue_admission_end_to_end(durable_pg_session, queue_adapter, redis_client) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     _create_tenant(pg_session, tenant_id)
     task = _create_task(pg_session, tenant_id)
@@ -118,10 +119,11 @@ def test_rg_queue_admission_end_to_end(pg_session, queue_adapter, redis_client) 
 
 
 def test_rg_queue_interruption_rolls_back_authoritative_state(
-    pg_session,
+    durable_pg_session,
     queue_adapter,
     monkeypatch,
 ) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     _create_tenant(pg_session, tenant_id)
     task = _create_task(pg_session, tenant_id)
@@ -153,11 +155,12 @@ def test_rg_queue_interruption_rolls_back_authoritative_state(
 
 
 def test_rg_queue_retry_after_transient_interruption_succeeds_cleanly(
-    pg_session,
+    durable_pg_session,
     queue_adapter,
     redis_client,
     monkeypatch,
 ) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     _create_tenant(pg_session, tenant_id)
     task = _create_task(pg_session, tenant_id)
@@ -518,7 +521,8 @@ def test_rg_mixed_tenant_concurrent_claims_remain_isolated(
         verify_session.close()
 
 
-def test_rg_happy_execution_flow(pg_session, queue_adapter, redis_client) -> None:
+def test_rg_happy_execution_flow(durable_pg_session, queue_adapter, redis_client) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     worker_id = "worker-rg-happy"
     _create_tenant(pg_session, tenant_id)
@@ -650,10 +654,11 @@ def test_rg_long_running_dispatcher_maintains_midflight_heartbeat(
 
 
 def test_rg_started_work_interrupted_before_completion_recovers_safely(
-    pg_session,
+    durable_pg_session,
     queue_adapter,
     redis_client,
 ) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     worker_id = "worker-rg-interrupted"
     _create_tenant(pg_session, tenant_id)
@@ -699,10 +704,11 @@ def test_rg_started_work_interrupted_before_completion_recovers_safely(
 
 
 def test_rg_duplicate_completion_rejected_without_processing_regression(
-    pg_session,
+    durable_pg_session,
     queue_adapter,
     redis_client,
 ) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     worker_id = "worker-rg-duplicate-complete"
     _create_tenant(pg_session, tenant_id)
@@ -745,7 +751,8 @@ def test_rg_duplicate_completion_rejected_without_processing_regression(
     assert second_completed_audit_count == 1
 
 
-def test_rg_forced_failure_path(pg_session, queue_adapter, redis_client) -> None:
+def test_rg_forced_failure_path(durable_pg_session, queue_adapter, redis_client) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     worker_id = "worker-rg-fail"
     _create_tenant(pg_session, tenant_id)
@@ -897,10 +904,11 @@ def test_rg_recovery_safety_only_stale_mutates(pg_session, queue_adapter) -> Non
 
 
 def test_rg_duplicate_active_lease_claim_rejected_with_queue_compensation(
-    pg_session,
+    durable_pg_session,
     queue_adapter,
     redis_client,
 ) -> None:
+    pg_session = durable_pg_session
     tenant_id = str(uuid.uuid4())
     worker_id = "worker-duplicate-claim"
     _create_tenant(pg_session, tenant_id)
