@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -121,8 +121,21 @@ def execute_canonical_action(
         )
         setup.flush()
         QuotaEnforcementService(setup).check_and_record_task_creation(uuid.UUID(tenant_id))
-        queued = ExecutionCoordinator(setup, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task_id)
+        coordinator = ExecutionCoordinator(setup, queue_adapter)
+        queued = coordinator.queue_task(tenant_id=tenant_id, task_id=task_id)
+        if not queued.ok:
+            # A direct task still needs real, task-bound review authorization.
+            # Only the mission-graph lane requires a materialization receipt.
+            assert queued.state == ExecutionTaskState.PENDING_REVIEW.value
+            queued = coordinator.approve_review_and_queue(
+                tenant_id=tenant_id,
+                task_id=task_id,
+                actor="integration-test-reviewer",
+                approval_expires_at=datetime.now(UTC) + timedelta(minutes=15),
+            )
         assert queued.ok is True
+        # The durable outbox publishes only after the outer SQL commit.
+        setup.commit()
         runtime = WorkerRuntimeService(setup, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
         assert claimed is not None
