@@ -50,6 +50,8 @@ def _coordinator_with_policy_review_required(
     coordinator._policy.evaluate_task.return_value = _policy_denied()
     coordinator._governance = MagicMock()
     coordinator._audit = MagicMock()
+    # Review is a state+evidence decision. Real DB tests verify its outbox.
+    coordinator._dispatches = MagicMock()
     return coordinator
 
 
@@ -120,6 +122,7 @@ def test_queue_task_policy_review_flushes_state_and_evidence() -> None:
     coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
 
     assert coordinator._session.flush.call_count == 2
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
 
 
 def test_queue_task_policy_review_evaluates_policy_after_runtime_governor_allows() -> None:
