@@ -274,6 +274,8 @@ class ExecutionCoordinator:
                 if approval_expires_at <= approved_at:
                     raise ValueError("review approval expiry must be in the future")
             if side_effecting:
+                # The shared approval check above guarantees a current expiry.
+                assert approval_expires_at is not None
                 grant_payload = {
                     "schema_version": 2,
                     "grant_id": str(uuid.uuid4()),
