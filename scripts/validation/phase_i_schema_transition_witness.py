@@ -197,7 +197,7 @@ def verify_transition() -> None:
             "SELECT relname, relforcerowsecurity FROM pg_class "
             "WHERE relname IN ('runtime_queue_dispatches', 'billing_meter_dispatches', "
             "'runtime_evidence_consumer_checkpoints')"
-        )))
+        )).all())
         assert policies == {
             "runtime_queue_dispatches": True,
             "billing_meter_dispatches": True,
