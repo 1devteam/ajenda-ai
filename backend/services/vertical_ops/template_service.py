@@ -30,6 +30,7 @@ from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.mission import (
     MISSION_PLAN_CONTRACT_SCHEMA_VERSION,
+    MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY,
     MISSION_TASK_GRAPH_METADATA_KEY,
     Mission,
     build_mission_plan_contract_metadata,
@@ -41,6 +42,10 @@ from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.manifest import AbilityRiskLevel
 from backend.services.abilities.vertical_role_catalog import RoleBindingStatus, get_vertical_role
 from backend.services.execution_coordinator import CoordinationResult, ExecutionCoordinator
+from backend.services.mission_bridge.queue_admission import (
+    build_runtime_queue_admission_metadata,
+    runtime_queue_admission_blocker,
+)
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.schemas import CredentialReference, SideEffectClass
 from backend.services.vertical_ops.channel_state import SocialPublicationState
@@ -481,6 +486,7 @@ class VerticalOpsTemplateService:
         tenant_id: str,
         task_ids: tuple[uuid.UUID, ...] | list[uuid.UUID],
         template_id: str | None = None,
+        mission: Mission | None = None,
     ) -> VerticalTemplateQueueResult:
         """Admit planned tasks through the existing ExecutionCoordinator only.
 
@@ -496,6 +502,22 @@ class VerticalOpsTemplateService:
             raise ValueError("task_ids is required")
         if template_id is not None:
             self.ensure_runtime_queue_allowed(template_id=template_id)
+        if mission is not None:
+            if str(mission.tenant_id) != tenant_id:
+                raise ValueError("vertical queue mission does not belong to tenant")
+            template_meta = (mission.metadata_json or {}).get(VERTICAL_TEMPLATE_METADATA_KEY)
+            if (
+                template_id is None
+                or not isinstance(template_meta, dict)
+                or template_meta.get("template_id") != template_id
+                or template_meta.get("allows_runtime_queue") is False
+            ):
+                raise ValueError("vertical queue receipt requires an authorized applied template")
+            created_ids = template_meta.get("created_task_ids")
+            if not isinstance(created_ids, list) or not {
+                str(task_id) for task_id in task_ids
+            }.issubset(set(str(item) for item in created_ids)):
+                raise ValueError("vertical queue task_ids are not from the applied template")
 
         task_repo = ExecutionTaskRepository(session)
         to_queue: list[uuid.UUID] = []
@@ -548,6 +570,58 @@ class VerticalOpsTemplateService:
                 queued.append(task_id)
             else:
                 blocked.append(task_id)
+        # Template admission is NOT the same as mission-graph materialization.
+        # Create the canonical coordinator receipt from source-owned template
+        # tasks so an independently reviewed ability can later be admitted
+        # without inventing a second runtime or skipping acceptance evidence.
+        if mission is not None:
+            now = datetime.now(UTC).isoformat()
+            blockers = [
+                runtime_queue_admission_blocker(
+                    task_id=result.task_id,
+                    code=(
+                        "PENDING_HUMAN_REVIEW"
+                        if result.state == ExecutionTaskState.PENDING_REVIEW.value
+                        else "VERTICAL_QUEUE_DENIED"
+                    ),
+                    message=result.reason or "task not queued",
+                    state=result.state,
+                    reason=result.reason,
+                )
+                for result in results if not result.ok
+            ]
+            pending_review = [
+                str(result.task_id)
+                for result in results
+                if result.state == ExecutionTaskState.PENDING_REVIEW.value
+            ]
+            metadata = dict(mission.metadata_json or {})
+            receipt = build_runtime_queue_admission_metadata(
+                mission_id=mission.id,
+                tenant_id=tenant_id,
+                materialized_task_ids=list(task_ids),
+                planned_task_ids=[str(task_id) for task_id in task_ids],
+                queued_task_ids=[
+                    str(result.task_id) for result in results
+                    if result.ok and result.reason != "already_queued"
+                ],
+                already_queued_task_ids=[
+                    str(result.task_id) for result in results
+                    if result.ok and result.reason == "already_queued"
+                ],
+                pending_review_task_ids=pending_review,
+                denied_tasks=[
+                    {"task_id": str(result.task_id), "state": result.state, "reason": result.reason}
+                    for result in results if not result.ok
+                ],
+                blockers=blockers,
+                now=now,
+            )
+            metadata[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY] = receipt
+            mission.metadata_json = metadata
+            session.add(mission)
+            session.flush()
+
         return VerticalTemplateQueueResult(
             results=tuple(results),
             queued_task_ids=tuple(queued),
@@ -596,6 +670,7 @@ class VerticalOpsTemplateService:
             tenant_id=str(mission.tenant_id),
             task_ids=applied.created_task_ids,
             template_id=template_id,
+            mission=mission,
         )
         return applied, queued
 
