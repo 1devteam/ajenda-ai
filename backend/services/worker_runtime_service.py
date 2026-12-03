@@ -792,7 +792,9 @@ class WorkerRuntimeService:
             for reason in contract_reasons:
                 if reason not in acceptance_reasons:
                     acceptance_reasons.append(reason)
-            acceptance_met = contract_met and not acceptance_reasons
+            if any_failed and "one or more execution tasks failed" not in acceptance_reasons:
+                acceptance_reasons.append("one or more execution tasks failed")
+            acceptance_met = contract_met and not acceptance_reasons and not any_failed
             # A terminal task graph is not a successful product result when a
             # mission declared a durable deliverable whose read model is still
             # incomplete.  The refresh above records this independently of task
