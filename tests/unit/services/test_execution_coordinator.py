@@ -42,6 +42,7 @@ def _coordinator_with_task(*, task: SimpleNamespace, queue: MagicMock | None = N
     session.scalar.return_value = SimpleNamespace(
         id=task.mission_id,
         tenant_id=task.tenant_id,
+        status="running",
         metadata_json={
             MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY: {
                 "queued_execution_task_ids": [],
