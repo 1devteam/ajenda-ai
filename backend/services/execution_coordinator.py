@@ -130,9 +130,16 @@ class ExecutionCoordinator:
                 reason=policy_decision.reason,
             )
 
+        previous_state = task.status
         transition_task(task, ExecutionTaskState.QUEUED)
         self._session.flush()
-        self._dispatches.admit(task=task, held_for_review=False)
+        if previous_state == ExecutionTaskState.BLOCKED.value:
+            # The coordinator re-authorized the recovered dependent. Re-publish
+            # a new durable generation instead of resurrecting a stale queue
+            # identity or bypassing policy from the worker rollup.
+            self._dispatches.retry(task=task)
+        else:
+            self._dispatches.admit(task=task, held_for_review=False)
 
         self._audit.append(
             AuditEvent(
