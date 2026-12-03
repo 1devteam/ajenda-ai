@@ -85,6 +85,10 @@ jobs:
           AJENDA_DATABASE_URL="$AUDIT_ADMIN_DATABASE_URL" \
             PYTHONPATH="$GITHUB_WORKSPACE/recovery-source" \
             python scripts/validation/phase_i_schema_transition_witness.py seed
+      - name: Switch to later-main pinned Python interpreter
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
       - name: Install later main dependencies and generate ephemeral role passwords
         run: |
           set -euo pipefail
