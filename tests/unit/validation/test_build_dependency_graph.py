@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import importlib.util
 import sys
 from pathlib import Path
@@ -84,6 +85,7 @@ def test_mission_composition_has_selective_function_layer() -> None:
 
     segment = "fn:backend.services.mission_composition.intent_interpreter:_segment_clauses"
     classify = "fn:backend.services.mission_composition.intent_interpreter:_classify_clause"
+    core = "fn:backend.services.mission_composition.intent_interpreter:_interpret_instruction_pass"
     interpret = "fn:backend.services.mission_composition.intent_interpreter:interpret_instruction"
     normalize = "fn:backend.services.mission_composition.interpretation.normalize:normalize_instruction_text"
 
@@ -97,8 +99,47 @@ def test_mission_composition_has_selective_function_layer() -> None:
         "py:backend.services.mission_composition.intent_interpreter",
         "defined_in",
     ) in edges
-    assert any(edge[0] == interpret and edge[1] == segment and edge[2] == "calls_function" for edge in edges)
-    assert any(edge[0] == interpret and edge[1] == classify and edge[2] == "calls_function" for edge in edges)
+    # The original PR569 interpreter has two distinct owners: the outer
+    # semantic-feedback wrapper and the underlying source interpretation pass.
+    # Clause segmentation/classification are direct calls from the latter,
+    # not from the wrapper. Do not manufacture graph edges across this boundary.
+    assert (core, segment, "calls_function") in edges
+    assert (core, classify, "calls_function") in edges
+    assert (interpret, segment, "calls_function") not in edges
+
+    repo_root = MODULE_PATH.parents[2]
+    interpreter_source = repo_root / "backend/services/mission_composition/intent_interpreter.py"
+    feedback_source = repo_root / "backend/services/mission_composition/interpretation/feedback_loop.py"
+    interpreter_tree = ast.parse(interpreter_source.read_text(encoding="utf-8"))
+    feedback_tree = ast.parse(feedback_source.read_text(encoding="utf-8"))
+    wrapper = next(
+        fn for fn in interpreter_tree.body
+        if isinstance(fn, ast.FunctionDef) and fn.name == "interpret_instruction"
+    )
+    feedback_loop = next(
+        fn for fn in feedback_tree.body
+        if isinstance(fn, ast.FunctionDef) and fn.name == "interpret_with_semantic_feedback"
+    )
+    assert any(
+        isinstance(item, ast.ImportFrom)
+        and item.module == "backend.services.mission_composition.interpretation.feedback_loop"
+        and any(alias.name == "interpret_with_semantic_feedback" for alias in item.names)
+        for item in ast.walk(wrapper)
+    )
+    assert any(
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Name)
+        and item.func.id == "interpret_with_semantic_feedback"
+        for item in ast.walk(wrapper)
+    )
+    assert any(
+        isinstance(item, ast.Call)
+        and isinstance(item.func, ast.Attribute)
+        and isinstance(item.func.value, ast.Name)
+        and item.func.value.id == "interpreter_module"
+        and item.func.attr == "_interpret_instruction_pass"
+        for item in ast.walk(feedback_loop)
+    )
 
 
 def test_direct_function_test_edges_are_supplemental() -> None:

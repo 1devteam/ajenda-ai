@@ -26,6 +26,7 @@ from backend.services.tools.schemas import (
     ActionRuntimeContext,
     EvidenceItem,
     ResearchObserveContactsInput,
+    ResearchVerifyPublicCandidatesInput,
     ResearchVerifyPublicIdentityInput,
     SideEffectClass,
     ToolInvocation,
@@ -501,9 +502,21 @@ def web_open_write(invocation: ToolInvocation, context: ActionRuntimeContext) ->
 
 def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = ResearchObserveContactsInput.model_validate(invocation.input)
+    action_name = invocation.action
     raw_prospects = [item for item in payload.prospects if isinstance(item, dict)]
-    if payload.binding_required and not raw_prospects:
-        raise ValueError("research.observe_contacts requires bound prospect_candidates")
+    candidate_empty_sources = payload.context.get("valid_empty_upstream")
+    valid_empty_upstream = [
+        item for item in candidate_empty_sources
+        if isinstance(item, dict)
+        and item.get("classification") == "valid_empty"
+        and isinstance(item.get("source_task_id"), str)
+        and isinstance(item.get("reason"), str)
+        and item["reason"].strip()
+    ] if isinstance(candidate_empty_sources, list) else []
+    if payload.binding_required and not raw_prospects and not (
+        not payload.collect_contacts and valid_empty_upstream
+    ):
+        raise ValueError(f"{action_name} requires bound prospect_candidates")
 
     seen_urls: set[str] = set()
     duplicate_url_count = 0
@@ -515,6 +528,14 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     followed_link_hosts: set[str] = set()
     limit = payload.requested_quantity
     page_attempt_limit = min(max(limit * 3, limit), 50)
+    location = str(payload.context.get("location") or "").casefold()
+    location_markers = tuple(
+        token for token in re.findall(r"[a-z0-9]{3,}", location) if token not in {"the", "and", "area"}
+    )
+    # Preserve the original local observation fallback if the caller supplies no
+    # typed market location; composition binds the actual location for public verification.
+    if not location_markers:
+        location_markers = ("dallas", "dfw", "texas", " tx ")
 
     for prospect in raw_prospects:
         if len(verified_prospect_candidates) >= limit:
@@ -609,6 +630,43 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     }
                 )
                 continue
+            if not fixture_contacts and not payload.collect_contacts:
+                # An identity-only fixture proves the company, not a contact field.
+                company = prospect.get("company") or prospect.get("name")
+                source_url = f"fixture://{prospect.get('prospect_id') or prospect.get('id') or company}"
+                description = str(
+                    prospect.get("product_description") or prospect.get("description")
+                    or prospect.get("automation_opportunity") or "Local fixture company record."
+                )
+                research_summary = str(
+                    prospect.get("research_summary") or prospect.get("automation_opportunity") or description
+                )
+                pages.append({
+                    "url": source_url,
+                    "real": False,
+                    "status_code": None,
+                    "title": company,
+                    "error": None,
+                    "company": company,
+                    "domain": prospect.get("domain"),
+                    "identity_status": "verified",
+                    "source_reliability": "local_fixture",
+                    "identity_evidence_urls": [source_url],
+                    "evidence_class": "fixture",
+                })
+                verified_prospect_candidates.append({
+                    **prospect,
+                    "company": company,
+                    "real": False,
+                    "source": "local_fixture",
+                    "product_description": description,
+                    "research_summary": research_summary,
+                    "identity_status": "verified",
+                    "identity_evidence_urls": [source_url],
+                    "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
+                    "observed_contacts": [],
+                })
+                continue
             if not fixture_contacts:
                 unobserved.append(
                     {
@@ -666,7 +724,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
                 }
             )
-            for item in fixture_contacts:
+            for item in (fixture_contacts if payload.collect_contacts else []):
                 observed_contacts.append(
                     {
                         **item,
@@ -779,7 +837,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         snapshot = fetch_public_page(
             url_or_domain=url,
             timeout_seconds=payload.timeout_seconds,
-            action_name="research.observe_contacts",
+            action_name=action_name,
             text_preview_chars=8000,
         )
         page_record: dict[str, object] = {
@@ -820,7 +878,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             or prospect.get("company")
         )
         industry_evidence = any(marker in page_text for marker in industry_markers)
-        locality_evidence = any(marker in page_text for marker in ("dallas", "dfw", "texas", " tx "))
+        locality_evidence = any(marker in page_text for marker in location_markers)
         identity_status = (
             "verified"
             if host_matches
@@ -904,7 +962,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                 identity_text_match = bool(tokens) and any(token in linked_text for token in tokens)
                 host_text_match = bool(host_tokens) and any(token in linked_text for token in host_tokens)
                 industry_text_match = any(marker in linked_text for marker in industry_markers)
-                locality_text_match = any(marker in linked_text for marker in ("dallas", "dfw", "texas", " tx "))
+                locality_text_match = any(marker in linked_text for marker in location_markers)
                 if (
                     not linked_snapshot.real
                     or linked_actual_host != linked_host
@@ -932,13 +990,17 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     "observed_contacts": [],
                 }
                 verified_prospect_candidates.append(candidate)
-                extracted = extract_observed_contacts(
-                    text=" ".join(
-                        part
-                        for part in (linked_snapshot.title, linked_snapshot.text_preview, linked_snapshot.body_preview)
-                        if isinstance(part, str)
-                    ),
-                    source_url=linked_snapshot.url,
+                extracted = (
+                    extract_observed_contacts(
+                        text=" ".join(
+                            part
+                            for part in (linked_snapshot.title, linked_snapshot.text_preview, linked_snapshot.body_preview)
+                            if isinstance(part, str)
+                        ),
+                        source_url=linked_snapshot.url,
+                    )
+                    if payload.collect_contacts
+                    else []
                 )
                 for item in extracted:
                     contact = {
@@ -955,7 +1017,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     }
                     observed_contacts.append(contact)
                     candidate["observed_contacts"].append(contact)
-                if not extracted:
+                if payload.collect_contacts and not extracted:
                     contact = {
                         "kind": None,
                         "value": None,
@@ -989,7 +1051,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         ]
         if snapshot.url and snapshot.url not in sources:
             sources.append(snapshot.url[:500])
-        extracted = extract_observed_contacts(text=haystack, source_url=snapshot.url)
+        extracted = extract_observed_contacts(text=haystack, source_url=snapshot.url) if payload.collect_contacts else []
         if not extracted:
             if identity_status == "verified":
                 # Identity verification is independent of contact extraction.
@@ -1021,23 +1083,24 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                         "observed_contacts": [],
                     }
                 )
-                observed_contacts.append(
-                    {
-                        "kind": None,
-                        "value": None,
-                        "source_url": snapshot.url,
-                        "real": True,
-                        "company": prospect.get("company"),
-                        "domain": page_record["domain"],
-                        "website": str(prospect.get("website") or prospect.get("url") or snapshot.url)[:500],
-                        "product_description": str(prospect.get("product_description") or "")[:1000],
-                        "research_summary": str(prospect.get("research_summary") or "")[:1000],
-                        "sources": sources,
-                        "prospect_id": prospect.get("prospect_id"),
-                        "identity_status": "verified",
-                        "identity_evidence_urls": page_record["identity_evidence_urls"],
-                    }
-                )
+                if payload.collect_contacts:
+                    observed_contacts.append(
+                        {
+                            "kind": None,
+                            "value": None,
+                            "source_url": snapshot.url,
+                            "real": True,
+                            "company": prospect.get("company"),
+                            "domain": page_record["domain"],
+                            "website": str(prospect.get("website") or prospect.get("url") or snapshot.url)[:500],
+                            "product_description": str(prospect.get("product_description") or "")[:1000],
+                            "research_summary": str(prospect.get("research_summary") or "")[:1000],
+                            "sources": sources,
+                            "prospect_id": prospect.get("prospect_id"),
+                            "identity_status": "verified",
+                            "identity_evidence_urls": page_record["identity_evidence_urls"],
+                        }
+                    )
                 if len(verified_prospect_candidates) >= limit:
                     break
             else:
@@ -1100,14 +1163,42 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     accepted_observation_urls = {
         str(item["source_url"])
         for item in observed_contacts
-        if item.get("real") is True or item.get("via") == "local_fixture"
+        if (item.get("real") is True or item.get("via") == "local_fixture")
+        and item.get("kind") in {"email", "phone"}
+        and str(item.get("value") or "").strip()
     }
-    accept_met = len(accepted_observation_urls) >= limit
-    limitations = [
-        "contacts are extracted from fetched HTML text only",
-        "page locality is not verified",
-        "javascript-only contact widgets are unobserved",
+    minimum = payload.minimum_verified_quantity or limit
+    accept_met = (
+        len(accepted_observation_urls) >= limit
+        if payload.collect_contacts
+        else len(verified_prospect_candidates) >= minimum
+    )
+    limitations = (
+        ["contacts are extracted from fetched HTML text only",
+         "javascript-only contact widgets are unobserved"]
+        if payload.collect_contacts
+        else ["public company identity is verified from fetched HTML text only"]
+    )
+    # A completed real page with no verified identity is insufficient evidence;
+    # transport failures are never upgraded to valid-empty research outcomes.
+    completed_identity_rejection = (
+        not payload.collect_contacts
+        and bool(raw_prospects)
+        and not verified_prospect_candidates
+        and bool(pages)
+        and all(page.get("real") is True for page in pages)
+    )
+    identity_urls = [
+        url
+        for candidate in verified_prospect_candidates
+        if candidate.get("real") is True
+        and isinstance(candidate.get("identity_evidence_urls"), list)
+        for url in candidate["identity_evidence_urls"]
+        if isinstance(url, str) and url.startswith("https://")
     ]
+    evidence_source_urls = (
+        sorted(accepted_observation_urls) if payload.collect_contacts else sorted(set(identity_urls))
+    )
     output = {
         "prospect_candidates": [
             {
@@ -1133,7 +1224,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         ],
         "verified_prospect_candidates": verified_prospect_candidates,
         "observed_contacts": observed_contacts,
-        "observed_count": len(accepted_observation_urls),
+        "observed_count": len(accepted_observation_urls) if payload.collect_contacts else len(verified_prospect_candidates),
         "contact_value_count": len(observed_contacts),
         "unobserved": unobserved,
         "pages": pages,
@@ -1144,13 +1235,36 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             "page_attempt_limit": page_attempt_limit,
         },
         "requested_quantity": limit,
+        **({"minimum_verified_quantity": minimum} if payload.minimum_verified_quantity is not None else {}),
         "accept_met": accept_met,
         "research_gap": (
             "no verified candidates produced; public identity observation rejected all candidate sources"
             if not verified_prospect_candidates
             else None
         ),
-        "real": any(item.get("real") is True for item in observed_contacts),
+        "valid_empty_result": (
+            {
+                "classification": "valid_empty",
+                "reason": valid_empty_upstream[0]["reason"],
+                "source_task_id": valid_empty_upstream[0]["source_task_id"],
+                "source_action": valid_empty_upstream[0].get("source_action"),
+                **(
+                    {"evidence_coverage": "incomplete"}
+                    if valid_empty_upstream[0].get("evidence_coverage") == "incomplete"
+                    else {}
+                ),
+            }
+            if not raw_prospects and valid_empty_upstream and not payload.collect_contacts
+            else {
+                "classification": "valid_empty",
+                "reason": "completed public identity verification rejected all candidate sources",
+            } if completed_identity_rejection else None
+        ),
+        "real": (
+            any(item.get("real") is True for item in observed_contacts)
+            if payload.collect_contacts
+            else any(item.get("real") is True for item in verified_prospect_candidates)
+        ),
         "limitations": limitations,
         "condition_observations": [
             {
@@ -1188,11 +1302,14 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     summary = (
         f"Observed contacts on {len(accepted_observation_urls)}/{limit} source page(s); "
         f"{len(unobserved)} unobserved; accept_met={accept_met}."
+        if payload.collect_contacts
+        else f"Verified {len(verified_prospect_candidates)} company identities "
+        f"(minimum {minimum}, limit {limit}); {len(unobserved)} unresolved; accept_met={accept_met}."
     )
     evidence = EvidenceItem(
         evidence_type="action_result",
-        evidence_source="tool.invoke.research.observe_contacts",
-        action_name="research.observe_contacts",
+        evidence_source=f"tool.invoke.{action_name}",
+        action_name=action_name,
         tool_provider="ajenda_internet",
         tenant_id=context.tenant_id,
         task_id=str(context.task_id),
@@ -1210,7 +1327,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         confidence=0.85 if accept_met else 0.55,
         limitations=list(limitations),
         provenance={
-            "runtime_path": "TaskDispatcher -> tool.invoke -> research.observe_contacts",
+            "runtime_path": f"TaskDispatcher -> tool.invoke -> {action_name}",
             "network_egress_authority": "backend.services.network_egress.NetworkEgressAuthority",
             "internet_access": "backend.services.internet.page_read",
         },
@@ -1220,19 +1337,19 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             source_identity=(
                 EvidenceSourceIdentity(
                     source_system="fixture_data" if payload.local_fixture_only else "public_page",
-                    source_record_id=next(iter(accepted_observation_urls)),
+                    source_record_id=evidence_source_urls[0],
                 )
-                if accepted_observation_urls
+                if evidence_source_urls
                 else None
             ),
             resolution=(
-                EvidenceLineageResolution.KNOWN if accepted_observation_urls else EvidenceLineageResolution.UNKNOWN
+                EvidenceLineageResolution.KNOWN if evidence_source_urls else EvidenceLineageResolution.UNKNOWN
             ),
         ),
         side_effect_class=SideEffectClass.EXTERNAL_READ,
     )
     return ActionResult(
-        action="research.observe_contacts",
+        action=action_name,
         provider="ajenda_internet",
         side_effect_class=SideEffectClass.EXTERNAL_READ,
         output=output,
@@ -1243,6 +1360,18 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     )
 
 
+def research_verify_public_candidates(
+    invocation: ToolInvocation, context: ActionRuntimeContext
+) -> ActionResult:
+    """Verify bound public companies without requiring or extracting contacts."""
+
+    payload = ResearchVerifyPublicCandidatesInput.model_validate(invocation.input)
+    return research_observe_contacts(
+        invocation.model_copy(update={"input": payload.model_dump()}),
+        context,
+    )
+
+
 def register_web_actions(registry: ActionRegistry) -> None:
     registry.register(
         ActionDefinition(
@@ -1250,6 +1379,15 @@ def register_web_actions(registry: ActionRegistry) -> None:
             handler=web_page_read,
             provider="ajenda_internet",
             input_model=WebPageReadInput,
+            side_effect_class=SideEffectClass.EXTERNAL_READ,
+        )
+    )
+    registry.register(
+        ActionDefinition(
+            name="research.verify_public_candidates",
+            handler=research_verify_public_candidates,
+            provider="ajenda_internet",
+            input_model=ResearchVerifyPublicCandidatesInput,
             side_effect_class=SideEffectClass.EXTERNAL_READ,
         )
     )

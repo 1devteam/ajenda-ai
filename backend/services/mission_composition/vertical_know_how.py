@@ -322,9 +322,54 @@ REVOPS_V2_KNOW_HOW = VerticalKnowHowContract(
     graft1st_contract_package_version=GRAFT1ST_CONTRACT_PACKAGE_VERSION,
 )
 
+def _extend_public_identity_verification(
+    original: VerticalKnowHowContract, *, version: str
+) -> VerticalKnowHowContract:
+    """Create a distinct validated know-how revision; do not mutate old versions."""
+
+    stages: list[KnowHowStage] = []
+    research_stage_count = 0
+    for stage in original.stages:
+        if stage.stage_key != "research":
+            stages.append(stage)
+            continue
+        research_stage_count += 1
+        original_jobs = list(stage.job_keys)
+        if "research.verify_public_candidates" in original_jobs:
+            raise ValueError("original know-how already contains public verification")
+        index = original_jobs.index("research.discover_prospects") + 1
+        original_jobs.insert(index, "research.verify_public_candidates")
+        stages.append(stage.model_copy(update={"job_keys": tuple(original_jobs)}))
+    if research_stage_count != 1:
+        raise ValueError("verified public identity requires exactly one research stage")
+
+    revision = original.model_dump(mode="python")
+    revision["know_how_version"] = version
+    revision["stages"] = tuple(stages)
+    revision["deliverable_fields"] = (
+        *original.deliverable_fields,
+        DeliverableField(
+            field_key="verified_prospect_candidates",
+            produced_by_jobs=("research.verify_public_candidates",),
+            required=False,
+        ),
+    )
+    return VerticalKnowHowContract.model_validate(revision)
+
+
+REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(
+    REVOPS_V1_KNOW_HOW, version="1.1.0"
+)
+REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(
+    REVOPS_V2_KNOW_HOW, version="2.1.0"
+)
+
+
 VERTICAL_KNOW_HOW_BY_ID_VERSION: dict[tuple[str, str], VerticalKnowHowContract] = {
     (REVOPS_V1_KNOW_HOW.know_how_id, REVOPS_V1_KNOW_HOW.know_how_version): REVOPS_V1_KNOW_HOW,
     (REVOPS_V2_KNOW_HOW.know_how_id, REVOPS_V2_KNOW_HOW.know_how_version): REVOPS_V2_KNOW_HOW,
+    (REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id, REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version): REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
+    (REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id, REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version): REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW,
 }
 
 
@@ -335,15 +380,27 @@ def get_vertical_know_how(*, know_how_id: str, know_how_version: str) -> Vertica
     return contract
 
 
-def select_vertical_know_how(outcomes: list[str]) -> VerticalKnowHowContract | None:
-    """Select only when every requested outcome belongs to the bounded RevOps contract."""
+def select_vertical_know_how(
+    outcomes: list[str], *, context_requirements: set[str] | list[str] | None = None
+) -> VerticalKnowHowContract | None:
+    """Choose a source-aware revision without changing historical contracts.
+
+    Legacy callers with no source context retain their original V1/V2 versions.
+    The mission composer supplies typed source context before selecting public
+    research verification, while CRM-sourced research stays on its old version.
+    """
 
     requested = set(outcomes)
+    public_research = (
+        context_requirements is not None
+        and "research_prospects" in requested
+        and not ({"internal_crm_source", "hubspot_source"} & set(context_requirements))
+    )
     v2_supported = {str(item) for item in REVOPS_V2_KNOW_HOW.supported_outcomes}
     v2_only = v2_supported - {str(item) for item in REVOPS_V1_KNOW_HOW.supported_outcomes}
     if requested & v2_only and requested <= v2_supported:
-        return REVOPS_V2_KNOW_HOW
+        return REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW if public_research else REVOPS_V2_KNOW_HOW
     supported = {str(item) for item in REVOPS_V1_KNOW_HOW.supported_outcomes}
     if requested and requested <= supported:
-        return REVOPS_V1_KNOW_HOW
+        return REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW if public_research else REVOPS_V1_KNOW_HOW
     return None

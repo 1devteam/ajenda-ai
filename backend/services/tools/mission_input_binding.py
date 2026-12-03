@@ -202,6 +202,75 @@ def _set_input_path(tool_input: dict[str, Any], path: str, value: Any) -> None:
     cursor[keys[-1]] = value
 
 
+def _binding_value(output: dict[str, Any], output_path: str) -> Any:
+    """Recover canonical aggregate from existing source partitions, but never fabricate evidence."""
+
+    value = _json_path_get(output, output_path)
+    if value is not None:
+        return value
+    if output_path == "$.prospect_candidates":
+        candidates: list[Any] = []
+        for key in ("internal_prospect_candidates", "public_prospect_candidates"):
+            partition = output.get(key)
+            if isinstance(partition, list):
+                candidates.extend(partition)
+        return candidates or None
+    return None
+
+
+def _propagate_research_provenance(
+    *, bound: dict[str, Any], upstream_output: dict[str, Any], action_name: str | None
+) -> None:
+    """Bind source partition truth alongside prospects across the task boundary."""
+
+    if action_name not in {"research.observe_contacts", "research.verify_public_candidates"}:
+        return
+    if "local_fixture_only" in upstream_output:
+        bound["local_fixture_only"] = bool(upstream_output["local_fixture_only"])
+    raw_context = bound.get("context")
+    context = dict(raw_context) if isinstance(raw_context, dict) else {}
+    if upstream_output.get("source"):
+        context["source"] = upstream_output["source"]
+    if upstream_output.get("source_partitions"):
+        context["source_partitions"] = upstream_output["source_partitions"]
+    if "local_fixture_only" in upstream_output:
+        context["local_fixture_only"] = bool(upstream_output["local_fixture_only"])
+    bound["context"] = context
+
+
+def _verified_empty_research_source(
+    *, upstream: ExecutionTask, output: dict[str, Any]
+) -> dict[str, str] | None:
+    """Accept only a completed source's own explicit, attributable empty result."""
+
+    if upstream.status != ExecutionTaskState.COMPLETED.value:
+        return None
+    marker = output.get("valid_empty_result")
+    if not isinstance(marker, dict) or marker.get("classification") != "valid_empty":
+        return None
+    reason = marker.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        return None
+    action = _action_name_from_metadata(
+        upstream.metadata_json if isinstance(upstream.metadata_json, dict) else {}
+    )
+    if action not in {"web.research", "research.verify_public_candidates", "research.observe_contacts"}:
+        return None
+    if action == "web.research" and output.get("public_search_real") is not True:
+        return None
+    return {
+        "classification": "valid_empty",
+        "reason": reason.strip()[:500],
+        "source_task_id": str(upstream.id),
+        "source_action": action,
+        **(
+            {"evidence_coverage": "incomplete"}
+            if marker.get("evidence_coverage") == "incomplete"
+            else {}
+        ),
+    }
+
+
 def collect_upstream_world_state(mission_tasks: list[ExecutionTask]) -> dict[str, Any]:
     """Merge completed ability outputs into a mission world-state document."""
     world: dict[str, Any] = {
@@ -279,7 +348,7 @@ def default_bindings_for_action(*, action_name: str, dependency_keys: list[str])
                     "input_path": "$.input.prospects",
                 }
             )
-        if action_name == "research.observe_contacts" and "web-research" in dep:
+        if action_name in {"research.observe_contacts", "research.verify_public_candidates"} and "web-research" in dep:
             specs.append(
                 {
                     "from_step": dep,
@@ -287,7 +356,7 @@ def default_bindings_for_action(*, action_name: str, dependency_keys: list[str])
                     "input_path": "$.input.prospects",
                 }
             )
-        elif action_name == "research.observe_contacts" and "record-search" in dep:
+        elif action_name in {"research.observe_contacts", "research.verify_public_candidates"} and "record-search" in dep:
             specs.append(
                 {
                     "from_step": dep,
@@ -514,6 +583,8 @@ def apply_input_bindings(
     specs = _binding_specs_from_metadata(metadata)
     by_key = index_mission_tasks_by_node_key(mission_tasks)
     applied: list[dict[str, Any]] = []
+    valid_empty_sources: list[dict[str, str]] = []
+    public_search_failed = False
 
     for spec in specs:
         from_step = str(spec.get("from_step") or "").strip()
@@ -527,15 +598,31 @@ def apply_input_bindings(
                 f"binding source step not complete: {from_step}",
                 pending_keys=[from_step],
             )
-        value = _json_path_get(handler_output_for_task(upstream), output_path)
+        upstream_output = handler_output_for_task(upstream)
+        value = _binding_value(upstream_output, output_path)
         if value is None:
             continue
+        if isinstance(value, list) and not value:
+            valid_empty = _verified_empty_research_source(upstream=upstream, output=upstream_output)
+            if valid_empty is not None:
+                valid_empty_sources.append(valid_empty)
+            elif (
+                _action_name_from_metadata(upstream.metadata_json) == "web.research"
+                and upstream_output.get("include_public_search") is True
+                and upstream_output.get("public_search_real") is False
+            ):
+                public_search_failed = True
         existing = _get_input_path(bound, input_path)
         # When multiple deps target the same list path (e.g. enrich + qualify → prospects),
         # merge by prospect identity and prefer records that carry contacts.
         if isinstance(value, list) and isinstance(existing, list):
             value = _merge_prospect_lists(existing, value)
         _set_input_path(bound, input_path, value)
+        _propagate_research_provenance(
+            bound=bound,
+            upstream_output=upstream_output,
+            action_name=_action_name_from_metadata(metadata),
+        )
         applied.append(
             {
                 "from_step": from_step,
@@ -559,6 +646,14 @@ def apply_input_bindings(
 
     raw_context = bound.get("context")
     context: dict[str, Any] = raw_context if isinstance(raw_context, dict) else {}
+    if valid_empty_sources:
+        if action_name == "research.synthesize_report":
+            # ResearchReportInput is strict and accepts this at top level only.
+            bound["valid_empty_upstream"] = valid_empty_sources[:10]
+        else:
+            context = dict(context)
+            context["valid_empty_upstream"] = valid_empty_sources[:10]
+            bound["context"] = context
     binding_required = bool(context.get("binding_required")) or bool(bound.get("binding_required"))
 
     audit = {
@@ -566,6 +661,7 @@ def apply_input_bindings(
         "binding_required": binding_required,
         "prospect_count": len(bound.get("prospects") or []) if isinstance(bound.get("prospects"), list) else 0,
         "action": action_name,
+        "valid_empty_upstream": valid_empty_sources,
     }
 
     if binding_required and action_needs_prospect_world(metadata):
@@ -577,13 +673,20 @@ def apply_input_bindings(
                 )
         else:
             prospects = bound.get("prospects")
-            if not isinstance(prospects, list) or not prospects:
-                # A draft is still a product artifact and must identify the
-                # upstream prospect it represents. Industry/location seeds are
-                # planning context, not permission to emit a placeholder row.
-                raise InputBindingError(
+            valid_empty_allowed = bool(valid_empty_sources) and action_name in {
+                "research.verify_public_candidates",
+                "research.observe_contacts",
+                "research.synthesize_report",
+            }
+            if (not isinstance(prospects, list) or not prospects) and not valid_empty_allowed:
+                # Incomplete source evidence or a failed search never becomes
+                # a successful empty completion merely to satisfy a schema.
+                reason = (
                     f"binding_required but no upstream prospects were available for {action_name or 'ability'}"
                 )
+                if action_name == "research.verify_public_candidates" and public_search_failed:
+                    reason += "; public search provider did not return evidence"
+                raise InputBindingError(reason)
             audit["primary_prospect"] = _primary_prospect(bound)
 
     return bound, audit
@@ -657,6 +760,7 @@ def action_needs_prospect_world(metadata: dict[str, Any]) -> bool:
         "gtm.email_send",
         "sales.draft_followup",
         "research.observe_contacts",
+        "research.verify_public_candidates",
         "research.synthesize_report",
     }
 

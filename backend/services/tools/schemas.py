@@ -255,6 +255,9 @@ class ResearchReportInput(BaseModel):
     objective: str = Field(min_length=1, max_length=1000)
     prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     binding_required: bool = False
+    # A read-only result can explain a completed, source-proven empty search;
+    # unverifiable provider failures must never become valid-empty success.
+    valid_empty_upstream: list[dict[str, str]] = Field(default_factory=list, max_length=10)
 
 
 class FollowupDraftInput(BaseModel):
@@ -585,7 +588,26 @@ class ResearchObserveContactsInput(BaseModel):
     timeout_seconds: float = Field(default=8.0, ge=0.5, le=15.0)
     binding_required: bool = False
     local_fixture_only: bool = False
+    # Company verification and contact observation are separate outcomes.
+    collect_contacts: bool = True
+    minimum_verified_quantity: int | None = Field(default=None, ge=1, le=20)
     context: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_verification_minimum(self) -> ResearchObserveContactsInput:
+        if self.minimum_verified_quantity is not None and (
+            self.collect_contacts or self.minimum_verified_quantity > self.requested_quantity
+        ):
+            raise ValueError(
+                "minimum_verified_quantity requires identity-only verification and cannot exceed the cap"
+            )
+        return self
+
+
+class ResearchVerifyPublicCandidatesInput(ResearchObserveContactsInput):
+    """Verify bound company identities without extracting contact details."""
+
+    collect_contacts: Literal[False] = False
 
 
 class ResearchVerifyPublicIdentityInput(BaseModel):
