@@ -15,10 +15,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
-from sqlalchemy.orm import Session
-
 RECOVERY_HEAD = "0050_runtime_queue_dispatches"
 LATER_HEAD = "0064_force_audit_event_rls"
 OUTPUT_DIR = Path("artifacts/phase-i")
@@ -121,6 +117,9 @@ def inspect_graph() -> None:
 
 def _insert_sentinel() -> dict[str, str]:
     """Persist related tenant, mission, task and queue rows at recovered 0050."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
     from backend.domain.execution_task import ExecutionTask
     from backend.domain.mission import Mission
     from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
@@ -174,6 +173,9 @@ def _insert_sentinel() -> dict[str, str]:
 
 def verify_transition() -> None:
     """Check exact migrated head, preserved records, privileges and tenant RLS."""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+
     expected = json.loads((OUTPUT_DIR / "sentinel-ids.json").read_text(encoding="utf-8"))
     admin_engine = create_engine(os.environ["AUDIT_ADMIN_DATABASE_URL"])
     with admin_engine.connect() as conn:
