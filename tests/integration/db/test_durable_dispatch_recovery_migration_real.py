@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import pytest
+from alembic import command
 from alembic.config import Config
 from sqlalchemy import inspect, text
-from alembic import command
 
 pytestmark = pytest.mark.integration
 
