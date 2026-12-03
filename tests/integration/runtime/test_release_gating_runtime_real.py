@@ -20,8 +20,8 @@ from backend.domain.worker_lease import WorkerLease
 from backend.queue.base import QueueMessage, QueueOperationResult
 from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
-from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.runtime_maintainer import RuntimeMaintainer
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers import task_dispatcher as task_dispatcher_module
 from backend.workers.task_dispatcher import TaskDispatcher
