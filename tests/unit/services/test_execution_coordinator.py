@@ -116,7 +116,7 @@ def test_queue_task_fails_closed_before_audit_when_outbox_write_fails() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id, status=ExecutionTaskState.PLANNED.value)
     queue = MagicMock()
-    
+
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
     coordinator._dispatches.admit.side_effect = ValueError("outbox unavailable")
@@ -610,9 +610,7 @@ def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> Non
     assert not reviewed.ok
     assert task.status == ExecutionTaskState.PENDING_REVIEW.value
     assert "ability manifest" in (reviewed.reason or "")
-    coordinator._dispatches.admit.assert_called_once_with(
-        task=task, held_for_review=True
-    )
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
     queue.enqueue_task.assert_not_called()
 
     approved = coordinator.approve_review_and_queue(
@@ -638,6 +636,4 @@ def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> Non
         reason="review withdrawn",
     )
     assert revoked.reason == "approval_revoked"
-    assert not ability_authorized(
-        task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id
-    )
+    assert not ability_authorized(task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id)
