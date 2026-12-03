@@ -1,0 +1,120 @@
+name: Phase I — Isolated 0050 Migration and Role Transition Witness
+
+on:
+  push:
+    branches:
+      - audit/phase-i-recovered-schema-role-transition
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ajenda-phase-i-migration-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recovered-0050-to-later-main:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      RECOVERY_SHA: 6c56896695a9785fa05b2d8b106d9aa0f9fca1d7
+      MAIN_SHA: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+    steps:
+      - name: Checkout audit witness only
+        uses: actions/checkout@v7
+      - name: Checkout pinned recovery source
+        uses: actions/checkout@v7
+        with:
+          ref: 6c56896695a9785fa05b2d8b106d9aa0f9fca1d7
+          path: recovery-source
+          persist-credentials: false
+      - name: Checkout pinned later main source
+        uses: actions/checkout@v7
+        with:
+          ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+          path: later-main-source
+          persist-credentials: false
+      - name: Install Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify both source identities and entire migration DAG
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/phase-i
+          test "$(git -C recovery-source rev-parse HEAD)" = "$RECOVERY_SHA"
+          test "$(git -C later-main-source rev-parse HEAD)" = "$MAIN_SHA"
+          git rev-parse HEAD > artifacts/phase-i/witness-sha.txt
+          echo "$RECOVERY_SHA" > artifacts/phase-i/recovery-sha.txt
+          echo "$MAIN_SHA" > artifacts/phase-i/main-sha.txt
+          python scripts/validation/phase_i_schema_transition_witness.py graph
+      - name: Start ephemeral PostgreSQL 16
+        run: |
+          set -euo pipefail
+          pg_password="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$pg_password"
+          echo "AUDIT_POSTGRES_PASSWORD=$pg_password" >> "$GITHUB_ENV"
+          docker run -d --name phase-i-pg --rm \
+            -e POSTGRES_DB=phase_i_audit -e POSTGRES_USER=phase_i_bootstrap \
+            -e POSTGRES_PASSWORD="$pg_password" -p 127.0.0.1:5432:5432 postgres:16-alpine
+          for attempt in {1..60}; do
+            if docker exec phase-i-pg pg_isready -U phase_i_bootstrap -d phase_i_audit >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs phase-i-pg
+          exit 1
+      - name: Install recovery dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./recovery-source[dev]"
+      - name: Prepare legacy ajenda_admin and migrate original recovery to 0050
+        run: |
+          set -euo pipefail
+          export PGPASSWORD="$AUDIT_POSTGRES_PASSWORD"
+          psql -h 127.0.0.1 -U phase_i_bootstrap -d phase_i_audit -v ON_ERROR_STOP=1 \
+            -c 'CREATE ROLE ajenda_admin NOLOGIN;'
+          export AUDIT_ADMIN_DATABASE_URL="postgresql+psycopg://phase_i_bootstrap:$AUDIT_POSTGRES_PASSWORD@127.0.0.1:5432/phase_i_audit"
+          echo "AUDIT_ADMIN_DATABASE_URL=$AUDIT_ADMIN_DATABASE_URL" >> "$GITHUB_ENV"
+          (cd recovery-source && AJENDA_DATABASE_URL="$AUDIT_ADMIN_DATABASE_URL" \
+            python -m alembic upgrade head)
+          AJENDA_DATABASE_URL="$AUDIT_ADMIN_DATABASE_URL" \
+            PYTHONPATH="$GITHUB_WORKSPACE/recovery-source" \
+            python scripts/validation/phase_i_schema_transition_witness.py seed
+      - name: Install later main dependencies and generate ephemeral role passwords
+        run: |
+          set -euo pipefail
+          python -m pip install -e "./later-main-source[dev]"
+          for role in API WORKER ASSURANCE MIGRATOR; do
+            value="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+            echo "::add-mask::$value"
+            envvar="AJENDA_"$role"_DATABASE_PASSWORD"
+            echo "$envvar=$value" >> "$GITHUB_ENV"
+          done
+      - name: Run actual later-main privileged role bootstrap on isolated 0050
+        run: |
+          set -euo pipefail
+          export AJENDA_DATABASE_BOOTSTRAP_URL="postgresql://phase_i_bootstrap:$AUDIT_POSTGRES_PASSWORD@127.0.0.1:5432/phase_i_audit"
+          (cd later-main-source && bash deploy/scripts/provision-database-roles.sh)
+      - name: Advance original populated 0050 database through later main migration history
+        run: |
+          set -euo pipefail
+          export AJENDA_DATABASE_URL="postgresql+psycopg://ajenda_migrator:$AJENDA_MIGRATOR_DATABASE_PASSWORD@127.0.0.1:5432/phase_i_audit"
+          (cd later-main-source && python -m alembic upgrade head)
+          AJENDA_DATABASE_URL="$AJENDA_DATABASE_URL" \
+            PYTHONPATH="$GITHUB_WORKSPACE/later-main-source" \
+            python scripts/validation/phase_i_schema_transition_witness.py verify
+      - name: Archive exact-source database and graph evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase-i-recovered-schema-role-transition-${{ github.sha }}
+          retention-days: 30
+          path: artifacts/phase-i/
+      - name: Stop isolated database
+        if: always()
+        run: docker rm -f phase-i-pg || true
