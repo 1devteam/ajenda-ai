@@ -1,4 +1,5 @@
 """Real PostgreSQL evidence for the isolated 0050 durable queue migration."""
+
 from __future__ import annotations
 
 import pytest
@@ -22,28 +23,36 @@ def test_outbox_schema_migration_and_rollback(pg_engine, pg_url: str) -> None:
                     "FROM pg_class WHERE oid='runtime_queue_dispatches'::regclass"
                 )
             ).one()
-            policies = set(connection.execute(
-                text(
-                    "SELECT policyname FROM pg_policies WHERE "
-                    "schemaname=current_schema() AND tablename='runtime_queue_dispatches'"
-                )
-            ).scalars())
-            columns = {column["name"] for column in inspect(connection).get_columns(
-                "runtime_queue_dispatches"
-            )}
+            policies = set(
+                connection.execute(
+                    text(
+                        "SELECT policyname FROM pg_policies WHERE "
+                        "schemaname=current_schema() AND tablename='runtime_queue_dispatches'"
+                    )
+                ).scalars()
+            )
+            columns = {column["name"] for column in inspect(connection).get_columns("runtime_queue_dispatches")}
         assert settings == (True, True)
         with pg_engine.connect() as connection:
-            assert connection.scalar(
-                text(
-                    "SELECT has_table_privilege('ajenda_admin', "
-                    "'runtime_queue_dispatches', 'SELECT,INSERT,UPDATE,DELETE')"
+            assert (
+                connection.scalar(
+                    text(
+                        "SELECT has_table_privilege('ajenda_admin', "
+                        "'runtime_queue_dispatches', 'SELECT,INSERT,UPDATE,DELETE')"
+                    )
                 )
-            ) is True
-        assert policies == {
-            "tenant_runtime_queue_dispatch_isolation", "admin_bypass"
-        }
-        assert {"tenant_id", "task_id", "mission_id", "payload_json",
-                "status", "attempt_count", "next_attempt_at"} <= columns
+                is True
+            )
+        assert policies == {"tenant_runtime_queue_dispatch_isolation", "admin_bypass"}
+        assert {
+            "tenant_id",
+            "task_id",
+            "mission_id",
+            "payload_json",
+            "status",
+            "attempt_count",
+            "next_attempt_at",
+        } <= columns
 
         command.downgrade(config, "0049_continuous_assurance")
         assert inspect(pg_engine).has_table("runtime_queue_dispatches") is False
