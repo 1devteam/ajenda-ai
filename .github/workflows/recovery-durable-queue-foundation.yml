@@ -35,7 +35,7 @@ jobs:
         run: |
           git rev-parse HEAD | tee source-sha.txt
           python -m compileall -q backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue tests/unit/queue/test_recovery_durable_queue_contract.py
-          python -m ruff check backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue/base.py backend/queue/local_adapter.py backend/queue/adapters/redis_adapter.py backend/services/execution_coordinator.py backend/services/worker_runtime_service.py backend/services/runtime_maintainer.py backend/services/tools/runtime_authority.py backend/services/security/redaction.py backend/runtime/state_machine.py backend/workers/worker_loop.py tests/unit/queue/test_recovery_durable_queue_contract.py tests/unit/services/test_execution_coordinator.py tests/unit/tools/test_tool_runtime_authority.py
+          python -m ruff check backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue/base.py backend/queue/local_adapter.py backend/queue/adapters/redis_adapter.py backend/services/execution_coordinator.py backend/services/worker_runtime_service.py backend/services/runtime_maintainer.py backend/services/tools/runtime_authority.py backend/services/security/redaction.py backend/runtime/state_machine.py backend/workers/worker_loop.py tests/unit/queue/test_recovery_durable_queue_contract.py tests/unit/services/test_execution_coordinator.py tests/unit/tools/test_tool_runtime_authority.py tests/unit/tools/test_provider_read_actions.py tests/unit/workers/test_tool_invoke_handler.py tests/unit/workers/test_worker_loop_contracts.py tests/unit/services/test_execution_coordinator_policy_review_contract.py tests/unit/services/test_vertical_ops_phase_b.py scripts/validation/runtime_authority_inventory_check.py
       - name: Existing and new queue unit regression
         run: |
           python -m pytest -q -ra \
@@ -43,6 +43,13 @@ jobs:
             tests/unit/services/test_execution_coordinator.py \
             tests/unit/tools/test_tool_runtime_authority.py \
             tests/unit/services/test_sensitive_redaction.py \
+            tests/unit/db \
+            tests/unit/tools/test_provider_read_actions.py \
+            tests/unit/workers/test_tool_invoke_handler.py \
+            tests/unit/workers/test_worker_loop_contracts.py \
+            tests/unit/services/test_execution_coordinator_policy_review_contract.py \
+            tests/unit/validation/test_runtime_authority_inventory_check.py \
+            tests/unit/services/test_vertical_ops_phase_b.py \
             --junitxml=queue-foundation-unit.xml
       - uses: actions/upload-artifact@v4
         if: always()
