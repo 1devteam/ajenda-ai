@@ -197,7 +197,6 @@ def pg_session(pg_engine) -> Generator[Session, None, None]:
     connection.close()
 
 
-
 @pytest.fixture()
 def durable_pg_session(pg_engine) -> Generator[Session, None, None]:
     """Provide a real, independently committable SQL session.
