@@ -108,9 +108,10 @@ def _tasks_created(session: Session, tenant_id: uuid.UUID) -> int:
 
 
 def test_task_queue_route_queues_real_task_in_postgres_and_redis(
-    pg_session: Session,
+    durable_pg_session: Session,
     queue_adapter: QueueAdapter,
 ) -> None:
+    pg_session = durable_pg_session
     tenant = _create_tenant(pg_session, name="API Queue Tenant")
     _, task = _create_planned_task(pg_session, tenant=tenant)
     pg_session.commit()
