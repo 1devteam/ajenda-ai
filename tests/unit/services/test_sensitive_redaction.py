@@ -84,3 +84,32 @@ def test_redaction_accepts_configured_sensitive_values_recursively() -> None:
         "safe": "visible",
     }
     assert contains_sensitive_value(redacted, {"sk-runtime-12345"}) is False
+
+
+def test_ability_grants_are_policy_metadata_but_nested_credentials_remain_denied() -> None:
+    allowed = {
+        "execution_constraints": {
+            "ability_authorization": {
+                "grant_id": "grant-id",
+                "tenant_id": "tenant",
+                "approved_by": "human-reviewer",
+                "manifest_fingerprint": "sha256:digest",
+                "invocation_sha256": "sha256:payload",
+            }
+        }
+    }
+    assert contains_sensitive_key(allowed) is False
+    assert redact_sensitive_data(allowed) == allowed
+
+    forbidden = {
+        "execution_constraints": {
+            "ability_authorization": {
+                "approved_by": "human-reviewer",
+                "nested": {"access_token": "clear-text-secret"},
+            }
+        }
+    }
+    assert contains_sensitive_key(forbidden) is True
+    redacted = redact_sensitive_data(forbidden)
+    assert redacted["execution_constraints"]["ability_authorization"]["nested"]["access_token"] == REDACTED_VALUE
+    assert contains_sensitive_key({"authorization": "Bearer raw-token"}) is True
