@@ -197,6 +197,26 @@ def pg_session(pg_engine) -> Generator[Session, None, None]:
     connection.close()
 
 
+
+@pytest.fixture()
+def durable_pg_session(pg_engine) -> Generator[Session, None, None]:
+    """Provide a real, independently committable SQL session.
+
+    Tests of the durable outbox must commit the actual PostgreSQL transaction,
+    so an after-commit publisher on another connection can see its rows.
+    Use pg_session instead for rollback-isolated tests.
+    """
+    factory = sessionmaker(
+        bind=pg_engine,
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+    with factory() as session:
+        yield session
+        session.rollback()
+
+
 @pytest.fixture()
 def redis_client(redis_url: str):
     import redis as redis_lib
