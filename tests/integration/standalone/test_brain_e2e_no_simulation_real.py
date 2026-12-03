@@ -338,6 +338,8 @@ def test_worker_dispatch_record_search_persists_real_evidence_no_simulation(
         QuotaEnforcementService(setup_session).check_and_record_task_creation(uuid.UUID(tenant_id))
         queued = ExecutionCoordinator(setup_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task_id)
         assert queued.ok is True
+        # The outbox owns publication only after the task's SQL transaction commits.
+        setup_session.commit()
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
         assert claimed is not None
