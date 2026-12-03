@@ -946,6 +946,12 @@ class WorkerRuntimeService:
         )
         self._maybe_rollup_mission_status(task=task, worker_id=actor)
         self._session.commit()
+        if task.status == ExecutionTaskState.CANCELLED.value:
+            # SQL cancellation commits first; only then may a queue pending
+            # payload be removed. A claimed owner is never overridden.
+            RuntimeQueueDispatchService(
+                self._session, self._queue, tenant_id=tenant_id
+            ).reconcile_cancelled()
         return task
 
     def cancel_mission(self, *, tenant_id: str, mission_id: uuid.UUID, actor: str, reason: str) -> dict[str, Any]:
