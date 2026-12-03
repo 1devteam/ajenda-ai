@@ -514,9 +514,15 @@ class VerticalOpsTemplateService:
             ):
                 raise ValueError("vertical queue receipt requires an authorized applied template")
             created_ids = template_meta.get("created_task_ids")
-            if not isinstance(created_ids, list) or not {
-                str(task_id) for task_id in task_ids
-            }.issubset(set(str(item) for item in created_ids)):
+            if not isinstance(created_ids, list):
+                raise ValueError("vertical template materialized task_ids are missing")
+            try:
+                materialized_ids = [uuid.UUID(str(item)) for item in created_ids]
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError("vertical template has invalid materialized task id") from exc
+            if len(materialized_ids) != len(set(materialized_ids)):
+                raise ValueError("vertical template has duplicate materialized task ids")
+            if not set(task_ids).issubset(set(materialized_ids)):
                 raise ValueError("vertical queue task_ids are not from the applied template")
 
         task_repo = ExecutionTaskRepository(session)
@@ -596,18 +602,96 @@ class VerticalOpsTemplateService:
                 if result.state == ExecutionTaskState.PENDING_REVIEW.value
             ]
             metadata = dict(mission.metadata_json or {})
+            # The materialization owner enumerates *all* created tasks, whereas
+            # an explicit queue request may select only a subset. Preserve the
+            # complete source graph and report an unselected task as such,
+            # rather than claiming that those other tasks were never created.
+            selected_ids = set(task_ids)
+            previous_receipt = metadata.get(MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY)
+            previous_admitted = {
+                str(item)
+                for item in previous_receipt.get("admitted_execution_task_ids", [])
+                if isinstance(item, str)
+            } if isinstance(previous_receipt, dict) else set()
+            previous_queued = {
+                str(item)
+                for item in previous_receipt.get("queued_execution_task_ids", [])
+                if isinstance(item, str)
+            } if isinstance(previous_receipt, dict) else set()
+            for materialized_id in materialized_ids:
+                if materialized_id in selected_ids:
+                    continue
+                materialized_task = task_repo.get(materialized_id)
+                if (
+                    materialized_task is None
+                    or materialized_task.tenant_id != tenant_id
+                    or materialized_task.mission_id != mission.id
+                ):
+                    blockers.append(
+                        runtime_queue_admission_blocker(
+                            task_id=materialized_id,
+                            code="materialized_task_missing_or_wrong_scope",
+                            message="Applied template task is missing or outside this mission.",
+                        )
+                    )
+                    continue
+                task_state = materialized_task.status
+                if task_state == ExecutionTaskState.QUEUED.value:
+                    queued.append(materialized_id)
+                elif task_state == ExecutionTaskState.PENDING_REVIEW.value:
+                    pending_review.append(str(materialized_id))
+                    blockers.append(
+                        runtime_queue_admission_blocker(
+                            task_id=materialized_id,
+                            code="PENDING_HUMAN_REVIEW",
+                            message="Applied template task still requires independent review.",
+                            state=task_state,
+                        )
+                    )
+                elif task_state in {
+                    ExecutionTaskState.COMPLETED.value,
+                    ExecutionTaskState.RUNNING.value,
+                    ExecutionTaskState.CLAIMED.value,
+                } and str(materialized_id) in previous_admitted:
+                    # It was already admitted, then consumed by the worker.
+                    # Preserve the receipt history without re-queuing work.
+                    continue
+                else:
+                    blockers.append(
+                        runtime_queue_admission_blocker(
+                            task_id=materialized_id,
+                            code="TEMPLATE_TASK_NOT_SELECTED",
+                            message="Applied template task has not been selected for queue admission.",
+                            state=task_state,
+                        )
+                    )
             receipt = build_runtime_queue_admission_metadata(
                 mission_id=mission.id,
                 tenant_id=tenant_id,
-                materialized_task_ids=list(task_ids),
+                materialized_task_ids=materialized_ids,
                 planned_task_ids=[str(task_id) for task_id in task_ids],
                 queued_task_ids=[
-                    str(result.task_id) for result in results
-                    if result.ok and result.reason != "already_queued"
+                    *[str(item) for item in materialized_ids if str(item) in previous_queued],
+                    *[
+                        str(result.task_id) for result in results
+                        if result.ok and result.reason != "already_queued"
+                    ],
                 ],
                 already_queued_task_ids=[
-                    str(result.task_id) for result in results
-                    if result.ok and result.reason == "already_queued"
+                    *[
+                        str(item) for item in materialized_ids
+                        if item not in selected_ids and item in queued
+                        and str(item) not in previous_queued
+                    ],
+                    *[
+                        str(result.task_id) for result in results
+                        if result.ok and result.reason == "already_queued"
+                    ],
+                    *[
+                        str(item) for item in materialized_ids
+                        if item not in selected_ids and str(item) in previous_admitted
+                        and str(item) not in previous_queued and item not in queued
+                    ],
                 ],
                 pending_review_task_ids=pending_review,
                 denied_tasks=[
