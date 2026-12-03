@@ -505,17 +505,20 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     action_name = invocation.action
     raw_prospects = [item for item in payload.prospects if isinstance(item, dict)]
     candidate_empty_sources = payload.context.get("valid_empty_upstream")
-    valid_empty_upstream = [
-        item for item in candidate_empty_sources
-        if isinstance(item, dict)
-        and item.get("classification") == "valid_empty"
-        and isinstance(item.get("source_task_id"), str)
-        and isinstance(item.get("reason"), str)
-        and item["reason"].strip()
-    ] if isinstance(candidate_empty_sources, list) else []
-    if payload.binding_required and not raw_prospects and not (
-        not payload.collect_contacts and valid_empty_upstream
-    ):
+    valid_empty_upstream = (
+        [
+            item
+            for item in candidate_empty_sources
+            if isinstance(item, dict)
+            and item.get("classification") == "valid_empty"
+            and isinstance(item.get("source_task_id"), str)
+            and isinstance(item.get("reason"), str)
+            and item["reason"].strip()
+        ]
+        if isinstance(candidate_empty_sources, list)
+        else []
+    )
+    if payload.binding_required and not raw_prospects and not (not payload.collect_contacts and valid_empty_upstream):
         raise ValueError(f"{action_name} requires bound prospect_candidates")
 
     seen_urls: set[str] = set()
@@ -635,37 +638,43 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                 company = prospect.get("company") or prospect.get("name")
                 source_url = f"fixture://{prospect.get('prospect_id') or prospect.get('id') or company}"
                 description = str(
-                    prospect.get("product_description") or prospect.get("description")
-                    or prospect.get("automation_opportunity") or "Local fixture company record."
+                    prospect.get("product_description")
+                    or prospect.get("description")
+                    or prospect.get("automation_opportunity")
+                    or "Local fixture company record."
                 )
                 research_summary = str(
                     prospect.get("research_summary") or prospect.get("automation_opportunity") or description
                 )
-                pages.append({
-                    "url": source_url,
-                    "real": False,
-                    "status_code": None,
-                    "title": company,
-                    "error": None,
-                    "company": company,
-                    "domain": prospect.get("domain"),
-                    "identity_status": "verified",
-                    "source_reliability": "local_fixture",
-                    "identity_evidence_urls": [source_url],
-                    "evidence_class": "fixture",
-                })
-                verified_prospect_candidates.append({
-                    **prospect,
-                    "company": company,
-                    "real": False,
-                    "source": "local_fixture",
-                    "product_description": description,
-                    "research_summary": research_summary,
-                    "identity_status": "verified",
-                    "identity_evidence_urls": [source_url],
-                    "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
-                    "observed_contacts": [],
-                })
+                pages.append(
+                    {
+                        "url": source_url,
+                        "real": False,
+                        "status_code": None,
+                        "title": company,
+                        "error": None,
+                        "company": company,
+                        "domain": prospect.get("domain"),
+                        "identity_status": "verified",
+                        "source_reliability": "local_fixture",
+                        "identity_evidence_urls": [source_url],
+                        "evidence_class": "fixture",
+                    }
+                )
+                verified_prospect_candidates.append(
+                    {
+                        **prospect,
+                        "company": company,
+                        "real": False,
+                        "source": "local_fixture",
+                        "product_description": description,
+                        "research_summary": research_summary,
+                        "identity_status": "verified",
+                        "identity_evidence_urls": [source_url],
+                        "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
+                        "observed_contacts": [],
+                    }
+                )
                 continue
             if not fixture_contacts:
                 unobserved.append(
@@ -724,7 +733,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     "sources": prospect.get("sources") if isinstance(prospect.get("sources"), list) else [],
                 }
             )
-            for item in (fixture_contacts if payload.collect_contacts else []):
+            for item in fixture_contacts if payload.collect_contacts else []:
                 observed_contacts.append(
                     {
                         **item,
@@ -994,7 +1003,11 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     extract_observed_contacts(
                         text=" ".join(
                             part
-                            for part in (linked_snapshot.title, linked_snapshot.text_preview, linked_snapshot.body_preview)
+                            for part in (
+                                linked_snapshot.title,
+                                linked_snapshot.text_preview,
+                                linked_snapshot.body_preview,
+                            )
                             if isinstance(part, str)
                         ),
                         source_url=linked_snapshot.url,
@@ -1051,7 +1064,9 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         ]
         if snapshot.url and snapshot.url not in sources:
             sources.append(snapshot.url[:500])
-        extracted = extract_observed_contacts(text=haystack, source_url=snapshot.url) if payload.collect_contacts else []
+        extracted = (
+            extract_observed_contacts(text=haystack, source_url=snapshot.url) if payload.collect_contacts else []
+        )
         if not extracted:
             if identity_status == "verified":
                 # Identity verification is independent of contact extraction.
@@ -1174,8 +1189,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         else len(verified_prospect_candidates) >= minimum
     )
     limitations = (
-        ["contacts are extracted from fetched HTML text only",
-         "javascript-only contact widgets are unobserved"]
+        ["contacts are extracted from fetched HTML text only", "javascript-only contact widgets are unobserved"]
         if payload.collect_contacts
         else ["public company identity is verified from fetched HTML text only"]
     )
@@ -1191,14 +1205,11 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     identity_urls = [
         url
         for candidate in verified_prospect_candidates
-        if candidate.get("real") is True
-        and isinstance(candidate.get("identity_evidence_urls"), list)
+        if candidate.get("real") is True and isinstance(candidate.get("identity_evidence_urls"), list)
         for url in candidate["identity_evidence_urls"]
         if isinstance(url, str) and url.startswith("https://")
     ]
-    evidence_source_urls = (
-        sorted(accepted_observation_urls) if payload.collect_contacts else sorted(set(identity_urls))
-    )
+    evidence_source_urls = sorted(accepted_observation_urls) if payload.collect_contacts else sorted(set(identity_urls))
     output = {
         "prospect_candidates": [
             {
@@ -1224,7 +1235,9 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         ],
         "verified_prospect_candidates": verified_prospect_candidates,
         "observed_contacts": observed_contacts,
-        "observed_count": len(accepted_observation_urls) if payload.collect_contacts else len(verified_prospect_candidates),
+        "observed_count": len(accepted_observation_urls)
+        if payload.collect_contacts
+        else len(verified_prospect_candidates),
         "contact_value_count": len(observed_contacts),
         "unobserved": unobserved,
         "pages": pages,
@@ -1258,7 +1271,9 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             else {
                 "classification": "valid_empty",
                 "reason": "completed public identity verification rejected all candidate sources",
-            } if completed_identity_rejection else None
+            }
+            if completed_identity_rejection
+            else None
         ),
         "real": (
             any(item.get("real") is True for item in observed_contacts)
@@ -1342,9 +1357,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                 if evidence_source_urls
                 else None
             ),
-            resolution=(
-                EvidenceLineageResolution.KNOWN if evidence_source_urls else EvidenceLineageResolution.UNKNOWN
-            ),
+            resolution=(EvidenceLineageResolution.KNOWN if evidence_source_urls else EvidenceLineageResolution.UNKNOWN),
         ),
         side_effect_class=SideEffectClass.EXTERNAL_READ,
     )
@@ -1360,9 +1373,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
     )
 
 
-def research_verify_public_candidates(
-    invocation: ToolInvocation, context: ActionRuntimeContext
-) -> ActionResult:
+def research_verify_public_candidates(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     """Verify bound public companies without requiring or extracting contacts."""
 
     payload = ResearchVerifyPublicCandidatesInput.model_validate(invocation.input)
