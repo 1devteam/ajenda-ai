@@ -39,19 +39,22 @@ def test_research_report_requires_verified_companies_not_unrequested_opportuniti
     assert contract["market_opportunities_min"] == 0
     assert contract["require_observed_contacts"] is False
     tasks = [
-        _task({
-            "verified_prospect_candidates": [
-                {"company": name, "identity_status": "verified"}
-                for name in ("A", "B", "C")
-            ]
-        }),
-        _task({
-            "research_report": {
-                "comparison": [{"company": name, "identity_status": "verified"} for name in ("A", "B", "C")],
-                "market_opportunities": [],
-                "source_urls": ["https://example.com"],
+        _task(
+            {
+                "verified_prospect_candidates": [
+                    {"company": name, "identity_status": "verified"} for name in ("A", "B", "C")
+                ]
             }
-        }),
+        ),
+        _task(
+            {
+                "research_report": {
+                    "comparison": [{"company": name, "identity_status": "verified"} for name in ("A", "B", "C")],
+                    "market_opportunities": [],
+                    "source_urls": ["https://example.com"],
+                }
+            }
+        ),
     ]
     assert evaluate_mission_acceptance(tasks=tasks, contract=contract) == (True, [])
 
