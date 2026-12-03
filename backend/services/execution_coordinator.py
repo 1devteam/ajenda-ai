@@ -104,7 +104,8 @@ class ExecutionCoordinator:
 
         if self._requires_unapproved_ability_review(task):
             self._place_in_review(
-                task=task, tenant_id=tenant_id,
+                task=task,
+                tenant_id=tenant_id,
                 reason="ability manifest requires independent human approval",
             )
             return CoordinationResult(
@@ -191,9 +192,7 @@ class ExecutionCoordinator:
         return bool(
             manifest is not None
             and manifest.approval_required
-            and not ability_authorized(
-                metadata, manifest=manifest, tenant_id=task.tenant_id, task_id=task.id
-            )
+            and not ability_authorized(metadata, manifest=manifest, tenant_id=task.tenant_id, task_id=task.id)
         )
 
     def _place_in_review(self, *, task: ExecutionTask, tenant_id: str, reason: str) -> None:
@@ -491,11 +490,14 @@ class ExecutionCoordinator:
             )
         if self._requires_unapproved_ability_review(task):
             self._place_in_review(
-                task=task, tenant_id=tenant_id,
+                task=task,
+                tenant_id=tenant_id,
                 reason="ability retry requires a current independent human approval",
             )
             return CoordinationResult(
-                False, task.id, task.status,
+                False,
+                task.id,
+                task.status,
                 "ability retry requires a current independent human approval",
             )
         policy = self._policy.evaluate_task(task)
