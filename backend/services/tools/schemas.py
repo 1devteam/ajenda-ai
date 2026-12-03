@@ -598,9 +598,7 @@ class ResearchObserveContactsInput(BaseModel):
         if self.minimum_verified_quantity is not None and (
             self.collect_contacts or self.minimum_verified_quantity > self.requested_quantity
         ):
-            raise ValueError(
-                "minimum_verified_quantity requires identity-only verification and cannot exceed the cap"
-            )
+            raise ValueError("minimum_verified_quantity requires identity-only verification and cannot exceed the cap")
         return self
 
 
