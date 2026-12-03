@@ -123,6 +123,9 @@ def execute_canonical_action(
         QuotaEnforcementService(setup).check_and_record_task_creation(uuid.UUID(tenant_id))
         queued = ExecutionCoordinator(setup, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task_id)
         assert queued.ok is True
+        # Durable queue publication is owned by the outer SQL transaction.
+        # Worker claim must not observe a queue message before commit.
+        setup.commit()
         runtime = WorkerRuntimeService(setup, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
         assert claimed is not None
