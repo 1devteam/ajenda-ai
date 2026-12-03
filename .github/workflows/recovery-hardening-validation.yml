@@ -94,6 +94,20 @@ jobs:
             tests/unit/domain/test_mission_intake_metadata.py \
             tests/contract/api/test_mission_composition_routes.py
 
+      - name: Verify PR569 proposal durability and GRAFT admission boundary
+        run: |
+          ruff check \\
+            backend/services/mission_composition/proposal_store.py \\
+            tests/unit/services/test_pr569_proposal_store_durability.py \\
+            tests/unit/architecture/test_graft_runtime_admission_is_observer_only.py
+          ruff format --check \\
+            backend/services/mission_composition/proposal_store.py \\
+            tests/unit/services/test_pr569_proposal_store_durability.py \\
+            tests/unit/architecture/test_graft_runtime_admission_is_observer_only.py
+          pytest -q -ra \\
+            tests/unit/services/test_pr569_proposal_store_durability.py \\
+            tests/unit/architecture/test_graft_runtime_admission_is_observer_only.py
+
       - name: Run contract operations tests
         run: pytest -q -ra tests/contract/operations
 
