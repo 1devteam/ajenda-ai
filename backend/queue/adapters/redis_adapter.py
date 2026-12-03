@@ -35,6 +35,84 @@ class RedisQueueAdapter(QueueAdapter):
     - claim_task() returns None only when Redis checked the queue and it was empty
     """
 
+    _IDEMPOTENT_LIST_ENQUEUE_SCRIPT = """
+local pending_key = KEYS[1]
+local processing_key = KEYS[2]
+local dispatch_key = KEYS[3]
+local expected_task_id = ARGV[1]
+local payload = ARGV[2]
+
+if redis.call("EXISTS", dispatch_key) == 1 then
+    return {1, "already_published"}
+end
+
+local function existing_task(raw)
+    local ok, item = pcall(cjson.decode, raw)
+    if not ok or type(item) ~= "table" or item["task_id"] == nil then
+        return nil
+    end
+    return tostring(item["task_id"])
+end
+
+for _, list_key in ipairs({pending_key, processing_key}) do
+    for _, raw in ipairs(redis.call("LRANGE", list_key, 0, -1)) do
+        local task_id = existing_task(raw)
+        if task_id == nil then
+            return {0, "unreadable queue payload prevents safe duplicate check"}
+        end
+        if task_id == expected_task_id then
+            redis.call("SET", dispatch_key, "published")
+            return {1, "existing_task_adopted"}
+        end
+    end
+end
+
+redis.call("RPUSH", pending_key, payload)
+redis.call("SET", dispatch_key, "published")
+return {1, "published"}
+"""
+
+    _CANCEL_PENDING_LIST_SCRIPT = """
+local pending_key = KEYS[1]
+local processing_key = KEYS[2]
+local expected_task_id = ARGV[1]
+
+local function payload_task_id(raw)
+    local ok, item = pcall(cjson.decode, raw)
+    if not ok or type(item) ~= "table" or item["task_id"] == nil then
+        return nil
+    end
+    return tostring(item["task_id"])
+end
+
+-- Never remove work already claimed by another worker.
+for _, raw in ipairs(redis.call("LRANGE", processing_key, 0, -1)) do
+    local task_id = payload_task_id(raw)
+    if task_id == nil then
+        return {0, "unreadable processing payload"}
+    end
+    if task_id == expected_task_id then
+        return {0, "task is processing with an active owner"}
+    end
+end
+
+local matches = {}
+for _, raw in ipairs(redis.call("LRANGE", pending_key, 0, -1)) do
+    local task_id = payload_task_id(raw)
+    if task_id == nil then
+        return {0, "unreadable pending payload"}
+    end
+    if task_id == expected_task_id then
+        table.insert(matches, raw)
+    end
+end
+
+for _, raw in ipairs(matches) do
+    redis.call("LREM", pending_key, 0, raw)
+end
+return {1, "cancelled"}
+"""
+
     _RECOVER_TASK_FOR_RETRY_SCRIPT = """
 local processing_key = KEYS[1]
 local pending_key = KEYS[2]
@@ -291,6 +369,52 @@ return {0, "dead-letter entry not found"}
             return QueueOperationResult(ok=True)
         except Exception as exc:
             return QueueOperationResult(ok=False, reason=f"enqueue failed: {exc}")
+
+    def enqueue_task_idempotent(
+        self, message: QueueMessage, *, idempotency_key: str
+    ) -> QueueOperationResult:
+        """Atomically claim a dispatch generation in the ORIGINAL Redis list schema."""
+        if not idempotency_key.strip():
+            return QueueOperationResult(ok=False, reason="idempotency key must not be empty")
+        try:
+            result = self._execute(
+                [
+                    "EVAL",
+                    self._IDEMPOTENT_LIST_ENQUEUE_SCRIPT,
+                    "3",
+                    self._pending_key(message.tenant_id),
+                    self._processing_key(message.tenant_id),
+                    self._dispatch_key(message.tenant_id, idempotency_key),
+                    str(message.task_id),
+                    self._encode_message(message),
+                ]
+            )
+            if not isinstance(result, list) or len(result) != 2:
+                return QueueOperationResult(ok=False, reason="idempotent enqueue returned unexpected result")
+            ok, reason = result
+            return QueueOperationResult(ok=ok == 1, reason=None if ok == 1 else str(reason))
+        except Exception as exc:
+            return QueueOperationResult(ok=False, reason=f"idempotent enqueue failed: {exc}")
+
+    def cancel_task(self, *, tenant_id: str, task_id: uuid.UUID) -> QueueOperationResult:
+        """Cancel an unclaimed task without mutating processing or ownership."""
+        try:
+            result = self._execute(
+                [
+                    "EVAL",
+                    self._CANCEL_PENDING_LIST_SCRIPT,
+                    "2",
+                    self._pending_key(tenant_id),
+                    self._processing_key(tenant_id),
+                    str(task_id),
+                ]
+            )
+            if not isinstance(result, list) or len(result) != 2:
+                return QueueOperationResult(ok=False, reason="queue cancellation returned unexpected result")
+            ok, reason = result
+            return QueueOperationResult(ok=ok == 1, reason=None if ok == 1 else str(reason))
+        except Exception as exc:
+            return QueueOperationResult(ok=False, reason=f"queue cancellation failed: {exc}")
 
     def claim_task(self, *, tenant_id: str, worker_id: str) -> QueueMessage | None:
         try:
@@ -662,6 +786,10 @@ return {0, "dead-letter entry not found"}
 
     def _lease_key(self, tenant_id: str, task_id: uuid.UUID) -> str:
         return f"ajenda:queue:{tenant_id}:lease:{task_id}"
+
+    @staticmethod
+    def _dispatch_key(tenant_id: str, idempotency_key: str) -> str:
+        return f"ajenda:queue:{tenant_id}:dispatch:{idempotency_key}"
 
     def _execute(self, command: list[str]) -> Any:
         with socket.create_connection((self._host, self._port), timeout=5.0) as conn:
