@@ -33,8 +33,9 @@ def test_mission_graph_admission_still_enforces_existing_owner_guards() -> None:
 
     module = ast.parse(MISSION_ROUTE.read_text(encoding="utf-8"))
     admission = next(
-        node for node in module.body if isinstance(node, ast.FunctionDef)
-        and node.name == "admit_mission_graph_to_runtime"
+        node
+        for node in module.body
+        if isinstance(node, ast.FunctionDef) and node.name == "admit_mission_graph_to_runtime"
     )
     body = ast.get_source_segment(MISSION_ROUTE.read_text(encoding="utf-8"), admission)
     assert body is not None
