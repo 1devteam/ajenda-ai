@@ -23,6 +23,7 @@ from backend.auth.principal import Principal, PrincipalType
 from backend.db.tenant_session import activate_tenant_session
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.domain.mission import Mission
 from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.domain.tenant import Tenant
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
@@ -119,6 +120,14 @@ def test_three_austin_software_companies_save_verified_identity_report(
             )
             assert confirmation.status_code == 200, confirmation.text
             mission_id = uuid.UUID(confirmation.json()["mission_id"])
+            confirmed_mission = setup.get(Mission, mission_id)
+            assert confirmed_mission is not None
+            confirmed_contract = confirmed_mission.metadata_json["mission_intake"]["context"]["composition"]["acceptance_contract"]
+            assert confirmed_contract["schema_version"] == 1
+            assert confirmed_contract["candidate_min"] == 3
+            assert confirmed_contract["research_report_required"] is True
+            assert confirmed_contract["market_opportunities_min"] == 0
+            assert confirmed_contract["require_observed_contacts"] is False
             launch = client.post(f"/v1/missions/{mission_id}/launch")
             assert launch.status_code == 200, launch.text
             # Read-only external abilities may require independent review.
@@ -249,5 +258,10 @@ def test_three_austin_software_companies_save_verified_identity_report(
         assert all(row["identity_status"] == "verified" for row in report["comparison"])
         assert report["market_opportunities"] == []
         assert report["result_semantics"] == "observed_candidates"
+        final_mission = verify.get(Mission, mission_id)
+        assert final_mission is not None
+        assert final_mission.status == "completed", diagnostic
+        assert final_mission.metadata_json["acceptance"]["status"] == "met", diagnostic
+        assert final_mission.metadata_json["acceptance"]["reasons"] == []
     finally:
         verify.close()
