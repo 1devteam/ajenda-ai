@@ -156,13 +156,16 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             assert launched["compile_status"] == "ready"
             assert isinstance(launched["runtime_admitted"], bool)
         setup.commit()
-        tasks = list(setup.scalars(select(ExecutionTask).where(
-            ExecutionTask.tenant_id == str(tenant_id),
-            ExecutionTask.mission_id == uuid.UUID(mission_id),
-        )).all())
+        tasks = list(
+            setup.scalars(
+                select(ExecutionTask).where(
+                    ExecutionTask.tenant_id == str(tenant_id),
+                    ExecutionTask.mission_id == uuid.UUID(mission_id),
+                )
+            ).all()
+        )
         source_task = next(
-            task for task in tasks
-            if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
+            task for task in tasks if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
         )
         task_id = source_task.id
         # The vertical's research task is externally readable even when the
