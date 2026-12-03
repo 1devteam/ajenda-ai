@@ -51,6 +51,16 @@ class QueueAdapter(abc.ABC):
     def enqueue_task(self, message: QueueMessage) -> QueueOperationResult:
         raise NotImplementedError
 
+    def enqueue_task_idempotent(
+        self, message: QueueMessage, *, idempotency_key: str
+    ) -> QueueOperationResult:
+        """Publish a durable dispatch exactly once; unsupported adapters fail closed."""
+        return QueueOperationResult(ok=False, reason="idempotent queue admission not supported")
+
+    def cancel_task(self, *, tenant_id: str, task_id: uuid.UUID) -> QueueOperationResult:
+        """Cancel only unclaimed pending work; never override an active worker."""
+        return QueueOperationResult(ok=False, reason="owner-safe queue cancellation not supported")
+
     @abc.abstractmethod
     def claim_task(self, *, tenant_id: str, worker_id: str) -> QueueMessage | None:
         raise NotImplementedError

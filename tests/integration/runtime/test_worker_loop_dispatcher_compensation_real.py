@@ -68,6 +68,9 @@ def test_worker_loop_compensates_when_dispatcher_raises_against_real_runtime(
             task_id=task_id,
         )
         assert queued.ok is True
+        assert queue_adapter.pending_depth(tenant_id=tenant_id) == 0
+        setup_session.commit()
+        assert queue_adapter.pending_depth(tenant_id=tenant_id) == 1
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)

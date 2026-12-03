@@ -6,6 +6,7 @@ real PostgreSQL and Redis. No external company or provider claims are made.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -22,11 +23,14 @@ from backend.auth.principal import Principal, PrincipalType
 from backend.db.tenant_session import activate_tenant_session
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.domain.tenant import Tenant
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.ajenda_demo_fixtures import supplemental_demo_records
 from backend.services.mission_composition.proposal_store import clear_proposals_for_tests
 from backend.services.quota_enforcement import QuotaEnforcementService
+from backend.services.execution_coordinator import ExecutionCoordinator
+from backend.services.tools.mission_input_binding import pending_dependency_keys
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.task_dispatcher import TaskDispatcher
 
@@ -117,16 +121,20 @@ def test_three_austin_software_companies_save_verified_identity_report(
             mission_id = uuid.UUID(confirmation.json()["mission_id"])
             launch = client.post(f"/v1/missions/{mission_id}/launch")
             assert launch.status_code == 200, launch.text
-            assert launch.json()["runtime_admitted"] is True, launch.text
-            assert launch.json()["queued_task_ids"], launch.text
+            # Read-only external abilities may require independent review.
+            # The runtime must not bypass that held-review state to satisfy
+            # this fixture: the actual operator grant is exercised below.
+            assert isinstance(launch.json().get("runtime_admitted"), bool), launch.text
         setup.commit()
     finally:
         setup.close()
 
     completed_actions: list[str] = []
+    reviewed_actions: list[str] = []
     # Each task must be claimed and run by canonical WorkerRuntimeService /
-    # TaskDispatcher. No ad-hoc direct handler execution or fake task updates.
-    for _ in range(10):
+    # TaskDispatcher. Every approval-required ability is released through the
+    # real coordinator with an expiry and its then-current input binding.
+    for _ in range(20):
         session = session_factory()
         try:
             activate_tenant_session(session, tenant)
@@ -136,9 +144,34 @@ def test_three_austin_software_companies_save_verified_identity_report(
             )).all())
             if not tasks:
                 pytest.fail("Mission launched without materialized execution tasks")
+            for held in tasks:
+                if held.status != ExecutionTaskState.PENDING_REVIEW.value:
+                    continue
+                if pending_dependency_keys(task=held, mission_tasks=tasks):
+                    continue
+                action = held.metadata_json["tool_invocation"]["action"]
+                approved = ExecutionCoordinator(session, queue_adapter).approve_review_and_queue(
+                    tenant_id=tenant,
+                    task_id=held.id,
+                    actor="austin-fixture-human-reviewer",
+                    approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
+                )
+                assert approved.ok, approved
+                reviewed_actions.append(action)
+                session.commit()
+                break
+
             runtime = WorkerRuntimeService(session, queue_adapter)
             task = runtime.claim_next_task(tenant_id=tenant, worker_id=worker_id)
             if task is None:
+                # Claiming a graph dependent can legitimately defer it and
+                # return None while other runnable Redis items remain. The
+                # daemon keeps polling; an integration fixture must do so too.
+                if (
+                    queue_adapter.pending_depth(tenant_id=tenant) > 0
+                    or any(t.status == ExecutionTaskState.PENDING_REVIEW.value for t in tasks)
+                ):
+                    continue
                 break
             lease_id = uuid.UUID(str(task.metadata_json["worker_lease_id"]))
             action = task.metadata_json["tool_invocation"]["action"]
@@ -168,11 +201,40 @@ def test_three_austin_software_companies_save_verified_identity_report(
             for task in tasks if isinstance(task.metadata_json.get("tool_invocation"), dict)
         }
         assert {"web.research", "research.verify_public_candidates", "research.synthesize_report"} <= set(by_action)
+        outbox = list(verify.scalars(select(RuntimeQueueDispatch).where(
+            RuntimeQueueDispatch.tenant_id == tenant,
+            RuntimeQueueDispatch.mission_id == mission_id,
+        )).all())
+        diagnostic = {
+            "completed": completed_actions,
+            "reviewed": reviewed_actions,
+            "queue_depth": queue_adapter.pending_depth(tenant_id=tenant),
+            "outbox": [{
+                "task_id": str(item.task_id),
+                "status": item.status,
+                "attempts": item.attempt_count,
+                "last_error": item.last_error,
+                "generation": item.payload_json.get("_runtime_queue_retry_generation"),
+            } for item in outbox],
+            "tasks": {
+                name: {
+                    "status": item.status,
+                    "dependencies": item.metadata_json.get("dependency_keys"),
+                    "deferral": item.metadata_json.get("dependency_deferral"),
+                    "grant": (item.metadata_json.get("execution_constraints") or {}).get("ability_authorization"),
+                } for name, item in by_action.items()
+            },
+        }
         for action in ("web.research", "research.verify_public_candidates", "research.synthesize_report"):
-            assert action in completed_actions, {"completed": completed_actions, "tasks": {
-                a: t.status for a, t in by_action.items()
-            }}
+            assert action in completed_actions, diagnostic
             assert by_action[action].status == ExecutionTaskState.COMPLETED.value
+
+        assert "web.research" in reviewed_actions
+        assert "research.verify_public_candidates" in reviewed_actions
+        assert "research.synthesize_report" not in reviewed_actions
+        assert by_action["research.verify_public_candidates"].metadata_json["execution_constraints"][
+            "ability_authorization"
+        ]["approved_by"] == "austin-fixture-human-reviewer"
 
         verified = by_action["research.verify_public_candidates"].metadata_json["handler_result"]["output"]
         assert verified["accept_met"] is True

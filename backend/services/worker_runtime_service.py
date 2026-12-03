@@ -33,8 +33,13 @@ from backend.services.mission_composition.artifact_schemas import (
 from backend.services.mission_composition.deliverable_runtime_read_model import refresh_deliverable_completion_metadata
 from backend.services.mission_intake_quality import contains_composition_clarification
 from backend.services.ontology.algorithms import evaluate_runtime_artifact_completeness
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.evidence_bridge import build_tool_action_evidence_records
-from backend.services.tools.mission_input_binding import handler_output_for_task, pending_dependency_keys
+from backend.services.tools.mission_input_binding import (
+    handler_output_for_task,
+    index_mission_tasks_by_node_key,
+    pending_dependency_keys,
+)
 
 logger = logging.getLogger("ajenda.worker_runtime_service")
 
@@ -233,6 +238,7 @@ class WorkerRuntimeService:
         self._tasks = ExecutionTaskRepository(session)
         self._leases = WorkerLeaseRepository(session)
         self._audit = AuditEventRepository(session)
+        self._dispatches = RuntimeQueueDispatchService(session, queue)
 
     def claim_next_task(self, *, tenant_id: str, worker_id: str) -> ExecutionTask | None:
         message = self._queue.claim_task(tenant_id=tenant_id, worker_id=worker_id)
@@ -464,6 +470,7 @@ class WorkerRuntimeService:
         metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
         if metadata.get("cancel_requested"):
             transition_task(task, ExecutionTaskState.CANCELLED)
+            self._dispatches.cancel(task=task)
             self._transition_lease_to_released(lease)
             self._audit.append(
                 AuditEvent(
@@ -634,6 +641,115 @@ class WorkerRuntimeService:
         siblings = self._tasks.list_for_mission(task.mission_id)
         if not siblings:
             return
+        # A blocked node was terminalized solely because a source dependency
+        # failed. A successful governed retry may now satisfy that dependency.
+        # This routine only recognizes the historical blocked-by-dependency
+        # evidence; it never resurrects a user-cancelled or independently
+        # failed task, and the coordinator remains the sole admission owner.
+        node_tasks = index_mission_tasks_by_node_key(siblings)
+        for dependent in siblings:
+            if dependent.status != ExecutionTaskState.BLOCKED.value:
+                continue
+            meta = dependent.metadata_json if isinstance(dependent.metadata_json, dict) else {}
+            blocked_by = meta.get("blocked_by_dependency_failure")
+            dependencies = meta.get("dependency_keys")
+            failure = meta.get("failure")
+            if (
+                not isinstance(blocked_by, list)
+                or not blocked_by
+                or not isinstance(dependencies, list)
+                or not dependencies
+                or not isinstance(failure, dict)
+                or failure.get("code") != "DEPENDENCY_FAILED"
+            ):
+                continue
+            prerequisites = [node_tasks.get(str(key)) for key in dependencies]
+            if any(
+                predecessor is None or predecessor.status != ExecutionTaskState.COMPLETED.value
+                for predecessor in prerequisites
+            ):
+                continue
+            with self._session.begin_nested():
+                history = meta.get("dependency_block_history")
+                bounded_history = list(history) if isinstance(history, list) else []
+                bounded_history.append(
+                    {
+                        "blocked_by_dependency_failure": [str(key) for key in blocked_by],
+                        "failure": dict(failure),
+                        "recovered_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                next_meta = dict(meta)
+                next_meta.pop("blocked_by_dependency_failure", None)
+                next_meta.pop("failure", None)
+                next_meta["dependency_block_history"] = bounded_history[-20:]
+                dependent.metadata_json = next_meta
+                self._session.add(dependent)
+                self._session.flush()
+
+                # No direct dispatch or independent governor from the worker.
+                from backend.services.execution_coordinator import ExecutionCoordinator
+
+                admission = ExecutionCoordinator(self._session, self._queue).queue_task(
+                    tenant_id=dependent.tenant_id,
+                    task_id=dependent.id,
+                )
+                if admission.ok:
+                    self._audit.append(
+                        AuditEvent(
+                            tenant_id=dependent.tenant_id,
+                            mission_id=dependent.mission_id,
+                            category="execution_task",
+                            action="dependency_recovered",
+                            actor=worker_id,
+                            details=f"Task {dependent.id} re-admitted after its dependencies recovered.",
+                            payload_json={
+                                "task_id": str(dependent.id),
+                                "dependency_keys": [str(key) for key in dependencies],
+                            },
+                        )
+                    )
+            # A denied or held review is retained as the coordinator's state;
+            # it is never silently treated as a newly executable task.
+        # The worker may have deferred an ALREADY-admitted queued task while
+        # waiting for its prerequisites. Once all prerequisites complete it
+        # only resumes that existing admission: no fresh permission decision
+        # or new workflow-owner is invented here. The final tool boundary
+        # still rechecks any expiry, revocation, and payload-bound grants.
+        for dependent in siblings:
+            if dependent.status != ExecutionTaskState.QUEUED.value:
+                continue
+            metadata = dependent.metadata_json if isinstance(dependent.metadata_json, dict) else {}
+            deferral = metadata.get("dependency_deferral")
+            deps = metadata.get("dependency_keys")
+            if not isinstance(deferral, dict) or not isinstance(deps, list) or not deps:
+                continue
+            prerequisites = [node_tasks.get(str(key)) for key in deps]
+            if any(
+                predecessor is None or predecessor.status != ExecutionTaskState.COMPLETED.value
+                for predecessor in prerequisites
+            ):
+                continue
+            next_metadata = dict(metadata)
+            next_metadata.pop("dependency_deferral", None)
+            next_metadata["dependency_redispatched_at"] = datetime.now(UTC).isoformat()
+            dependent.metadata_json = next_metadata
+            self._dispatches.retry(task=dependent)
+            self._audit.append(
+                AuditEvent(
+                    tenant_id=dependent.tenant_id,
+                    mission_id=dependent.mission_id,
+                    category="execution_task",
+                    action="dependency_redispatched",
+                    actor=worker_id,
+                    details=f"Task {dependent.id} is eligible after prerequisites completed.",
+                    payload_json={
+                        "task_id": str(dependent.id),
+                        "dependency_keys": [str(key) for key in deps],
+                    },
+                )
+            )
+        self._session.flush()
         open_tasks = [item for item in siblings if item.status not in _TERMINAL_TASK_STATES]
         failedish = {
             ExecutionTaskState.FAILED.value,
@@ -715,7 +831,9 @@ class WorkerRuntimeService:
             for reason in contract_reasons:
                 if reason not in acceptance_reasons:
                     acceptance_reasons.append(reason)
-            acceptance_met = contract_met and not acceptance_reasons
+            if any_failed and "one or more execution tasks failed" not in acceptance_reasons:
+                acceptance_reasons.append("one or more execution tasks failed")
+            acceptance_met = contract_met and not acceptance_reasons and not any_failed
             # A terminal task graph is not a successful product result when a
             # mission declared a durable deliverable whose read model is still
             # incomplete.  The refresh above records this independently of task
@@ -855,6 +973,7 @@ class WorkerRuntimeService:
             transition_task(task, ExecutionTaskState.CANCELLED)
             task.metadata_json = {**metadata, "cancel_reason": reason}
             action = "task_cancelled"
+            self._dispatches.cancel(task=task)
         self._audit.append(
             AuditEvent(
                 tenant_id=tenant_id,
@@ -868,6 +987,12 @@ class WorkerRuntimeService:
         )
         self._maybe_rollup_mission_status(task=task, worker_id=actor)
         self._session.commit()
+        if task.status == ExecutionTaskState.CANCELLED.value:
+            # SQL cancellation commits first; only then may a queue pending
+            # payload be removed. A claimed owner is never overridden.
+            RuntimeQueueDispatchService(
+                self._session, self._queue, tenant_id=tenant_id
+            ).reconcile_cancelled()
         return task
 
     def cancel_mission(self, *, tenant_id: str, mission_id: uuid.UUID, actor: str, reason: str) -> dict[str, Any]:

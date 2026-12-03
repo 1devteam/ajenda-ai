@@ -65,6 +65,8 @@ def test_worker_executes_echo_task_and_persists_output(pg_engine, queue_adapter,
             task_id=task_id,
         )
         assert queued.ok is True
+        # A queued task becomes claimable only after its SQL admission commits.
+        setup_session.commit()
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
@@ -164,6 +166,8 @@ def test_echo_output_is_persisted_when_db_commit_succeeds_before_queue_cleanup_f
             task_id=task_id,
         )
         assert queued.ok is True
+        # A queued task becomes claimable only after its SQL admission commits.
+        setup_session.commit()
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)

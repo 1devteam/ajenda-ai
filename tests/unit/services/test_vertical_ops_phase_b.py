@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.mission import (
+    MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY,
     MISSION_TASK_GRAPH_METADATA_KEY,
     Mission,
     normalize_mission_task_graph_contract_metadata,
@@ -502,3 +503,94 @@ def test_template_rejects_unknown_id() -> None:
                 ),
             ),
         )
+
+
+def test_vertical_subset_admission_receipt_preserves_all_created_tasks_and_prior_queues(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An explicit subset must not silently erase unselected source graph nodes."""
+
+    import backend.services.vertical_ops.template_service as module
+
+    tenant_id = str(uuid.uuid4())
+    first_id = uuid.uuid4()
+    second_id = uuid.uuid4()
+    mission = Mission(
+        tenant_id=tenant_id,
+        objective="Two source-owned template tasks",
+        status="planned",
+        metadata_json={
+            VERTICAL_TEMPLATE_METADATA_KEY: {
+                "template_id": "vertical.research.v1",
+                "allows_runtime_queue": True,
+                "created_task_ids": [str(first_id), str(second_id)],
+            },
+        },
+    )
+    mission.id = uuid.uuid4()
+
+    tasks: dict[uuid.UUID, MagicMock] = {}
+    for task_id in (first_id, second_id):
+        task = MagicMock()
+        task.id = task_id
+        task.tenant_id = tenant_id
+        task.mission_id = mission.id
+        task.status = ExecutionTaskState.PLANNED.value
+        tasks[task_id] = task
+
+    repo = MagicMock()
+    repo.get.side_effect = tasks.get
+    monkeypatch.setattr(module, "ExecutionTaskRepository", MagicMock(return_value=repo))
+    coordinator = MagicMock()
+
+    def queue_task(*, tenant_id: str, task_id: uuid.UUID) -> CoordinationResult:
+        assert tenant_id == str(mission.tenant_id)
+        task = tasks[task_id]
+        task.status = ExecutionTaskState.QUEUED.value
+        return CoordinationResult(
+            ok=True,
+            task_id=task_id,
+            state=ExecutionTaskState.QUEUED.value,
+        )
+
+    coordinator.queue_task.side_effect = queue_task
+    monkeypatch.setattr(module, "ExecutionCoordinator", MagicMock(return_value=coordinator))
+    session = MagicMock()
+    queue = MagicMock()
+    service = VerticalOpsTemplateService()
+
+    first = service.queue_planned_tasks(
+        session=session,
+        queue=queue,
+        tenant_id=tenant_id,
+        task_ids=(first_id,),
+        template_id="vertical.research.v1",
+        mission=mission,
+    )
+    receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+    assert first.queued_task_ids == (first_id,)
+    assert first.blocked_task_ids == ()
+    assert receipt["materialized_execution_task_ids"] == [str(first_id), str(second_id)]
+    assert receipt["admitted_execution_task_ids"] == [str(first_id)]
+    assert receipt["admission_status"] == "partially_admitted"
+    assert [b["task_id"] for b in receipt["blockers"]] == [str(second_id)]
+    assert receipt["blockers"][0]["code"] == "TEMPLATE_TASK_NOT_SELECTED"
+
+    second = service.queue_planned_tasks(
+        session=session,
+        queue=queue,
+        tenant_id=tenant_id,
+        task_ids=(second_id,),
+        template_id="vertical.research.v1",
+        mission=mission,
+    )
+    receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+    assert second.queued_task_ids == (second_id,)
+    assert second.blocked_task_ids == ()
+    assert receipt["materialized_execution_task_ids"] == [str(first_id), str(second_id)]
+    assert receipt["admitted_execution_task_ids"] == [str(first_id), str(second_id)]
+    assert len(receipt["admitted_execution_task_ids"]) == len(set(receipt["admitted_execution_task_ids"]))
+    assert receipt["blockers"] == []
+    assert receipt["admission_status"] == "admitted"
+    assert receipt["queued_execution_task_ids"] == [str(first_id), str(second_id)]
+    assert coordinator.queue_task.call_count == 2

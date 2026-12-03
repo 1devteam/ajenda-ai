@@ -8,6 +8,7 @@ TaskDispatcher spine. No parallel agent swarm runtime.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -18,10 +19,11 @@ from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.evidence import EvidenceRecord
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.lineage_record import LineageRecord
-from backend.domain.mission import Mission
+from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY, Mission
 from backend.domain.tenant import Tenant
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
+from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.vertical_ops.template_service import (
     VERTICAL_TEMPLATE_METADATA_KEY,
@@ -87,8 +89,13 @@ def test_vertical_research_template_queues_claims_executes_and_persists_evidence
         )
         quota.check_and_record_task_creation(uuid.UUID(tenant_id), count=len(applied.created_task_ids))
         assert len(applied.created_task_ids) == 1
-        assert queued.queued_task_ids == applied.created_task_ids
-        assert queued.blocked_task_ids == ()
+        assert queued.queued_task_ids == ()
+        assert queued.blocked_task_ids == applied.created_task_ids
+        assert "ability manifest" in (queued.results[0].reason or "")
+        receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+        assert receipt["pending_review_execution_task_ids"] == [str(applied.created_task_ids[0])]
+        assert receipt["queued_execution_task_ids"] == []
+        assert receipt["admission_status"] == "blocked"
         task_id = applied.created_task_ids[0]
 
         template_meta = mission.metadata_json[VERTICAL_TEMPLATE_METADATA_KEY]
@@ -102,7 +109,25 @@ def test_vertical_research_template_queues_claims_executes_and_persists_evidence
         assert planned_task.metadata_json["tool_invocation"]["action"] == "web.research"
         assert planned_task.metadata_json["vertical_role_key"] == "vertical.research"
         assert planned_task.metadata_json["template_id"] == "vertical.research.v1"
-        assert planned_task.status == ExecutionTaskState.QUEUED.value
+        assert planned_task.status == ExecutionTaskState.PENDING_REVIEW.value
+        assert queue_adapter.pending_depth(tenant_id=tenant_id) == 0
+        setup_session.commit()
+
+        # Template approval is declarative and cannot substitute for the
+        # independent task-bound external-read execution approval.
+        reviewed = ExecutionCoordinator(setup_session, queue_adapter).approve_review_and_queue(
+            tenant_id=tenant_id,
+            task_id=task_id,
+            actor="vertical-ops-human-reviewer",
+            approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        assert reviewed.ok, reviewed
+        setup_session.commit()
+        receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+        assert receipt["pending_review_execution_task_ids"] == []
+        assert receipt["queued_execution_task_ids"] == [str(task_id)]
+        assert receipt["admission_status"] == "admitted"
+        assert queue_adapter.pending_depth(tenant_id=tenant_id) == 1
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)

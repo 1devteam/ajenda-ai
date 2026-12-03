@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -9,8 +10,11 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.provider_runtime_credential import ProviderRuntimeCredential
+from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.runtime_governance import AbilityAuthorizationV1, manifest_fingerprint
 from backend.services.credentials.secret_protector import RuntimeCredentialSecretProtector
 from backend.services.network_egress import NetworkEgressResponse, VettedNetworkDestination
+from backend.services.tools.schemas import ToolInvocation, tool_invocation_sha256
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
 
 
@@ -228,6 +232,27 @@ def test_tool_invoke_handler_uses_live_sqlalchemy_credential_repository(
             },
         },
     )
+
+    manifest = ABILITY_MANIFESTS_BY_ACTION["provider.external_read"]
+    assert manifest.approval_required is True
+    now = datetime.now(UTC)
+    task.metadata_json["execution_constraints"] = {
+        "ability_authorization": AbilityAuthorizationV1(
+            grant_id=uuid.uuid4(),
+            tenant_id=tenant_id,
+            task_id=task.id,
+            ability_id=manifest.ability_id,
+            manifest_fingerprint=manifest_fingerprint(manifest),
+            allowed_action=manifest.action_name,
+            invocation_sha256=tool_invocation_sha256(
+                ToolInvocation.model_validate(task.metadata_json["tool_invocation"])
+            ),
+            reason="unit SQL credential read reviewed",
+            approved_by="tool-handler-test-reviewer",
+            approved_at=now,
+            expires_at=now + timedelta(hours=1),
+        ).model_dump(mode="json")
+    }
 
     result = tool_invoke_handler(
         task,

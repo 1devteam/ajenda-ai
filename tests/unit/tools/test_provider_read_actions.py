@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import uuid
+from datetime import UTC, datetime, timedelta
+
 import pytest
 
+from backend.domain.execution_task import ExecutionTask
+from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.runtime_governance import AbilityAuthorizationV1, manifest_fingerprint
 from backend.services.credentials.runtime_authority import (
     CredentialRecord,
     CredentialRuntimeAuthority,
@@ -11,8 +17,45 @@ from backend.services.network_egress import NetworkEgressResponse, VettedNetwork
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.provider_read_actions import ProviderExternalReadInput
 from backend.services.tools.runtime_authority import ToolRuntimeAuthority, ToolRuntimeAuthorityError
-from backend.services.tools.schemas import SideEffectClass
-from tests.unit.tools.test_tool_runtime_authority import _context, _task
+from backend.services.tools.schemas import SideEffectClass, ToolInvocation, tool_invocation_sha256
+from tests.unit.tools.test_tool_runtime_authority import _context
+from tests.unit.tools.test_tool_runtime_authority import _task as _base_task
+
+
+def _approved_task(
+    *,
+    action: str,
+    input_payload: dict[str, object] | None = None,
+    metadata: dict[str, object] | None = None,
+) -> ExecutionTask:
+    """Exercise provider and credential checks AFTER a genuine bound review grant.
+
+    Other tests explicitly prove that missing, expired or mutated grants are
+    denied; these provider tests are scoped to authorized network egress.
+    """
+
+    task = _base_task(action=action, input_payload=input_payload, metadata=metadata)
+    manifest = ABILITY_MANIFESTS_BY_ACTION[action]
+    assert manifest.approval_required is True
+    now = datetime.now(UTC)
+    invocation = ToolInvocation.model_validate(task.metadata_json["tool_invocation"])
+    grant = AbilityAuthorizationV1(
+        grant_id=uuid.uuid4(),
+        tenant_id=task.tenant_id,
+        task_id=task.id,
+        ability_id=manifest.ability_id,
+        manifest_fingerprint=manifest_fingerprint(manifest),
+        allowed_action=manifest.action_name,
+        invocation_sha256=tool_invocation_sha256(invocation),
+        reason="unit provider-egress review granted",
+        approved_by="provider-test-reviewer",
+        approved_at=now,
+        expires_at=now + timedelta(hours=1),
+    )
+    constraints = dict(task.metadata_json.get("execution_constraints") or {})
+    constraints["ability_authorization"] = grant.model_dump(mode="json")
+    task.metadata_json["execution_constraints"] = constraints
+    return task
 
 
 class _EgressSpy:
@@ -145,7 +188,7 @@ def test_provider_external_read_rejects_credential_bearing_urls_before_egress(
 
     with pytest.raises(ValueError, match=r"invalid input for action provider\.external_read"):
         authority.execute(
-            task=_task(
+            task=_approved_task(
                 action="provider.external_read",
                 input_payload={"method": "GET", "url": "https://example.com/resource?api_key=raw"},
                 metadata={"credential_reference": _reference()},
@@ -170,7 +213,7 @@ def test_provider_external_read_uses_egress_and_redacts_runtime_outputs(
     )
 
     result = authority.execute(
-        task=_task(
+        task=_approved_task(
             action="provider.external_read",
             input_payload={"method": "GET", "url": "https://example.com/resource"},
             metadata={"credential_reference": _reference()},
@@ -204,7 +247,7 @@ def test_provider_external_read_rejects_untrusted_host_before_egress_and_auth_in
 
     with pytest.raises(ValueError, match="not trusted for credential"):
         authority.execute(
-            task=_task(
+            task=_approved_task(
                 action="provider.external_read",
                 input_payload={
                     "method": "GET",
@@ -233,7 +276,7 @@ def test_provider_external_read_invocation_allowed_hosts_cannot_expand_trusted_d
     )
 
     result = authority.execute(
-        task=_task(
+        task=_approved_task(
             action="provider.external_read",
             input_payload={
                 "method": "GET",
@@ -262,7 +305,7 @@ def test_provider_external_read_private_destination_remains_blocked_by_network_e
 
     with pytest.raises(ValueError, match="blocked local hostname"):
         authority.execute(
-            task=_task(
+            task=_approved_task(
                 action="provider.external_read",
                 input_payload={"method": "GET", "url": "https://localhost/resource"},
                 metadata={"credential_reference": _reference()},
@@ -291,7 +334,7 @@ def test_provider_external_read_credential_denials(monkeypatch: pytest.MonkeyPat
         )
         with pytest.raises(ToolRuntimeAuthorityError, match=message):
             authority.execute(
-                task=_task(
+                task=_approved_task(
                     action="provider.external_read",
                     input_payload={"method": "GET", "url": "https://example.com/resource"},
                     metadata=metadata,
@@ -304,6 +347,24 @@ def test_provider_external_read_tenant_mismatch_fails_closed() -> None:
     authority = ToolRuntimeAuthority(registry=get_default_action_registry(rebuild=True))
     with pytest.raises(ToolRuntimeAuthorityError, match="tenant mismatch"):
         authority.authorize(
-            task=_task(action="provider.external_read", input_payload={"url": "https://example.com"}),
+            task=_approved_task(action="provider.external_read", input_payload={"url": "https://example.com"}),
             context=_context(tenant_id="other"),
         )
+
+
+def test_provider_external_read_fails_closed_without_independent_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify manifest review independently after capability promotion has passed."""
+
+    from backend.services.tools import runtime_authority
+
+    monkeypatch.setattr(runtime_authority, "validate_capability_action_authority", lambda **kwargs: None)
+    authority = ToolRuntimeAuthority(registry=get_default_action_registry(rebuild=True))
+    unapproved = _base_task(
+        action="provider.external_read",
+        input_payload={"method": "GET", "url": "https://example.com/resource"},
+        metadata={"credential_reference": _reference()},
+    )
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=unapproved, context=_context())
