@@ -96,6 +96,8 @@ jobs:
               rel=p.as_posix()
               if rel.startswith("backend/") and p.suffix==".py" or rel.startswith(("alembic/versions/","deploy/scripts/","scripts/validation/")) and p.suffix==".py":
                   files["python"].append(rel)
+                  if rel.startswith("alembic/versions/"):
+                      files["sql"].append(rel)
                   try:
                       Stack(rel).visit(ast.parse(p.read_text(encoding="utf-8"),filename=rel))
                   except (SyntaxError,UnicodeDecodeError) as exc:
