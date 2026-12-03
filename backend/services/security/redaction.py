@@ -143,7 +143,9 @@ def _is_sensitive_key(key: object, *, additional_sensitive_keys: set[str]) -> bo
     if exact_key in additional_sensitive_keys:
         return True
     normalized = _normalize_fragment_key(key)
-    if normalized == "side_effect_authorization":
+    # Typed task-bound policy grants are not HTTP Authorization credentials.
+    # Their nested contents are still recursively checked for actual secrets.
+    if normalized in {"side_effect_authorization", "ability_authorization"}:
         return False
     return any(fragment in normalized for fragment in SENSITIVE_KEY_FRAGMENTS)
 
