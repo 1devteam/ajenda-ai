@@ -8,6 +8,8 @@ from pydantic import ValidationError
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.manifest import AbilityManifest
+from backend.services.abilities.runtime_governance import ability_authorized
 from backend.services.abilities.rollout_validation import validate_action_manifest_alignment
 from backend.services.credentials.runtime_authority import CredentialRuntimeAuthority, CredentialRuntimeAuthorityError
 from backend.services.tools.action_registry import ActionDefinition, ActionRegistry, get_default_action_registry
@@ -143,7 +145,7 @@ class ToolRuntimeAuthority:
         invocation = self._enrich_invocation_from_metadata(invocation=invocation, metadata=task.metadata_json)
 
         action = self._registry.get(invocation.action)
-        self._validate_ability_manifest(action)
+        manifest = self._validate_ability_manifest(action)
         effective_side_effect_class = action.side_effect_for(invocation)
         if effective_side_effect_class.has_side_effect and task.status != ExecutionTaskState.RUNNING.value:
             raise ToolRuntimeAuthorityError("side-effecting tool.invoke action requires running task state")
@@ -164,6 +166,16 @@ class ToolRuntimeAuthority:
                 raise ToolRuntimeAuthorityError(f"tool.invoke promotion denied: {exc}") from exc
         finally:
             session.close()
+        # The ability declaration is static policy. The final provider-time
+        # gate must independently validate the same task, tenant, payload,
+        # policy fingerprint and unexpired human authorization.
+        if manifest.approval_required and not ability_authorized(
+            task.metadata_json, manifest=manifest,
+            tenant_id=task.tenant_id, task_id=task.id,
+        ):
+            raise ToolRuntimeAuthorityError(
+                "tool.invoke ability manifest requires a current task-bound human approval"
+            )
         return invocation, action, effective_side_effect_class
 
     @staticmethod
@@ -205,7 +217,7 @@ class ToolRuntimeAuthority:
             raise ToolRuntimeAuthorityError(f"tool.invoke credential denied: {exc}") from exc
 
     @staticmethod
-    def _validate_ability_manifest(action: ActionDefinition) -> None:
+    def _validate_ability_manifest(action: ActionDefinition) -> AbilityManifest:
         manifest = ABILITY_MANIFESTS_BY_ACTION.get(action.name)
         if manifest is None:
             raise ToolRuntimeAuthorityError(f"tool.invoke action {action.name!r} has no ability manifest")
@@ -215,3 +227,4 @@ class ToolRuntimeAuthority:
             raise ToolRuntimeAuthorityError(
                 f"tool.invoke action {action.name!r} ability manifest is invalid: {exc}"
             ) from exc
+        return manifest
