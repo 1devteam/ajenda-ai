@@ -1,0 +1,130 @@
+name: Audit — Three-Ref Owner/Contract GRAFT Reconciliation
+on:
+  push:
+    branches: [audit/three-ref-owner-contract-reconciliation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  canonical-owner-contract-graph:
+    name: ${{ matrix.baseline.name }} GRAFT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        baseline:
+          - name: pr569
+            ref: f995ab9098b6837ac38978ffb0ae1a37a43ab9b8
+            python: "3.12"
+          - name: later-main
+            ref: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+            python: "3.13"
+          - name: recovery
+            ref: 6c56896695a9785fa05b2d8b106d9aa0f9fca1d7
+            python: "3.12"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.baseline.ref }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.baseline.python }}
+      - name: Install pinned source dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Execute existing canonical GRAFT graph and owner path impact
+        env:
+          REQUIRED_SHA: ${{ matrix.baseline.ref }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          test "$actual" = "$REQUIRED_SHA"
+          mkdir -p artifacts/contract-reconciliation
+          echo "$actual" > artifacts/contract-reconciliation/source-sha.txt
+          python scripts/validation/build_dependency_graph.py --output artifacts/contract-reconciliation/dependency-graph.json
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          import subprocess
+          from hashlib import sha256
+          from scripts.validation.build_dependency_graph import build_graph
+          out = Path("artifacts/contract-reconciliation")
+          graph = build_graph()
+          graph_source = json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()
+          node_types = {}
+          for item in graph.get("nodes", []):
+              node_types[item.get("type","<none>")] = node_types.get(item.get("type","<none>"),0) + 1
+          seeds = [
+              "backend/api/routes/mission.py",
+              "backend/services/mission_composition/intent_interpreter.py",
+              "backend/services/mission_composition/service.py",
+              "backend/services/mission_composition/readiness.py",
+              "backend/services/mission_composition/capability_resolver.py",
+              "backend/services/mission_composition/proposal_store.py",
+              "backend/services/mission_runtime_task_materialization_service.py",
+              "backend/services/mission_runtime_queue_admission_service.py",
+              "backend/services/execution_coordinator.py",
+              "backend/services/runtime_governor.py",
+              "backend/services/policy_guardian.py",
+              "backend/services/runtime_queue_dispatcher.py",
+              "backend/services/worker_runtime_service.py",
+              "backend/services/worker_runtime_rollup.py",
+              "backend/services/mission_acceptance.py",
+              "backend/services/runtime_maintainer.py",
+              "backend/workers/worker_loop.py",
+              "backend/workers/task_dispatcher.py",
+              "backend/services/tools/runtime_authority.py",
+              "backend/services/tools/standalone_actions.py",
+              "backend/services/quota_enforcement.py",
+              "backend/services/billing_meter_dispatcher.py",
+              "backend/services/billing_stripe_integration.py",
+              "backend/services/runtime_evidence_consumers.py",
+              "backend/services/runtime_evidence_ledger.py",
+              "backend/services/continuous_assurance.py",
+              "backend/services/mission_graph_integrity.py",
+              "backend/services/mission_bridge/materialization.py",
+              "backend/db/roles.py",
+              "backend/db/schema_revision.py",
+              "alembic/versions/0050_runtime_queue_dispatches.py",
+              "alembic/versions/0051_billing_meter_dispatches.py",
+              "alembic/versions/0052_db_role_separation.py",
+              "alembic/versions/0064_force_audit_event_rls.py",
+          ]
+          existing = [p for p in seeds if Path(p).exists()]
+          missing = [p for p in seeds if not Path(p).exists()]
+          cmd = ["python","scripts/validation/graph_impact_analysis.py"]
+          for p in existing: cmd.extend(["--changed-file",p])
+          cmd.extend(["--json","--output",str(out/"owner-impact.json")])
+          subprocess.run(cmd,check=True)
+          subprocess.run(["python","scripts/validation/graph_proof_selection.py","--impact-report",str(out/"owner-impact.json"),"--json","--output",str(out/"owner-proofs.json")],check=True)
+          impact=json.loads((out/"owner-impact.json").read_text())
+          proofs=json.loads((out/"owner-proofs.json").read_text())
+          result={
+              "source_sha":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+              "graph_sha256":sha256(graph_source).hexdigest(),
+              "node_count":len(graph.get("nodes",[])),
+              "edge_count":len(graph.get("edges",[])),
+              "node_types":node_types,
+              "seeded_files":existing,
+              "seed_absent_files":missing,
+              "impact_metrics":impact.get("metrics",{}),
+              "proof_metrics":proofs.get("metrics",{}),
+              "required_gates":proofs.get("required_gates",[]),
+              "review_gates":proofs.get("review_gates",[]),
+              "manual_review":proofs.get("manual_review",[]),
+          }
+          print(json.dumps(result,indent=2,default=str))
+          (out/"owner-reconciliation-summary.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          assert len(existing)>=16
+          assert result["node_count"]>1000
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owner-contract-graft-${{ matrix.baseline.name }}-${{ github.sha }}
+          retention-days: 60
+          path: artifacts/contract-reconciliation/
