@@ -711,6 +711,45 @@ class WorkerRuntimeService:
                     )
             # A denied or held review is retained as the coordinator's state;
             # it is never silently treated as a newly executable task.
+        # The worker may have deferred an ALREADY-admitted queued task while
+        # waiting for its prerequisites. Once all prerequisites complete it
+        # only resumes that existing admission: no fresh permission decision
+        # or new workflow-owner is invented here. The final tool boundary
+        # still rechecks any expiry, revocation, and payload-bound grants.
+        for dependent in siblings:
+            if dependent.status != ExecutionTaskState.QUEUED.value:
+                continue
+            metadata = dependent.metadata_json if isinstance(dependent.metadata_json, dict) else {}
+            deferral = metadata.get("dependency_deferral")
+            deps = metadata.get("dependency_keys")
+            if not isinstance(deferral, dict) or not isinstance(deps, list) or not deps:
+                continue
+            prerequisites = [node_tasks.get(str(key)) for key in deps]
+            if any(
+                predecessor is None or predecessor.status != ExecutionTaskState.COMPLETED.value
+                for predecessor in prerequisites
+            ):
+                continue
+            next_metadata = dict(metadata)
+            next_metadata.pop("dependency_deferral", None)
+            next_metadata["dependency_redispatched_at"] = datetime.now(UTC).isoformat()
+            dependent.metadata_json = next_metadata
+            self._dispatches.retry(task=dependent)
+            self._audit.append(
+                AuditEvent(
+                    tenant_id=dependent.tenant_id,
+                    mission_id=dependent.mission_id,
+                    category="execution_task",
+                    action="dependency_redispatched",
+                    actor=worker_id,
+                    details=f"Task {dependent.id} is eligible after prerequisites completed.",
+                    payload_json={
+                        "task_id": str(dependent.id),
+                        "dependency_keys": [str(key) for key in deps],
+                    },
+                )
+            )
+        self._session.flush()
         open_tasks = [item for item in siblings if item.status not in _TERMINAL_TASK_STATES]
         failedish = {
             ExecutionTaskState.FAILED.value,
