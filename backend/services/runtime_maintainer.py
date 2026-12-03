@@ -33,6 +33,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.db.tenant_session import activate_tenant_session
 from backend.domain.audit_event import AuditEvent
 from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.execution_task import ExecutionTask
@@ -41,6 +42,7 @@ from backend.domain.worker_lease import WorkerLease
 from backend.queue.base import QueueAdapter
 from backend.repositories.audit_event_repository import AuditEventRepository
 from backend.runtime.transitions import transition_lease, transition_task
+from backend.services.runtime_queue_dispatcher import DispatchPublishSummary, RuntimeQueueDispatchService
 from backend.services.mission_composition.deliverable_runtime_read_model import (
     refresh_deliverable_completion_metadata,
 )
@@ -72,6 +74,10 @@ class RecoverySummary:
     dead_lettered_count: int
     mismatched_state_count: int = 0
     deliverable_reconciled_count: int = 0
+    dispatch_published_count: int = 0
+    dispatch_retry_scheduled_count: int = 0
+    cancelled_dispatch_cleanup_count: int = 0
+    cancelled_dispatch_cleanup_failed_count: int = 0
 
 
 class RuntimeMaintainer:
@@ -89,12 +95,24 @@ class RuntimeMaintainer:
         queue: QueueAdapter,
         expiry_seconds: int = 60,
         max_retries: int = DEFAULT_MAX_RETRIES,
+        tenant_id: str | None = None,
     ) -> None:
         self._session = session
         self._queue = queue
         self._expiry_seconds = expiry_seconds
         self._max_retries = max_retries
+        self._tenant_id = tenant_id
         self._audit = AuditEventRepository(session)
+        self._dispatches = RuntimeQueueDispatchService(session, queue, tenant_id=tenant_id)
+
+    def _activate_tenant_scope(self) -> None:
+        """Restore transaction-local RLS context after a recovery commit."""
+        if self._tenant_id is not None:
+            activate_tenant_session(self._session, self._tenant_id)
+
+    def publish_runtime_queue_dispatches(self, *, limit: int = 25) -> DispatchPublishSummary:
+        self._activate_tenant_scope()
+        return self._dispatches.publish_due(limit=limit)
 
     def recover_expired_leases(self) -> RecoverySummary:
         """Find expired leases and recover their associated tasks.
@@ -102,6 +120,8 @@ class RuntimeMaintainer:
         Returns a RecoverySummary with counts of expired leases, re-queued
         tasks, dead-lettered tasks, and claimed-task/active-lease mismatches.
         """
+        dispatch_summary = self.publish_runtime_queue_dispatches()
+        self._activate_tenant_scope()
         threshold = datetime.now(UTC) - timedelta(seconds=self._expiry_seconds)
 
         stmt = (
@@ -125,6 +145,7 @@ class RuntimeMaintainer:
         mismatched_state_count = 0
 
         for lease, task in self._session.execute(stmt).all():
+            self._activate_tenant_scope()
             try:
                 original_task_status = task.status
                 original_lease_status = lease.status
@@ -345,10 +366,12 @@ class RuntimeMaintainer:
                 self._session.rollback()
                 raise
 
+        self._activate_tenant_scope()
         queue_reconciliation = self._reconcile_queue_processing_payloads()
         requeued_count += queue_reconciliation.requeued_task_count
         dead_lettered_count += queue_reconciliation.dead_lettered_count
         mismatched_state_count += queue_reconciliation.mismatched_state_count
+        self._activate_tenant_scope()
         deliverable_reconciled_count = self.reconcile_deliverable_read_models()
 
         logger.info(
@@ -368,6 +391,10 @@ class RuntimeMaintainer:
             dead_lettered_count=dead_lettered_count,
             mismatched_state_count=mismatched_state_count,
             deliverable_reconciled_count=deliverable_reconciled_count,
+            dispatch_published_count=dispatch_summary.published_count,
+            dispatch_retry_scheduled_count=dispatch_summary.retry_scheduled_count,
+            cancelled_dispatch_cleanup_count=dispatch_summary.cancelled_cleanup_count,
+            cancelled_dispatch_cleanup_failed_count=dispatch_summary.cancelled_cleanup_failed_count,
         )
 
     def reconcile_deliverable_read_models(self) -> int:
