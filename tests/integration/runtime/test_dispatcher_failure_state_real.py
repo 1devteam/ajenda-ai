@@ -67,6 +67,8 @@ def _create_running_task(*, session_factory, queue_adapter, worker_id: str, meta
             task_id=task_id,
         )
         assert queued.ok is True
+        # The outbox cannot publish until admission has committed.
+        setup_session.commit()
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
