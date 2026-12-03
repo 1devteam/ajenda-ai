@@ -12,7 +12,13 @@ from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.governance_event import GovernanceEvent
 from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY
-from backend.queue.base import QueueAdapter, QueueMessage
+from backend.queue.base import QueueAdapter
+from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.runtime_governance import (
+    AbilityAuthorizationV1,
+    ability_authorized,
+    manifest_fingerprint,
+)
 from backend.repositories.audit_event_repository import AuditEventRepository
 from backend.repositories.execution_task_repository import ExecutionTaskRepository
 from backend.repositories.governance_event_repository import GovernanceEventRepository
@@ -21,6 +27,7 @@ from backend.runtime.transitions import transition_task
 from backend.services.mission_bridge.queue_admission import record_reviewed_task_admission
 from backend.services.policy_guardian import PolicyGuardian
 from backend.services.runtime_governor import RuntimeGovernor
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.mission_input_binding import (
     DependencyNotReadyError,
@@ -55,6 +62,7 @@ class ExecutionCoordinator:
         self._governance = GovernanceEventRepository(session)
         self._governor = RuntimeGovernor(session)
         self._policy = PolicyGuardian(session)
+        self._dispatches = RuntimeQueueDispatchService(session, queue)
 
     def queue_task(self, *, tenant_id: str, task_id: uuid.UUID) -> CoordinationResult:
         task = self._require_task(task_id=task_id, tenant_id=tenant_id)
@@ -91,6 +99,18 @@ class ExecutionCoordinator:
                 reason="side-effecting action requires independent human approval",
             )
 
+        if self._requires_unapproved_ability_review(task):
+            self._place_in_review(
+                task=task, tenant_id=tenant_id,
+                reason="ability manifest requires independent human approval",
+            )
+            return CoordinationResult(
+                ok=False,
+                task_id=task.id,
+                state=task.status,
+                reason="ability manifest requires independent human approval",
+            )
+
         policy_decision = self._policy.evaluate_task(task)
         logger.info(
             "policy_decision",
@@ -110,10 +130,9 @@ class ExecutionCoordinator:
                 reason=policy_decision.reason,
             )
 
-        previous_state = task.status
         transition_task(task, ExecutionTaskState.QUEUED)
         self._session.flush()
-        self._enqueue_or_restore(task=task, tenant_id=tenant_id, previous_state=previous_state)
+        self._dispatches.admit(task=task, held_for_review=False)
 
         self._audit.append(
             AuditEvent(
@@ -145,6 +164,26 @@ class ExecutionCoordinator:
             action.name,
             tenant_id=task.tenant_id,
             task_id=task.id,
+        )
+
+    @staticmethod
+    def _requires_unapproved_ability_review(task: ExecutionTask) -> bool:
+        """Require a current grant when a manifest says human approval is mandatory."""
+        metadata = task.metadata_json or {}
+        invocation = metadata.get("tool_invocation")
+        if not isinstance(invocation, dict):
+            return False
+        try:
+            action = get_default_action_registry().get(ToolInvocation.model_validate(invocation).action)
+        except (TypeError, ValueError):
+            return False
+        manifest = ABILITY_MANIFESTS_BY_ACTION.get(action.name)
+        return bool(
+            manifest is not None
+            and manifest.approval_required
+            and not ability_authorized(
+                metadata, manifest=manifest, tenant_id=task.tenant_id, task_id=task.id
+            )
         )
 
     def _place_in_review(self, *, task: ExecutionTask, tenant_id: str, reason: str) -> None:
@@ -182,6 +221,7 @@ class ExecutionCoordinator:
             )
         )
         self._session.flush()
+        self._dispatches.admit(task=task, held_for_review=True)
 
     def approve_review_and_queue(
         self,
@@ -522,29 +562,6 @@ class ExecutionCoordinator:
         )
         self._session.flush()
         return CoordinationResult(ok=True, task_id=task.id, state=task.status, reason="approval_revoked")
-
-    def _enqueue_or_restore(self, *, task: ExecutionTask, tenant_id: str, previous_state: str) -> None:
-        enqueue_result = self._queue.enqueue_task(
-            QueueMessage(
-                tenant_id=tenant_id,
-                task_id=task.id,
-                mission_id=task.mission_id,
-                fleet_id=task.fleet_id,
-                branch_id=task.branch_id,
-                payload=task.metadata_json,
-                enqueued_at=datetime.now(UTC),
-            )
-        )
-        if enqueue_result.ok:
-            return
-
-        logger.error(
-            "queue_enqueue_failed_rolling_back",
-            extra={"task_id": str(task.id), "reason": enqueue_result.reason},
-        )
-        task.status = previous_state
-        self._session.flush()
-        raise ValueError(enqueue_result.reason or "queue enqueue failed")
 
     def _emit_denial(self, *, task: ExecutionTask, tenant_id: str, reason: str) -> None:
         self._governance.append(
