@@ -618,6 +618,7 @@ class VerticalOpsTemplateService:
                 for item in previous_receipt.get("queued_execution_task_ids", [])
                 if isinstance(item, str)
             } if isinstance(previous_receipt, dict) else set()
+            queued_untargeted: list[uuid.UUID] = []
             for materialized_id in materialized_ids:
                 if materialized_id in selected_ids:
                     continue
@@ -637,7 +638,7 @@ class VerticalOpsTemplateService:
                     continue
                 task_state = materialized_task.status
                 if task_state == ExecutionTaskState.QUEUED.value:
-                    queued.append(materialized_id)
+                    queued_untargeted.append(materialized_id)
                 elif task_state == ExecutionTaskState.PENDING_REVIEW.value:
                     pending_review.append(str(materialized_id))
                     blockers.append(
@@ -670,29 +671,39 @@ class VerticalOpsTemplateService:
                 tenant_id=tenant_id,
                 materialized_task_ids=materialized_ids,
                 planned_task_ids=[str(task_id) for task_id in task_ids],
-                queued_task_ids=[
-                    *[str(item) for item in materialized_ids if str(item) in previous_queued],
+                queued_task_ids=list(dict.fromkeys([
+                    *[
+                        str(item) for item in materialized_ids
+                        if item not in selected_ids
+                        and str(item) in previous_queued
+                        and (
+                            item in queued_untargeted
+                            or str(item) in previous_admitted
+                        )
+                    ],
                     *[
                         str(result.task_id) for result in results
                         if result.ok and result.reason != "already_queued"
                     ],
-                ],
-                already_queued_task_ids=[
+                ])),
+                already_queued_task_ids=list(dict.fromkeys([
                     *[
-                        str(item) for item in materialized_ids
-                        if item not in selected_ids and item in queued
-                        and str(item) not in previous_queued
+                        str(item) for item in queued_untargeted
+                        if str(item) not in previous_queued
                     ],
                     *[
                         str(result.task_id) for result in results
                         if result.ok and result.reason == "already_queued"
+                        and str(result.task_id) not in previous_queued
                     ],
                     *[
                         str(item) for item in materialized_ids
-                        if item not in selected_ids and str(item) in previous_admitted
-                        and str(item) not in previous_queued and item not in queued
+                        if item not in selected_ids
+                        and str(item) in previous_admitted
+                        and str(item) not in previous_queued
+                        and item not in queued_untargeted
                     ],
-                ],
+                ])),
                 pending_review_task_ids=pending_review,
                 denied_tasks=[
                     {"task_id": str(result.task_id), "state": result.state, "reason": result.reason}
