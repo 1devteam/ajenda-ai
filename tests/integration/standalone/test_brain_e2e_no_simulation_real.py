@@ -28,10 +28,9 @@ from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
 from backend.workers.task_dispatcher import TaskDispatcher
+from tests.integration.credentials._invoke_authority_helpers import approve_ability_for_direct_invoke
 from tests.integration.standalone.gmail_e2e_support import resolve_gmail_access_token_for_e2e
 from tests.integration.standalone.hubspot_e2e_support import resolve_hubspot_access_token
-
-from tests.integration.credentials._invoke_authority_helpers import approve_ability_for_direct_invoke
 
 pytestmark = pytest.mark.integration
 
