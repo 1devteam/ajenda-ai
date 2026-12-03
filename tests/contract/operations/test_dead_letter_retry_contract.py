@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -171,7 +172,9 @@ def test_retry_dead_letter_contract_rejects_foreign_tenant_task_before_side_effe
     service._audit.append.assert_not_called()
 
 
-def test_retry_dead_letter_contract_requeues_db_only_dead_lettered_task() -> None:
+def test_retry_dead_letter_contract_delegates_to_coordinator_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     tenant_id = str(uuid.uuid4())
     task = ExecutionTask(
         tenant_id=tenant_id,
@@ -182,16 +185,23 @@ def test_retry_dead_letter_contract_requeues_db_only_dead_lettered_task() -> Non
         metadata_json={},
     )
     queue = _QueueStub()
-    service = OperationsService(_SessionStub(task), queue)
+    session = _SessionStub(task)
+    service = OperationsService(session, queue)
     service._audit = MagicMock()
+
+    coordinator = MagicMock()
+    coordinator.retry_task.return_value = SimpleNamespace(
+        ok=True, task_id=task.id, state=ExecutionTaskState.QUEUED.value
+    )
+    factory = MagicMock(return_value=coordinator)
+    monkeypatch.setattr("backend.services.operations_service.ExecutionCoordinator", factory)
 
     result = service.retry_dead_letter(tenant_id=tenant_id, task_id=task.id)
 
     assert result == {"task_id": str(task.id), "status": ExecutionTaskState.QUEUED.value}
-    assert queue.enqueued is True
-    assert session_flush_count(service) == 2
-    service._audit.append.assert_called_once()
-
-
-def session_flush_count(service: OperationsService) -> int:
-    return getattr(service._session, "flush_count", 0)
+    factory.assert_called_once_with(session, queue, audit_repository=service._audit)
+    coordinator.retry_task.assert_called_once_with(tenant_id=tenant_id, task_id=task.id)
+    # Operations is an adapter; only ExecutionCoordinator owns admission,
+    # governor/policy, durable retry generation and queue publication.
+    assert queue.enqueued is False
+    service._audit.append.assert_not_called()
