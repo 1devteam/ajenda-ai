@@ -97,7 +97,9 @@ class StateMachine:
         # The runtime_maintainer transitions stale running tasks into recovering
         # before re-queuing them for retry or dead-lettering on max retries.
         "recovering": {"queued", "dead_lettered"},
-        "blocked": {"queued"},
+        # Dependency-recovered work still needs independent review when policy or
+        # a manifest requires it; recovery must not bypass that admission gate.
+        "blocked": {"queued", "pending_review"},
         "failed": {"queued", "pending_review", "dead_lettered"},
         "dead_lettered": {"queued", "pending_review"},
         # pending_review: entered by PolicyGuardian when a task requires human
