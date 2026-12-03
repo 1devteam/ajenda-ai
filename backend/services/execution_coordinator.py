@@ -239,6 +239,7 @@ class ExecutionCoordinator:
         metadata = dict(task.metadata_json or {})
         invocation = metadata.get("tool_invocation")
         grant_payload: dict[str, object] | None = None
+        ability_grant_payload: dict[str, object] | None = None
         if isinstance(invocation, dict):
             action_name = invocation.get("action")
             if not isinstance(action_name, str) or not action_name.strip():
@@ -249,7 +250,10 @@ class ExecutionCoordinator:
             except (TypeError, ValueError) as exc:
                 raise ValueError("pending-review tool task has no valid action to approve") from exc
             constraints = dict(metadata.get("execution_constraints") or {})
-            if action.side_effect_for(parsed_invocation).has_side_effect:
+            manifest = ABILITY_MANIFESTS_BY_ACTION.get(action.name)
+            approval_required = bool(manifest is not None and manifest.approval_required)
+            side_effecting = action.side_effect_for(parsed_invocation).has_side_effect
+            if side_effecting or approval_required:
                 parsed_invocation, binding_audit = self._bind_side_effect_invocation_for_approval(
                     task=task,
                     metadata=metadata,
@@ -260,9 +264,10 @@ class ExecutionCoordinator:
                     metadata["input_binding_audit"] = binding_audit
                 approved_at = datetime.now(UTC)
                 if approval_expires_at is None or approval_expires_at.tzinfo is None:
-                    raise ValueError("side-effect approval requires a timezone-aware expiry")
+                    raise ValueError("review approval requires a timezone-aware expiry")
                 if approval_expires_at <= approved_at:
-                    raise ValueError("side-effect approval expiry must be in the future")
+                    raise ValueError("review approval expiry must be in the future")
+            if side_effecting:
                 grant_payload = {
                     "schema_version": 2,
                     "grant_id": str(uuid.uuid4()),
@@ -277,6 +282,23 @@ class ExecutionCoordinator:
                     "revoked_at": None,
                 }
                 constraints["side_effect_authorization"] = grant_payload
+            if approval_required:
+                assert manifest is not None
+                assert approval_expires_at is not None
+                ability_grant_payload = AbilityAuthorizationV1(
+                    grant_id=uuid.uuid4(),
+                    tenant_id=tenant_id,
+                    task_id=task.id,
+                    ability_id=manifest.ability_id,
+                    manifest_fingerprint=manifest_fingerprint(manifest),
+                    allowed_action=manifest.action_name,
+                    invocation_sha256=tool_invocation_sha256(parsed_invocation),
+                    reason="human_review_approved",
+                    approved_by=actor,
+                    approved_at=approved_at,
+                    expires_at=approval_expires_at,
+                ).model_dump(mode="json")
+                constraints["ability_authorization"] = ability_grant_payload
             metadata["execution_constraints"] = constraints
             if parsed_invocation.action == "gtm.social_publish":
                 metadata["social_publication_state"] = "authorized"
@@ -303,6 +325,7 @@ class ExecutionCoordinator:
                     "task_id": str(task.id),
                     "previous_status": previous_state,
                     "approval_grant": grant_payload,
+                    "ability_approval_grant": ability_grant_payload,
                 },
             )
         )
@@ -318,6 +341,7 @@ class ExecutionCoordinator:
                     "task_id": str(task.id),
                     "previous_status": previous_state,
                     "approval_grant": grant_payload,
+                    "ability_approval_grant": ability_grant_payload,
                 },
             )
         )
