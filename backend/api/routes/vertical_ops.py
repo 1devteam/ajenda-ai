@@ -785,6 +785,7 @@ def queue_applied_template_tasks(
         tenant_id=str(tenant_id),
         task_ids=task_ids,
         template_id=template_id,
+        mission=mission,
     )
     db.commit()
 
