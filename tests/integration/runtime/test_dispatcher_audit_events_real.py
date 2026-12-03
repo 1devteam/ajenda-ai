@@ -73,6 +73,8 @@ def _create_running_task(
             task_id=task_id,
         )
         assert queued.ok is True
+        # Publish the durable queue intent only after the admission transaction commits.
+        setup_session.commit()
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
