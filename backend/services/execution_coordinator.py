@@ -473,6 +473,15 @@ class ExecutionCoordinator:
                 task.status,
                 "side-effecting retry requires a current independent human approval",
             )
+        if self._requires_unapproved_ability_review(task):
+            self._place_in_review(
+                task=task, tenant_id=tenant_id,
+                reason="ability retry requires a current independent human approval",
+            )
+            return CoordinationResult(
+                False, task.id, task.status,
+                "ability retry requires a current independent human approval",
+            )
         policy = self._policy.evaluate_task(task)
         if not policy.allowed:
             self._place_in_review(task=task, tenant_id=tenant_id, reason=policy.reason)
@@ -481,33 +490,9 @@ class ExecutionCoordinator:
         previous_state = task.status
         transition_task(task, ExecutionTaskState.QUEUED)
         self._session.flush()
-        dead_letter_entries = [
-            entry for entry in self._queue.list_dead_letter(tenant_id=tenant_id) if entry.task_id == task.id
-        ]
-        if dead_letter_entries:
-            queue_result = self._queue.retry_dead_letter(tenant_id=tenant_id, task_id=task.id)
-        else:
-            queue_result = self._queue.recover_task_for_retry(
-                tenant_id=tenant_id,
-                task_id=task.id,
-                worker_id="execution_coordinator_retry",
-            )
-            if queue_result.reason == "task not found in processing or pending queue":
-                queue_result = self._queue.enqueue_task(
-                    QueueMessage(
-                        tenant_id=tenant_id,
-                        task_id=task.id,
-                        mission_id=task.mission_id,
-                        fleet_id=task.fleet_id,
-                        branch_id=task.branch_id,
-                        payload=task.metadata_json,
-                        enqueued_at=datetime.now(UTC),
-                    )
-                )
-        if not queue_result.ok:
-            task.status = previous_state
-            self._session.flush()
-            raise ValueError(queue_result.reason or "queue retry failed")
+        # The queue only sees the *committed* task retry. The outbox retains
+        # one durable admission per task and advances the delivery generation.
+        self._dispatches.retry(task=task)
 
         self._audit.append(
             AuditEvent(
