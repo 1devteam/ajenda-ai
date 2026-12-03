@@ -58,7 +58,9 @@ jobs:
         run: ruff check backend/ tests/ scripts/validation/
 
       - name: Ruff — format check
-        run: ruff format --check backend/ tests/ scripts/validation/
+        run: |
+          ruff format --diff backend/ tests/ scripts/validation/ || true
+          ruff format --check backend/ tests/ scripts/validation/
 
       - name: Mypy — type check
         run: mypy backend/
