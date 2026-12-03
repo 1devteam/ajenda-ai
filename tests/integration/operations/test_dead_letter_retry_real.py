@@ -40,4 +40,8 @@ def test_rg_dead_letter_retry_requeues_db_only_dead_letter_task(pg_session, queu
     pg_session.refresh(task)
     assert result == {"task_id": str(task.id), "status": ExecutionTaskState.QUEUED.value}
     assert task.status == ExecutionTaskState.QUEUED.value
+    assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") == 0
+    # The operator-request transaction is still owned by the API/session;
+    # a worker may only see it after that exact transaction commits.
+    pg_session.commit()
     assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") == 1
