@@ -253,3 +253,44 @@ jobs:
             graft-source-sha.txt
             artifacts/pr748-graft-impact.json
             artifacts/pr748-graft-proof-selection.json
+
+  graph-selected-real-runtime-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Exercise graph-selected owner safety and recovery contracts
+        run: |
+          git rev-parse HEAD | tee graph-selected-runtime-sha.txt
+          python -m pytest -q -ra \
+            tests/integration/queue/test_redis_lease_owner_integrity_real.py \
+            tests/integration/runtime/test_concurrent_claim_cleanup_real.py \
+            tests/integration/runtime/test_concurrent_claim_dead_letter_real.py \
+            tests/integration/runtime/test_concurrent_terminal_isolation_real.py \
+            tests/integration/runtime/test_dispatcher_audit_events_real.py \
+            tests/integration/runtime/test_dispatcher_failure_state_real.py \
+            tests/integration/runtime/test_runtime_recovery_queue_corruption_real.py \
+            tests/integration/operations/test_dead_letter_inspection_real.py \
+            tests/integration/operations/test_dead_letter_retry_real.py \
+            tests/integration/runtime/test_worker_executes_echo_task_real.py \
+            --junitxml=graph-selected-runtime-regressions.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-graph-selected-runtime-${{ github.sha }}
+          retention-days: 30
+          path: |
+            graph-selected-runtime-sha.txt
+            graph-selected-runtime-regressions.xml
