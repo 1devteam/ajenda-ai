@@ -47,8 +47,7 @@ def _page(*, directory: bool = False) -> PageSnapshot:
         status_code=200,
         title="Austin Build Software — Software Development Austin",
         text_preview=(
-            "Austin Build Software provides software development in Austin, Texas. "
-            "Contact team@austinbuild.example."
+            "Austin Build Software provides software development in Austin, Texas. Contact team@austinbuild.example."
         ),
         body_preview="Software development company based in Austin Texas.",
         access_mode=InternetAccessMode.PAGE_READ,
@@ -120,10 +119,12 @@ def test_verifier_schema_cannot_enable_contact_collection_or_exceed_cap() -> Non
     with pytest.raises(ValidationError):
         ResearchVerifyPublicCandidatesInput.model_validate({"collect_contacts": True})
     with pytest.raises(ValidationError):
-        ResearchVerifyPublicCandidatesInput.model_validate({
-            "requested_quantity": 1,
-            "minimum_verified_quantity": 2,
-        })
+        ResearchVerifyPublicCandidatesInput.model_validate(
+            {
+                "requested_quantity": 1,
+                "minimum_verified_quantity": 2,
+            }
+        )
 
 
 def test_fixture_identity_only_does_not_invent_real_source_or_contact() -> None:
@@ -132,8 +133,14 @@ def test_fixture_identity_only_does_not_invent_real_source_or_contact() -> None:
         ToolInvocation(
             action="research.verify_public_candidates",
             input={
-                "prospects": [{"company": "Fixture Software", "prospect_id": "fixture-1",
-                               "industry": "software development", "location": "Austin"}],
+                "prospects": [
+                    {
+                        "company": "Fixture Software",
+                        "prospect_id": "fixture-1",
+                        "industry": "software development",
+                        "location": "Austin",
+                    }
+                ],
                 "requested_quantity": 1,
                 "collect_contacts": False,
                 "local_fixture_only": True,
@@ -162,12 +169,14 @@ def test_completed_empty_discovery_is_attributed_but_not_accepted_as_verified_co
                 "context": {
                     "location": "Austin",
                     "source": "public_search",
-                    "valid_empty_upstream": [{
-                        "classification": "valid_empty",
-                        "source_task_id": source_task_id,
-                        "source_action": "web.research",
-                        "reason": "completed search found no company sources",
-                    }],
+                    "valid_empty_upstream": [
+                        {
+                            "classification": "valid_empty",
+                            "source_task_id": source_task_id,
+                            "source_action": "web.research",
+                            "reason": "completed search found no company sources",
+                        }
+                    ],
                 },
             },
         ),
