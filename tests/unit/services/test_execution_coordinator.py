@@ -10,6 +10,8 @@ import pytest
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY
 from backend.queue.base import QueueOperationResult
+from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.runtime_governance import ability_authorized
 from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.tools.schemas import side_effect_authorized, tool_invocation_sha256
 
@@ -590,3 +592,52 @@ def test_social_publication_moves_from_draft_to_reviewed_to_authorized() -> None
     )
     assert approved.ok is True
     assert task.metadata_json["social_publication_state"] == "authorized"
+
+
+def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> None:
+    tenant_id = str(uuid.uuid4())
+    task = _task(tenant_id=tenant_id)
+    task.metadata_json = {
+        "task_type": "tool.invoke",
+        "tool_invocation": {
+            "action": "research.verify_public_candidates",
+            "input": {"prospects": [], "collect_contacts": False},
+        },
+    }
+    queue = MagicMock()
+    coordinator = _coordinator_with_task(task=task, queue=queue)
+    reviewed = coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
+    assert not reviewed.ok
+    assert task.status == ExecutionTaskState.PENDING_REVIEW.value
+    assert "ability manifest" in (reviewed.reason or "")
+    coordinator._dispatches.admit.assert_called_once_with(
+        task=task, held_for_review=True
+    )
+    queue.enqueue_task.assert_not_called()
+
+    approved = coordinator.approve_review_and_queue(
+        tenant_id=tenant_id,
+        task_id=task.id,
+        actor="operator-reviewer",
+        approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    assert approved.ok
+    assert task.status == ExecutionTaskState.QUEUED.value
+    constraints = task.metadata_json["execution_constraints"]
+    assert "side_effect_authorization" not in constraints
+    assert constraints["ability_authorization"]["approved_by"] == "operator-reviewer"
+    manifest = ABILITY_MANIFESTS_BY_ACTION["research.verify_public_candidates"]
+    assert ability_authorized(task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id)
+    coordinator._dispatches.admit.assert_called_with(task=task, held_for_review=False)
+    queue.enqueue_task.assert_not_called()
+
+    revoked = coordinator.revoke_side_effect_approval(
+        tenant_id=tenant_id,
+        task_id=task.id,
+        actor="operator-reviewer",
+        reason="review withdrawn",
+    )
+    assert revoked.reason == "approval_revoked"
+    assert not ability_authorized(
+        task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id
+    )
