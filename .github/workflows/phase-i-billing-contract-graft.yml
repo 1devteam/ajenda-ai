@@ -1,0 +1,81 @@
+name: Phase I — Billing Contract GRAFT Evidence Only
+on:
+  push:
+    branches:
+      - audit/phase-i-billing-contract-graft
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  map-billing-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Install exact main dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Pin source and execute canonical GRAFT per known owners
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "6c90f7933fd23bacfe7a28bc11d56d8a8c50986a"
+          mkdir -p artifacts/phase-i-billing
+          git rev-parse HEAD > artifacts/phase-i-billing/graph-run-sha.txt
+          echo 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a > artifacts/phase-i-billing/main-source-sha.txt
+          python scripts/validation/graph_impact_analysis.py \
+            --changed-file backend/services/quota_enforcement.py \
+            --changed-file backend/services/execution_coordinator.py \
+            --changed-file backend/middleware/rate_limit.py \
+            --changed-file backend/services/billing_meter_dispatcher.py \
+            --changed-file backend/repositories/billing_meter_dispatch_repository.py \
+            --changed-file backend/domain/billing_meter_dispatch.py \
+            --changed-file backend/services/billing_stripe_integration.py \
+            --changed-file backend/services/runtime_maintainer.py \
+            --changed-file backend/workers/worker_loop.py \
+            --changed-file backend/services/operations_service.py \
+            --changed-file alembic/versions/0051_billing_meter_dispatches.py \
+            --changed-file alembic/versions/0052_db_role_separation.py \
+            --changed-file alembic/versions/0053_restrict_auth_runtime.py \
+            --changed-file deploy/sql/database_role_bootstrap.sql \
+            --changed-file backend/db/roles.py \
+            --changed-file tests/integration/saas/test_billing_meter_dispatch_real.py \
+            --changed-file tests/integration/db/test_runtime_database_roles_real.py \
+            --json --output artifacts/phase-i-billing/impact.json
+          python scripts/validation/graph_proof_selection.py \
+            --impact-report artifacts/phase-i-billing/impact.json \
+            --json --output artifacts/phase-i-billing/proofs.json
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          i=json.loads(Path("artifacts/phase-i-billing/impact.json").read_text())
+          p=json.loads(Path("artifacts/phase-i-billing/proofs.json").read_text())
+          print("Graph hash:",i["graph_sha256"])
+          print("Impact metrics:",json.dumps(i["metrics"],sort_keys=True))
+          print("Proof metrics:",json.dumps(p["metrics"],sort_keys=True))
+          print("Review gates:",p.get("review_gates"))
+          print("Manual reviews:",p.get("manual_review"))
+          print("Required gates:",p.get("required_gates"))
+          assert i["metrics"]["changed_file_count"] == 17
+          assert p["metrics"]["required_test_count"] > 0
+          PY
+      - name: Exercise local deterministic billing owner contracts
+        run: |
+          python -m pytest -q -ra \
+            tests/unit/services/test_billing_meter_dispatcher.py \
+            tests/unit/saas/test_quota_enforcement.py \
+            tests/unit/db/test_billing_meter_dispatch_migration_contract.py \
+            tests/unit/db/test_database_role_identity.py \
+            tests/unit/db/test_admin_role_privileges_contract.py \
+            tests/unit/saas/test_mission_queue_quota.py \
+            --junitxml=artifacts/phase-i-billing/billing-owner-contracts.xml
+      - name: Archive graph-native and runtime evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: phase-i-billing-graft-${{ github.sha }}
+          retention-days: 30
+          path: artifacts/phase-i-billing/
