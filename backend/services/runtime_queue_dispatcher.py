@@ -111,6 +111,22 @@ class RuntimeQueueDispatchService:
     def admit(self, *, task: ExecutionTask, held_for_review: bool) -> tuple[RuntimeQueueDispatch, bool]:
         existing = self._dispatches.get_for_task(tenant_id=task.tenant_id, task_id=task.id)
         if existing is not None:
+            if held_for_review and existing.status != "held_review":
+                # Re-review after a prior failed delivery is a *new* generation.
+                # A stale Redis idempotency key must never consume its release.
+                if existing.status in {"published", "cancelled"}:
+                    generation = self._retry_generation(existing) + 1
+                    payload = dict(task.metadata_json or {})
+                    payload[_RETRY_GENERATION_KEY] = generation
+                    existing.payload_json = payload
+                else:
+                    existing.payload_json = dict(task.metadata_json or {})
+                existing.status = "held_review"
+                existing.last_error = None
+                existing.published_at = None
+                existing.cancelled_at = None
+                self._session.flush()
+                return existing, False
             if not held_for_review and existing.status == "held_review":
                 return self.release_review_hold(task=task), False
             return existing, False
@@ -136,7 +152,11 @@ class RuntimeQueueDispatchService:
         if dispatch is None or dispatch.status != "held_review":
             raise ValueError("reviewed task has no held runtime queue admission")
         dispatch.status = "pending"
-        dispatch.payload_json = dict(task.metadata_json or {})
+        payload = dict(task.metadata_json or {})
+        generation = self._retry_generation(dispatch)
+        if generation:
+            payload[_RETRY_GENERATION_KEY] = generation
+        dispatch.payload_json = payload
         dispatch.next_attempt_at = datetime.now(UTC)
         dispatch.last_error = None
         self._session.flush()
