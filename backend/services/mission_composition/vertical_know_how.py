@@ -322,9 +322,8 @@ REVOPS_V2_KNOW_HOW = VerticalKnowHowContract(
     graft1st_contract_package_version=GRAFT1ST_CONTRACT_PACKAGE_VERSION,
 )
 
-def _extend_public_identity_verification(
-    original: VerticalKnowHowContract, *, version: str
-) -> VerticalKnowHowContract:
+
+def _extend_public_identity_verification(original: VerticalKnowHowContract, *, version: str) -> VerticalKnowHowContract:
     """Create a distinct validated know-how revision; do not mutate old versions."""
 
     stages: list[KnowHowStage] = []
@@ -357,19 +356,21 @@ def _extend_public_identity_verification(
     return VerticalKnowHowContract.model_validate(revision)
 
 
-REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(
-    REVOPS_V1_KNOW_HOW, version="1.1.0"
-)
-REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(
-    REVOPS_V2_KNOW_HOW, version="2.1.0"
-)
+REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(REVOPS_V1_KNOW_HOW, version="1.1.0")
+REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW = _extend_public_identity_verification(REVOPS_V2_KNOW_HOW, version="2.1.0")
 
 
 VERTICAL_KNOW_HOW_BY_ID_VERSION: dict[tuple[str, str], VerticalKnowHowContract] = {
     (REVOPS_V1_KNOW_HOW.know_how_id, REVOPS_V1_KNOW_HOW.know_how_version): REVOPS_V1_KNOW_HOW,
     (REVOPS_V2_KNOW_HOW.know_how_id, REVOPS_V2_KNOW_HOW.know_how_version): REVOPS_V2_KNOW_HOW,
-    (REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id, REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version): REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
-    (REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id, REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version): REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW,
+    (
+        REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id,
+        REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version,
+    ): REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
+    (
+        REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_id,
+        REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW.know_how_version,
+    ): REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW,
 }
 
 
