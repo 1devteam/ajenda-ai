@@ -525,17 +525,32 @@ class ExecutionCoordinator:
             raise ValueError(f"approval cannot be revoked from task status '{task.status}'")
         metadata = dict(task.metadata_json or {})
         constraints = dict(metadata.get("execution_constraints") or {})
-        raw_grant = constraints.get("side_effect_authorization")
-        if not isinstance(raw_grant, dict) or raw_grant.get("schema_version") != 2:
-            raise ValueError("task has no revocable side-effect approval")
-        if raw_grant.get("revoked_at") is not None:
-            raise ValueError("side-effect approval is already revoked")
+        raw_side_effect_grant = constraints.get("side_effect_authorization")
+        raw_ability_grant = constraints.get("ability_authorization")
+        has_side_effect_grant = (
+            isinstance(raw_side_effect_grant, dict) and raw_side_effect_grant.get("schema_version") == 2
+        )
+        has_ability_grant = isinstance(raw_ability_grant, dict) and raw_ability_grant.get("schema_version") == 1
+        if not has_side_effect_grant and not has_ability_grant:
+            raise ValueError("task has no revocable execution approval")
+        grants = [grant for grant in (raw_side_effect_grant, raw_ability_grant) if isinstance(grant, dict)]
+        if any(grant.get("revoked_at") is not None for grant in grants):
+            raise ValueError("execution approval is already revoked")
         revoked_at = datetime.now(UTC).isoformat()
-        grant = dict(raw_grant)
-        grant["revoked_at"] = revoked_at
-        grant["revoked_by"] = actor
-        grant["revocation_reason"] = reason
-        constraints["side_effect_authorization"] = grant
+        grants_by_key = {
+            "side_effect_authorization": raw_side_effect_grant,
+            "ability_authorization": raw_ability_grant,
+        }
+        revoked_grant_ids: dict[str, object] = {}
+        for key, raw_grant in grants_by_key.items():
+            if not isinstance(raw_grant, dict):
+                continue
+            grant = dict(raw_grant)
+            grant["revoked_at"] = revoked_at
+            grant["revoked_by"] = actor
+            grant["revocation_reason"] = reason
+            constraints[key] = grant
+            revoked_grant_ids[key] = grant.get("grant_id")
         metadata["execution_constraints"] = constraints
         task.metadata_json = metadata
         self._governance.append(
@@ -547,7 +562,7 @@ class ExecutionCoordinator:
                 decision="revoked",
                 payload_json={
                     "task_id": str(task.id),
-                    "grant_id": grant.get("grant_id"),
+                    "grant_ids": revoked_grant_ids,
                     "reason": reason,
                     "revoked_at": revoked_at,
                 },
@@ -560,10 +575,10 @@ class ExecutionCoordinator:
                 category="compliance",
                 action="task_review_revoked",
                 actor=actor,
-                details=f"Side-effect approval for task {task.id} was revoked before execution.",
+                details=f"Execution approval for task {task.id} was revoked before execution.",
                 payload_json={
                     "task_id": str(task.id),
-                    "grant_id": grant.get("grant_id"),
+                    "grant_ids": revoked_grant_ids,
                     "reason": reason,
                     "revoked_at": revoked_at,
                 },
