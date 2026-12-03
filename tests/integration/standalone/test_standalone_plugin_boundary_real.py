@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 from backend.domain.execution_task import ExecutionTask
 from backend.services.tools.runtime_authority import ToolRuntimeAuthorityError
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
-
 from tests.integration.credentials._invoke_authority_helpers import approve_ability_for_direct_invoke
 
 pytestmark = pytest.mark.integration
