@@ -26,6 +26,7 @@ from backend.repositories.worker_lease_repository import WorkerLeaseRepository
 from backend.runtime.state_machine import InvalidTransitionError
 from backend.runtime.transitions import transition_lease, transition_mission, transition_task
 from backend.services.mission_acceptance import evaluate_mission_acceptance
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.mission_composition.artifact_schemas import (
     ARTIFACT_SCHEMAS_BY_KEY,
     validate_artifact_payload,
@@ -233,6 +234,7 @@ class WorkerRuntimeService:
         self._tasks = ExecutionTaskRepository(session)
         self._leases = WorkerLeaseRepository(session)
         self._audit = AuditEventRepository(session)
+        self._dispatches = RuntimeQueueDispatchService(session, queue)
 
     def claim_next_task(self, *, tenant_id: str, worker_id: str) -> ExecutionTask | None:
         message = self._queue.claim_task(tenant_id=tenant_id, worker_id=worker_id)
@@ -464,6 +466,7 @@ class WorkerRuntimeService:
         metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
         if metadata.get("cancel_requested"):
             transition_task(task, ExecutionTaskState.CANCELLED)
+            self._dispatches.cancel(task=task)
             self._transition_lease_to_released(lease)
             self._audit.append(
                 AuditEvent(
@@ -855,6 +858,7 @@ class WorkerRuntimeService:
             transition_task(task, ExecutionTaskState.CANCELLED)
             task.metadata_json = {**metadata, "cancel_reason": reason}
             action = "task_cancelled"
+            self._dispatches.cancel(task=task)
         self._audit.append(
             AuditEvent(
                 tenant_id=tenant_id,
