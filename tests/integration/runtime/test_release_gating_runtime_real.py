@@ -14,11 +14,13 @@ from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.governance_event import GovernanceEvent
 from backend.domain.mission import Mission
+from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.domain.tenant import Tenant
 from backend.domain.worker_lease import WorkerLease
 from backend.queue.base import QueueMessage, QueueOperationResult
 from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.runtime_maintainer import RuntimeMaintainer
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers import task_dispatcher as task_dispatcher_module
@@ -107,6 +109,9 @@ def test_rg_queue_admission_end_to_end(pg_session, queue_adapter, redis_client) 
     pg_session.refresh(task)
     assert task.status == ExecutionTaskState.QUEUED.value
 
+    # Redis delivery follows the committed durable outbox, never the uncommitted queue call.
+    assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") == 0
+    pg_session.commit()
     pending_len = redis_client.llen(f"ajenda:queue:{tenant_id}:pending")
     assert pending_len >= 1
     assert "queued" in _audit_actions(pg_session, tenant_id)
@@ -126,19 +131,25 @@ def test_rg_queue_interruption_rolls_back_authoritative_state(
     def interrupted_enqueue(*args, **kwargs) -> QueueOperationResult:
         return QueueOperationResult(ok=False, reason="redis unavailable during enqueue")
 
-    monkeypatch.setattr(queue_adapter, "enqueue_task", interrupted_enqueue)
+    monkeypatch.setattr(queue_adapter, "enqueue_task_idempotent", interrupted_enqueue)
 
     coordinator = ExecutionCoordinator(pg_session, queue_adapter)
-    with pytest.raises(ValueError, match="redis unavailable during enqueue"):
-        coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
+    assert coordinator.queue_task(tenant_id=tenant_id, task_id=task.id).ok
+    assert queue_adapter.pending_depth(tenant_id=tenant_id) == 0
+    pg_session.commit()
 
     pg_session.refresh(task)
     actions = _audit_actions(pg_session, tenant_id)
-
-    assert task.status == ExecutionTaskState.PLANNED.value
+    dispatch = pg_session.scalar(select(RuntimeQueueDispatch).where(RuntimeQueueDispatch.task_id == task.id))
+    assert task.status == ExecutionTaskState.QUEUED.value
     assert task.retry_count == 0
-    assert "queued" not in actions
+    assert actions.count("queued") == 1
     assert "task_pending_review" not in actions
+    assert dispatch is not None
+    assert dispatch.status == "pending"
+    assert dispatch.attempt_count == 1
+    assert "redis unavailable during enqueue" in (dispatch.last_error or "")
+    assert queue_adapter.pending_depth(tenant_id=tenant_id) == 0
 
 
 def test_rg_queue_retry_after_transient_interruption_succeeds_cleanly(
@@ -153,34 +164,40 @@ def test_rg_queue_retry_after_transient_interruption_succeeds_cleanly(
 
     QuotaEnforcementService(pg_session).check_and_record_task_creation(uuid.UUID(tenant_id))
 
-    original_enqueue = queue_adapter.enqueue_task
+    original_enqueue = queue_adapter.enqueue_task_idempotent
     attempts = {"count": 0}
 
-    def flaky_enqueue(message):
+    def flaky_enqueue(message, *, idempotency_key):
         attempts["count"] += 1
         if attempts["count"] == 1:
             return QueueOperationResult(ok=False, reason="redis unavailable during enqueue")
-        return original_enqueue(message)
+        return original_enqueue(message, idempotency_key=idempotency_key)
 
-    monkeypatch.setattr(queue_adapter, "enqueue_task", flaky_enqueue)
+    monkeypatch.setattr(queue_adapter, "enqueue_task_idempotent", flaky_enqueue)
 
     coordinator = ExecutionCoordinator(pg_session, queue_adapter)
-    with pytest.raises(ValueError, match="redis unavailable during enqueue"):
-        coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
+    assert coordinator.queue_task(tenant_id=tenant_id, task_id=task.id).ok
+    assert queue_adapter.pending_depth(tenant_id=tenant_id) == 0
+    pg_session.commit()
 
-    pg_session.refresh(task)
-    assert task.status == ExecutionTaskState.PLANNED.value
+    dispatch = pg_session.scalar(select(RuntimeQueueDispatch).where(RuntimeQueueDispatch.task_id == task.id))
+    assert dispatch is not None
+    assert dispatch.status == "pending"
+    assert dispatch.attempt_count == 1
+    assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") == 0
 
-    result = coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
-    pg_session.flush()
+    # Retry the durable pending outbox, not the already-admitted task.
+    dispatch.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+    pg_session.commit()
+    summary = RuntimeQueueDispatchService(pg_session, queue_adapter, tenant_id=tenant_id).publish_due()
     pg_session.refresh(task)
     actions = _audit_actions(pg_session, tenant_id)
 
-    assert result.ok is True
+    assert summary.published_count == 1
     assert attempts["count"] == 2
     assert task.status == ExecutionTaskState.QUEUED.value
     assert actions.count("queued") == 1
-    assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") >= 1
+    assert redis_client.llen(f"ajenda:queue:{tenant_id}:pending") == 1
 
 
 def test_rg_queued_work_survives_service_restart_boundary_and_claims_once(
@@ -272,6 +289,7 @@ def test_rg_claimed_lease_survives_restart_boundary_and_completes_once(
         )
         assert result.ok is True
 
+        setup_session.commit()
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
         assert claimed is not None
@@ -509,6 +527,7 @@ def test_rg_happy_execution_flow(pg_session, queue_adapter, redis_client) -> Non
     QuotaEnforcementService(pg_session).check_and_record_task_creation(uuid.UUID(tenant_id))
     ExecutionCoordinator(pg_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task.id)
 
+    pg_session.commit()
     runtime = WorkerRuntimeService(pg_session, queue_adapter)
     claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
     assert claimed is not None
@@ -552,6 +571,7 @@ def test_rg_long_running_dispatcher_maintains_midflight_heartbeat(
         QuotaEnforcementService(setup_session).check_and_record_task_creation(uuid.UUID(tenant_id))
         ExecutionCoordinator(setup_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task_id)
 
+        setup_session.commit()
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
         claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
         assert claimed is not None
@@ -642,6 +662,7 @@ def test_rg_started_work_interrupted_before_completion_recovers_safely(
     QuotaEnforcementService(pg_session).check_and_record_task_creation(uuid.UUID(tenant_id))
     ExecutionCoordinator(pg_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task.id)
 
+    pg_session.commit()
     runtime = WorkerRuntimeService(pg_session, queue_adapter)
     claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
     assert claimed is not None
@@ -690,6 +711,7 @@ def test_rg_duplicate_completion_rejected_without_processing_regression(
     QuotaEnforcementService(pg_session).check_and_record_task_creation(uuid.UUID(tenant_id))
     ExecutionCoordinator(pg_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task.id)
 
+    pg_session.commit()
     runtime = WorkerRuntimeService(pg_session, queue_adapter)
     claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
     assert claimed is not None
@@ -732,6 +754,7 @@ def test_rg_forced_failure_path(pg_session, queue_adapter, redis_client) -> None
     QuotaEnforcementService(pg_session).check_and_record_task_creation(uuid.UUID(tenant_id))
     ExecutionCoordinator(pg_session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task.id)
 
+    pg_session.commit()
     runtime = WorkerRuntimeService(pg_session, queue_adapter)
     claimed = runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
     assert claimed is not None
@@ -896,6 +919,7 @@ def test_rg_duplicate_active_lease_claim_rejected_with_queue_compensation(
     pg_session.add(existing_lease)
     pg_session.flush()
 
+    pg_session.commit()
     runtime = WorkerRuntimeService(pg_session, queue_adapter)
     with pytest.raises(ValueError, match="task already has an active lease"):
         runtime.claim_next_task(tenant_id=tenant_id, worker_id=worker_id)
