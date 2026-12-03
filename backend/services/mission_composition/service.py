@@ -34,6 +34,7 @@ from backend.repositories.provider_runtime_credential_repository import (
     ProviderRuntimeCredentialRepository,
 )
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
+from backend.services.mission_composition.acceptance_contract import build_mission_acceptance_contract
 from backend.services.mission_composition.capability_resolver import resolve_jobs, route_jobs_for_intent
 from backend.services.mission_composition.contracts import (
     COMPOSITION_SCHEMA_VERSION,
@@ -811,55 +812,9 @@ class MissionCompositionService:
                         if deliverable_runtime_state is not None
                         else {}
                     ),
-                    "acceptance_contract": {
-                        # Public research must yield at least one usable
-                        # candidate even when the operator omitted a count.
-                        # An empty search is a visible failure, never success.
-                        "candidate_min": (
-                            record.intent.requested_quantity or 1
-                            if "research_prospects" in record.intent.requested_outcomes
-                            else 0
-                        ),
-                        "qualified_min": record.intent.qualification_quantity or record.intent.requested_quantity
-                        if "qualify_prospects" in record.intent.requested_outcomes
-                        else 0,
-                        "draft_min": record.intent.qualification_quantity or record.intent.requested_quantity
-                        if "prepare_outreach" in record.intent.requested_outcomes
-                        else 0,
-                        "require_bound_drafts": (
-                            "prepare_outreach" in record.intent.requested_outcomes
-                            and bool(
-                                {
-                                    "research_prospects",
-                                    "qualify_prospects",
-                                    "enrich_contacts",
-                                }
-                                & set(record.intent.requested_outcomes)
-                            )
-                        ),
-                        "research_report_required": "synthesize_research_report" in record.intent.requested_outcomes,
-                        "market_opportunities_min": 3
-                        if "synthesize_research_report" in record.intent.requested_outcomes
-                        else 0,
-                        "business_review_required": "review_business_income" in record.intent.requested_outcomes,
-                        "business_opportunities_min": 3
-                        if "review_business_income" in record.intent.requested_outcomes
-                        else 0,
-                        "internal_crm_records_min": record.intent.requested_quantity
-                        if "persist_internal_crm" in record.intent.requested_outcomes
-                        else 0,
-                        "internal_crm_opportunities_min": record.intent.requested_quantity
-                        if "persist_internal_crm" in record.intent.requested_outcomes
-                        else 0,
-                        "internal_crm_readback_required": "persist_internal_crm" in record.intent.requested_outcomes,
-                        "score_threshold_10": _acceptance_score_threshold(record.intent),
-                        # Public research is not complete until the observation
-                        # stage promotes verified identities. Qualification may
-                        # add stricter scoring, but it must not be the first
-                        # point at which raw search hits become unacceptable.
-                        "require_verified_identity": "research_prospects" in record.intent.requested_outcomes,
-                        "require_observed_contacts": "observe_contacts" in record.intent.requested_outcomes,
-                    },
+                    "acceptance_contract": build_mission_acceptance_contract(
+                        record.intent, score_threshold_10=_acceptance_score_threshold(record.intent)
+                    ),
                 }
             },
             priority="normal",
@@ -1208,47 +1163,9 @@ class MissionCompositionService:
                 "epistemic_context": (
                     record.epistemic_context.model_dump(mode="json") if record.epistemic_context is not None else None
                 ),
-                "acceptance_contract": {
-                    "candidate_min": (
-                        record.intent.requested_quantity or 1
-                        if "research_prospects" in record.intent.requested_outcomes
-                        else 0
-                    ),
-                    "qualified_min": record.intent.qualification_quantity or record.intent.requested_quantity
-                    if "qualify_prospects" in record.intent.requested_outcomes
-                    else 0,
-                    "draft_min": record.intent.qualification_quantity or record.intent.requested_quantity
-                    if "prepare_outreach" in record.intent.requested_outcomes
-                    else 0,
-                    "require_bound_drafts": (
-                        "prepare_outreach" in record.intent.requested_outcomes
-                        and bool(
-                            {
-                                "research_prospects",
-                                "qualify_prospects",
-                                "enrich_contacts",
-                            }
-                            & set(record.intent.requested_outcomes)
-                        )
-                    ),
-                    "research_report_required": "synthesize_research_report" in record.intent.requested_outcomes,
-                    "market_opportunities_min": 3
-                    if "synthesize_research_report" in record.intent.requested_outcomes
-                    else 0,
-                    "business_review_required": "review_business_income" in record.intent.requested_outcomes,
-                    "business_opportunities_min": 3
-                    if "review_business_income" in record.intent.requested_outcomes
-                    else 0,
-                    "internal_crm_records_min": record.intent.requested_quantity
-                    if "persist_internal_crm" in record.intent.requested_outcomes
-                    else 0,
-                    "internal_crm_opportunities_min": record.intent.requested_quantity
-                    if "persist_internal_crm" in record.intent.requested_outcomes
-                    else 0,
-                    "internal_crm_readback_required": "persist_internal_crm" in record.intent.requested_outcomes,
-                    "score_threshold_10": _acceptance_score_threshold(record.intent),
-                    "require_verified_identity": "research_prospects" in record.intent.requested_outcomes,
-                },
+                "acceptance_contract": build_mission_acceptance_contract(
+                    record.intent, score_threshold_10=_acceptance_score_threshold(record.intent)
+                ),
                 **(
                     {DELIVERABLE_RUNTIME_STATE_METADATA_KEY: deliverable_runtime_state}
                     if deliverable_runtime_state is not None
