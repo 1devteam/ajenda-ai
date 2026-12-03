@@ -5,6 +5,7 @@ exercises existing feedback guards through controlled, typed candidate inputs.
 The synthetic candidates are explicitly marked as guard probes, not missions.
 No execution actions, database access, credentials, or network calls.
 """
+
 from __future__ import annotations
 
 import ast
@@ -48,9 +49,12 @@ REQUIRED_CALLS = {
     "entrypoint": {"interpret_instruction", "build_semantic_selection", "interpret_instruction_with_profile"},
     "interpreter": {"interpret_with_semantic_feedback"},
     "composition": {
-        "interpret_instruction_with_profile", "assess_coverage",
-        "build_epistemic_context", "route_jobs_for_intent",
-        "resolve_jobs", "build_semantic_selection",
+        "interpret_instruction_with_profile",
+        "assess_coverage",
+        "build_epistemic_context",
+        "route_jobs_for_intent",
+        "resolve_jobs",
+        "build_semantic_selection",
     },
     "mission_route": {"build_objective_interpretation_snapshot"},
     "vertical_route": {"build_objective_interpretation_snapshot"},
@@ -73,26 +77,21 @@ def source_audit() -> dict:
         source = path.read_text(encoding="utf-8")
         tree = ast.parse(source, filename=relative)
         declared = {
-            node.name for node in tree.body
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
         }
         called = {
             node.func.id if isinstance(node.func, ast.Name) else node.func.attr
             for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, (ast.Name, ast.Attribute))
+            if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute))
         }
         imports = {
-            node.module for node in ast.walk(tree)
-            if isinstance(node, ast.ImportFrom) and node.module is not None
-        } | {
-            alias.name for node in ast.walk(tree) if isinstance(node, ast.Import)
-            for alias in node.names
-        }
+            node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module is not None
+        } | {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         required_def = REQUIRED_DEFINITIONS.get(owner, set())
         required_calls = REQUIRED_CALLS.get(owner, set())
         forbidden = sorted(
-            imp for imp in imports
+            imp
+            for imp in imports
             if owner in {"feedback", "entrypoint"} and imp.startswith(FORBIDDEN_DIRECT_IMPORT_ROOTS)
         )
         findings[owner] = {
@@ -130,23 +129,16 @@ def dependency_graph() -> dict:
                     dependencies.add(node.module)
         graph[module] = dependencies
 
-    owners = {
-        owner: ".".join(Path(relative).with_suffix("").parts)
-        for owner, relative in OWNERS.items()
-    }
+    owners = {owner: ".".join(Path(relative).with_suffix("").parts) for owner, relative in OWNERS.items()}
     incoming: dict[str, list[str]] = {}
     outgoing: dict[str, list[str]] = {}
     for owner, module in owners.items():
         incoming[owner] = sorted(
-            source for source, imports in graph.items()
-            if source != module and (
-                module in imports or any(imp.startswith(module + ".") for imp in imports)
-            )
+            source
+            for source, imports in graph.items()
+            if source != module and (module in imports or any(imp.startswith(module + ".") for imp in imports))
         )
-        outgoing[owner] = sorted(
-            imported for imported in graph.get(module, set())
-            if imported.startswith("backend.")
-        )
+        outgoing[owner] = sorted(imported for imported in graph.get(module, set()) if imported.startswith("backend."))
     return {
         "scanned_python_modules": len(python_files),
         "direct_import_consumers_by_owner": incoming,
@@ -159,7 +151,9 @@ def feedback_guard_probes() -> dict:
     instruction = "Find three roofing companies in Austin."
     initial = intent_interpreter._interpret_instruction_pass(instruction)
     seed = build_semantic_selection(
-        instruction=instruction, requested_outcomes=(), selected_job_keys=(),
+        instruction=instruction,
+        requested_outcomes=(),
+        selected_job_keys=(),
         validate_job_bindings=False,
     )
     altered = seed.model_copy(update={"concepts": ("synthetic_probe_concept",)})
@@ -176,9 +170,7 @@ def feedback_guard_probes() -> dict:
             patch.object(feedback_loop, "build_semantic_selection", return_value=altered),
             patch.object(feedback_loop, "_semantic_outcome_feedback", return_value=frozenset()),
         ):
-            final = feedback_loop.interpret_with_semantic_feedback(
-                instruction, semantic_selection=seed
-            )
+            final = feedback_loop.interpret_with_semantic_feedback(instruction, semantic_selection=seed)
         return {
             "decision": final.interpretation_passes[-1].decision,
             "reason": final.interpretation_passes[-1].reason,
@@ -229,17 +221,22 @@ def main() -> int:
                     "readiness": x.get("ready"),
                     "lattice_conflicts": x.get("lattice_conflicts"),
                     "checks": x.get("checks"),
-                } for x in scenarios
+                }
+                for x in scenarios
             ],
         },
     }
     output = ROOT / "artifacts/PR569_LOOP_INTEGRATION_AUDIT.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
-    print("SOURCE_EDGES", json.dumps({k: v["success"] for k,v in structural.items()}, sort_keys=True))
+    print("SOURCE_EDGES", json.dumps({k: v["success"] for k, v in structural.items()}, sort_keys=True))
     print("GUARD_PROBES", json.dumps(probes, sort_keys=True))
-    print("SCENARIOS", report["simulations"]["count"], report["simulations"]["passed"],
-          len(report["simulations"]["failed"]))
+    print(
+        "SCENARIOS",
+        report["simulations"]["count"],
+        report["simulations"]["passed"],
+        len(report["simulations"]["failed"]),
+    )
     print("FAILED", json.dumps([x["id"] for x in report["simulations"]["failed"]]))
     # Record substantive functional gaps without obscuring source wiring failures.
     essential_checks = (
