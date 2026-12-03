@@ -87,8 +87,13 @@ REVIEWED_CALL_SITES: dict[CallSiteKey, ReviewedCallSite] = {
         "canonical_boundary", "retain through shared admission convergence"
     ),
     CallSiteKey(
-        "backend/services/execution_coordinator.py", "ExecutionCoordinator._enqueue_or_restore", "queue_enqueue"
-    ): ReviewedCallSite("canonical_boundary", "retain as the sole normal queue mutation boundary"),
+        "backend/services/runtime_queue_dispatcher.py",
+        "RuntimeQueueDispatchService._publish",
+        "queue_enqueue",
+    ): ReviewedCallSite(
+        "canonical_boundary",
+        "single durable after-commit queue publisher; owns retry generations and reconciliation",
+    ),
     CallSiteKey(
         "backend/services/execution_coordinator.py",
         "ExecutionCoordinator.approve_review_and_queue",
@@ -103,10 +108,13 @@ REVIEWED_CALL_SITES: dict[CallSiteKey, ReviewedCallSite] = {
         "admission",
     ): ReviewedCallSite("canonical_boundary", "retain as mission queue admission owner"),
     CallSiteKey(
-        "backend/services/execution_coordinator.py",
-        "ExecutionCoordinator.retry_task",
-        "queue_enqueue",
-    ): ReviewedCallSite("canonical_boundary", "bounded retry re-admits through governor, policy, and review gates"),
+        "backend/services/worker_runtime_service.py",
+        "WorkerRuntimeService._maybe_rollup_mission_status",
+        "admission",
+    ): ReviewedCallSite(
+        "canonical_boundary",
+        "dependency recovery calls the original ExecutionCoordinator for fresh governor/policy/review before any dispatch",
+    ),
     CallSiteKey(
         "backend/services/tools/runtime_authority.py", "ToolRuntimeAuthority.execute", "action_invoke"
     ): ReviewedCallSite("canonical_boundary", "retain as the only production action-registry invocation"),
@@ -161,7 +169,7 @@ def _sink_for_call(
     receiver = _receiver_name(node.func)
     if name in {"queue_task", "approve_review_and_queue"}:
         return "admission"
-    if name == "enqueue_task":
+    if name in {"enqueue_task", "enqueue_task_idempotent"}:
         return "queue_enqueue"
     if name in {"claim_task", "claim_existing_task"}:
         return "queue_claim"
