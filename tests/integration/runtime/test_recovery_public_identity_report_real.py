@@ -23,6 +23,7 @@ from backend.auth.principal import Principal, PrincipalType
 from backend.db.tenant_session import activate_tenant_session
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.domain.tenant import Tenant
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.ajenda_demo_fixtures import supplemental_demo_records
@@ -194,10 +195,32 @@ def test_three_austin_software_companies_save_verified_identity_report(
             for task in tasks if isinstance(task.metadata_json.get("tool_invocation"), dict)
         }
         assert {"web.research", "research.verify_public_candidates", "research.synthesize_report"} <= set(by_action)
+        outbox = list(verify.scalars(select(RuntimeQueueDispatch).where(
+            RuntimeQueueDispatch.tenant_id == tenant,
+            RuntimeQueueDispatch.mission_id == mission_id,
+        )).all())
+        diagnostic = {
+            "completed": completed_actions,
+            "reviewed": reviewed_actions,
+            "queue_depth": queue_adapter.pending_depth(tenant_id=tenant),
+            "outbox": [{
+                "task_id": str(item.task_id),
+                "status": item.status,
+                "attempts": item.attempt_count,
+                "last_error": item.last_error,
+                "generation": item.payload_json.get("_runtime_queue_retry_generation"),
+            } for item in outbox],
+            "tasks": {
+                name: {
+                    "status": item.status,
+                    "dependencies": item.metadata_json.get("dependency_keys"),
+                    "deferral": item.metadata_json.get("dependency_deferral"),
+                    "grant": (item.metadata_json.get("execution_constraints") or {}).get("ability_authorization"),
+                } for name, item in by_action.items()
+            },
+        }
         for action in ("web.research", "research.verify_public_candidates", "research.synthesize_report"):
-            assert action in completed_actions, {"completed": completed_actions, "tasks": {
-                a: t.status for a, t in by_action.items()
-            }}
+            assert action in completed_actions, diagnostic
             assert by_action[action].status == ExecutionTaskState.COMPLETED.value
 
         assert "web.research" in reviewed_actions
