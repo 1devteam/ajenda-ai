@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+from backend.services.abilities.runtime_governance import (
+    AbilityAuthorizationV1,
+    manifest_fingerprint,
+)
 from backend.services.credentials.runtime_authority import (
     CredentialRecord,
     CredentialRequirement,
@@ -21,6 +27,7 @@ from backend.services.tools.schemas import (
     RecordSearchInput,
     SideEffectClass,
     ToolInvocation,
+    tool_invocation_sha256,
 )
 
 
@@ -297,3 +304,58 @@ def test_runtime_rejects_raw_secret_metadata_and_invocation_input(monkeypatch: p
             ),
             context=_context(),
         )
+
+
+def test_approved_read_only_ability_is_revalidated_at_final_tool_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_promotion(monkeypatch)
+    manifest = ABILITY_MANIFESTS_BY_ACTION["research.verify_public_candidates"]
+    task = _task(
+        action="research.verify_public_candidates",
+        input_payload={"prospects": [], "collect_contacts": False},
+    )
+    authority = ToolRuntimeAuthority()
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
+
+    now = datetime.now(UTC)
+    raw_invocation = task.metadata_json["tool_invocation"]
+    approved = AbilityAuthorizationV1(
+        grant_id=uuid.uuid4(),
+        tenant_id=task.tenant_id,
+        task_id=task.id,
+        ability_id=manifest.ability_id,
+        manifest_fingerprint=manifest_fingerprint(manifest),
+        allowed_action=manifest.action_name,
+        invocation_sha256=tool_invocation_sha256(ToolInvocation.model_validate(raw_invocation)),
+        reason="reviewed",
+        approved_by="operator",
+        approved_at=now,
+        expires_at=now + timedelta(hours=1),
+    ).model_dump(mode="json")
+    task.metadata_json["execution_constraints"] = {"ability_authorization": approved}
+    invocation, action, side_effect = authority.authorize(task=task, context=_context())
+    assert action.name == "research.verify_public_candidates"
+    assert side_effect == SideEffectClass.EXTERNAL_READ
+    assert invocation.action == action.name
+
+    tampered = dict(task.metadata_json["tool_invocation"])
+    tampered["input"] = {"prospects": [{"company": "Unapproved"}], "collect_contacts": False}
+    task.metadata_json["tool_invocation"] = tampered
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
+
+    task.metadata_json["tool_invocation"] = raw_invocation
+    task.metadata_json["execution_constraints"]["ability_authorization"]["revoked_at"] = now.isoformat()
+    task.metadata_json["execution_constraints"]["ability_authorization"]["revoked_by"] = "operator"
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
+
+    task.metadata_json["execution_constraints"]["ability_authorization"]["revoked_at"] = None
+    task.metadata_json["execution_constraints"]["ability_authorization"]["revoked_by"] = None
+    task.metadata_json["execution_constraints"]["ability_authorization"]["expires_at"] = (
+        now - timedelta(seconds=1)
+    ).isoformat()
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
