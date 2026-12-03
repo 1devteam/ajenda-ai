@@ -65,9 +65,7 @@ def test_worker_loop_runs_bounded_tenant_scoped_recovery(monkeypatch: pytest.Mon
     calls: list[str] = []
 
     class MaintainerStub:
-        def __init__(
-            self, session_arg: object, queue_arg: object, *, tenant_id: str
-        ) -> None:
+        def __init__(self, session_arg: object, queue_arg: object, *, tenant_id: str) -> None:
             assert tenant_id == "tenant-loop-contract"
             calls.append("init")
 
