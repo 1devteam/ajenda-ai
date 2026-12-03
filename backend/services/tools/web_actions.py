@@ -1202,13 +1202,14 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         and bool(pages)
         and all(page.get("real") is True for page in pages)
     )
-    identity_urls = [
-        url
-        for candidate in verified_prospect_candidates
-        if candidate.get("real") is True and isinstance(candidate.get("identity_evidence_urls"), list)
-        for url in candidate["identity_evidence_urls"]
-        if isinstance(url, str) and url.startswith("https://")
-    ]
+    identity_urls: list[str] = []
+    for candidate in verified_prospect_candidates:
+        candidate_identity_urls = candidate.get("identity_evidence_urls")
+        if candidate.get("real") is not True or not isinstance(candidate_identity_urls, list):
+            continue
+        identity_urls.extend(
+            url for url in candidate_identity_urls if isinstance(url, str) and url.startswith("https://")
+        )
     evidence_source_urls = sorted(accepted_observation_urls) if payload.collect_contacts else sorted(set(identity_urls))
     output = {
         "prospect_candidates": [
