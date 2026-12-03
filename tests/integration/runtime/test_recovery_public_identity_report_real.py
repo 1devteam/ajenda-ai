@@ -164,7 +164,13 @@ def test_three_austin_software_companies_save_verified_identity_report(
             runtime = WorkerRuntimeService(session, queue_adapter)
             task = runtime.claim_next_task(tenant_id=tenant, worker_id=worker_id)
             if task is None:
-                if any(t.status == ExecutionTaskState.PENDING_REVIEW.value for t in tasks):
+                # Claiming a graph dependent can legitimately defer it and
+                # return None while other runnable Redis items remain. The
+                # daemon keeps polling; an integration fixture must do so too.
+                if (
+                    queue_adapter.pending_depth(tenant_id=tenant) > 0
+                    or any(t.status == ExecutionTaskState.PENDING_REVIEW.value for t in tasks)
+                ):
                     continue
                 break
             lease_id = uuid.UUID(str(task.metadata_json["worker_lease_id"]))
