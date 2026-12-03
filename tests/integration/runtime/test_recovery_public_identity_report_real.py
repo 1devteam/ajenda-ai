@@ -3,6 +3,7 @@
 Runs the canonical HTTP compose/confirm/launch and worker/dispatcher chain under
 real PostgreSQL and Redis. No external company or provider claims are made.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -63,9 +64,7 @@ def _application(*, tenant_id: uuid.UUID, session, queue_adapter) -> FastAPI:
     return app
 
 
-def test_three_austin_software_companies_save_verified_identity_report(
-    pg_engine, queue_adapter, redis_client
-) -> None:
+def test_three_austin_software_companies_save_verified_identity_report(pg_engine, queue_adapter, redis_client) -> None:
     clear_proposals_for_tests()
     tenant_id = uuid.uuid4()
     tenant = str(tenant_id)
@@ -74,16 +73,21 @@ def test_three_austin_software_companies_save_verified_identity_report(
     setup = session_factory()
     try:
         activate_tenant_session(setup, tenant)
-        setup.add(Tenant(
-            id=tenant_id, name="Austin Fixture Research", slug=f"austin-fixture-{tenant_id.hex[:8]}",
-            plan="free",
-        ))
+        setup.add(
+            Tenant(
+                id=tenant_id,
+                name="Austin Fixture Research",
+                slug=f"austin-fixture-{tenant_id.hex[:8]}",
+                plan="free",
+            )
+        )
         setup.flush()
         QuotaEnforcementService(setup).check_and_record_mission_creation(tenant_id)
         records = TenantInternalRecordRepository(setup)
         source = supplemental_demo_records()["account"]
         eligible = {
-            record_id: value for record_id, value in source.items()
+            record_id: value
+            for record_id, value in source.items()
             if value.get("source") == "local_fixture"
             and value.get("industry") == "software development"
             and value.get("location") == "Austin"
@@ -122,7 +126,9 @@ def test_three_austin_software_companies_save_verified_identity_report(
             mission_id = uuid.UUID(confirmation.json()["mission_id"])
             confirmed_mission = setup.get(Mission, mission_id)
             assert confirmed_mission is not None
-            confirmed_contract = confirmed_mission.metadata_json["mission_intake"]["context"]["composition"]["acceptance_contract"]
+            confirmed_contract = confirmed_mission.metadata_json["mission_intake"]["context"]["composition"][
+                "acceptance_contract"
+            ]
             assert confirmed_contract["schema_version"] == 1
             assert confirmed_contract["candidate_min"] == 3
             assert confirmed_contract["research_report_required"] is True
@@ -147,10 +153,14 @@ def test_three_austin_software_companies_save_verified_identity_report(
         session = session_factory()
         try:
             activate_tenant_session(session, tenant)
-            tasks = list(session.scalars(select(ExecutionTask).where(
-                ExecutionTask.tenant_id == tenant,
-                ExecutionTask.mission_id == mission_id,
-            )).all())
+            tasks = list(
+                session.scalars(
+                    select(ExecutionTask).where(
+                        ExecutionTask.tenant_id == tenant,
+                        ExecutionTask.mission_id == mission_id,
+                    )
+                ).all()
+            )
             if not tasks:
                 pytest.fail("Mission launched without materialized execution tasks")
             for held in tasks:
@@ -176,9 +186,8 @@ def test_three_austin_software_companies_save_verified_identity_report(
                 # Claiming a graph dependent can legitimately defer it and
                 # return None while other runnable Redis items remain. The
                 # daemon keeps polling; an integration fixture must do so too.
-                if (
-                    queue_adapter.pending_depth(tenant_id=tenant) > 0
-                    or any(t.status == ExecutionTaskState.PENDING_REVIEW.value for t in tasks)
+                if queue_adapter.pending_depth(tenant_id=tenant) > 0 or any(
+                    t.status == ExecutionTaskState.PENDING_REVIEW.value for t in tasks
                 ):
                     continue
                 break
@@ -201,37 +210,50 @@ def test_three_austin_software_companies_save_verified_identity_report(
     verify = session_factory()
     try:
         activate_tenant_session(verify, tenant)
-        tasks = list(verify.scalars(select(ExecutionTask).where(
-            ExecutionTask.tenant_id == tenant,
-            ExecutionTask.mission_id == mission_id,
-        )).all())
+        tasks = list(
+            verify.scalars(
+                select(ExecutionTask).where(
+                    ExecutionTask.tenant_id == tenant,
+                    ExecutionTask.mission_id == mission_id,
+                )
+            ).all()
+        )
         by_action = {
             task.metadata_json["tool_invocation"]["action"]: task
-            for task in tasks if isinstance(task.metadata_json.get("tool_invocation"), dict)
+            for task in tasks
+            if isinstance(task.metadata_json.get("tool_invocation"), dict)
         }
         assert {"web.research", "research.verify_public_candidates", "research.synthesize_report"} <= set(by_action)
-        outbox = list(verify.scalars(select(RuntimeQueueDispatch).where(
-            RuntimeQueueDispatch.tenant_id == tenant,
-            RuntimeQueueDispatch.mission_id == mission_id,
-        )).all())
+        outbox = list(
+            verify.scalars(
+                select(RuntimeQueueDispatch).where(
+                    RuntimeQueueDispatch.tenant_id == tenant,
+                    RuntimeQueueDispatch.mission_id == mission_id,
+                )
+            ).all()
+        )
         diagnostic = {
             "completed": completed_actions,
             "reviewed": reviewed_actions,
             "queue_depth": queue_adapter.pending_depth(tenant_id=tenant),
-            "outbox": [{
-                "task_id": str(item.task_id),
-                "status": item.status,
-                "attempts": item.attempt_count,
-                "last_error": item.last_error,
-                "generation": item.payload_json.get("_runtime_queue_retry_generation"),
-            } for item in outbox],
+            "outbox": [
+                {
+                    "task_id": str(item.task_id),
+                    "status": item.status,
+                    "attempts": item.attempt_count,
+                    "last_error": item.last_error,
+                    "generation": item.payload_json.get("_runtime_queue_retry_generation"),
+                }
+                for item in outbox
+            ],
             "tasks": {
                 name: {
                     "status": item.status,
                     "dependencies": item.metadata_json.get("dependency_keys"),
                     "deferral": item.metadata_json.get("dependency_deferral"),
                     "grant": (item.metadata_json.get("execution_constraints") or {}).get("ability_authorization"),
-                } for name, item in by_action.items()
+                }
+                for name, item in by_action.items()
             },
         }
         for action in ("web.research", "research.verify_public_candidates", "research.synthesize_report"):
@@ -241,9 +263,12 @@ def test_three_austin_software_companies_save_verified_identity_report(
         assert "web.research" in reviewed_actions
         assert "research.verify_public_candidates" in reviewed_actions
         assert "research.synthesize_report" not in reviewed_actions
-        assert by_action["research.verify_public_candidates"].metadata_json["execution_constraints"][
-            "ability_authorization"
-        ]["approved_by"] == "austin-fixture-human-reviewer"
+        assert (
+            by_action["research.verify_public_candidates"].metadata_json["execution_constraints"][
+                "ability_authorization"
+            ]["approved_by"]
+            == "austin-fixture-human-reviewer"
+        )
 
         verified = by_action["research.verify_public_candidates"].metadata_json["handler_result"]["output"]
         assert verified["accept_met"] is True
