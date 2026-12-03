@@ -31,6 +31,13 @@ def test_outbox_schema_migration_and_rollback(pg_engine, pg_url: str) -> None:
                 "runtime_queue_dispatches"
             )}
         assert settings == (True, True)
+        with pg_engine.connect() as connection:
+            assert connection.scalar(
+                text(
+                    "SELECT has_table_privilege('ajenda_admin', "
+                    "'runtime_queue_dispatches', 'SELECT,INSERT,UPDATE,DELETE')"
+                )
+            ) is True
         assert policies == {
             "tenant_runtime_queue_dispatch_isolation", "admin_bypass"
         }
