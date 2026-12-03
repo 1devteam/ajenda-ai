@@ -11,7 +11,10 @@ from backend.domain.audit_event import AuditEvent
 from backend.domain.enums import ExecutionTaskState, MissionState
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.governance_event import GovernanceEvent
-from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY
+from backend.domain.mission import (
+    MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY,
+    MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY,
+)
 from backend.queue.base import QueueAdapter
 from backend.repositories.audit_event_repository import AuditEventRepository
 from backend.repositories.execution_task_repository import ExecutionTaskRepository
@@ -274,7 +277,7 @@ class ExecutionCoordinator:
                 if approval_expires_at <= approved_at:
                     raise ValueError("review approval expiry must be in the future")
             if side_effecting:
-                # The shared approval check above guarantees a current expiry.
+                # The validated approval expiry is required for any side-effect grant.
                 assert approval_expires_at is not None
                 grant_payload = {
                     "schema_version": 2,
@@ -370,7 +373,13 @@ class ExecutionCoordinator:
         metadata = dict(mission.metadata_json or {})
         receipt = metadata.get(MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY)
         if not isinstance(receipt, dict):
-            raise ValueError("mission runtime queue admission receipt is missing")
+            # Direct tenant-owned tasks are legitimate queue/review entrants and
+            # have no mission graph materialization receipt to reconcile.
+            # Materialized mission tasks must retain the receipt: missing state
+            # in that lane is a fail-closed integrity violation.
+            if MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY in metadata:
+                raise ValueError("mission runtime queue admission receipt is missing")
+            return
         metadata[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY] = record_reviewed_task_admission(
             receipt,
             task_id=task.id,
