@@ -42,10 +42,10 @@ from backend.domain.worker_lease import WorkerLease
 from backend.queue.base import QueueAdapter
 from backend.repositories.audit_event_repository import AuditEventRepository
 from backend.runtime.transitions import transition_lease, transition_task
-from backend.services.runtime_queue_dispatcher import DispatchPublishSummary, RuntimeQueueDispatchService
 from backend.services.mission_composition.deliverable_runtime_read_model import (
     refresh_deliverable_completion_metadata,
 )
+from backend.services.runtime_queue_dispatcher import DispatchPublishSummary, RuntimeQueueDispatchService
 
 logger = logging.getLogger("ajenda.runtime_maintainer")
 
