@@ -106,6 +106,12 @@ jobs:
           ruff format --check tests/integration/runtime/test_release_gating_runtime_real.py tests/integration/api/test_task_queue_route_real.py
           pytest -q -ra --tb=short -m "integration and not live" tests/integration/runtime/test_release_gating_runtime_real.py tests/integration/api/test_task_queue_route_real.py
 
+      - name: Verify direct-provider credential test boundaries with real PostgreSQL
+        run: |
+          ruff check tests/integration/credentials/_invoke_authority_helpers.py tests/integration/credentials/test_external_invoke_authority_real.py tests/integration/credentials/test_gmail_credential_flow_real.py tests/integration/credentials/test_hubspot_credential_api_invoke_real.py tests/integration/credentials/test_hubspot_credential_flow_real.py tests/integration/standalone/test_brain_e2e_no_simulation_real.py tests/integration/standalone/test_standalone_plugin_boundary_real.py
+          ruff format --check tests/integration/credentials/_invoke_authority_helpers.py tests/integration/credentials/test_external_invoke_authority_real.py tests/integration/credentials/test_gmail_credential_flow_real.py tests/integration/credentials/test_hubspot_credential_api_invoke_real.py tests/integration/credentials/test_hubspot_credential_flow_real.py tests/integration/standalone/test_brain_e2e_no_simulation_real.py tests/integration/standalone/test_standalone_plugin_boundary_real.py
+          pytest -q -ra --tb=short -m "integration and not live" tests/integration/credentials/test_external_invoke_authority_real.py tests/integration/credentials/test_gmail_credential_flow_real.py tests/integration/credentials/test_hubspot_credential_api_invoke_real.py tests/integration/credentials/test_hubspot_credential_flow_real.py tests/integration/standalone/test_brain_e2e_no_simulation_real.py tests/integration/standalone/test_standalone_plugin_boundary_real.py
+
       - name: Run contract operations tests
         run: pytest -q -ra tests/contract/operations
 
