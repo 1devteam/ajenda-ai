@@ -58,6 +58,15 @@ def upgrade() -> None:
     )
 
     conn = op.get_bind()
+    # The PR569 ajenda_admin role has explicit per-table grants, not default
+    # privileges. Mirror its original access contract for this new outbox;
+    # future separated runtime roles must revoke this along with admin_bypass.
+    conn.execute(
+        sa.text(
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE "
+            "runtime_queue_dispatches TO ajenda_admin"
+        )
+    )
     conn.execute(sa.text("ALTER TABLE runtime_queue_dispatches ENABLE ROW LEVEL SECURITY"))
     conn.execute(sa.text("ALTER TABLE runtime_queue_dispatches FORCE ROW LEVEL SECURITY"))
     conn.execute(
