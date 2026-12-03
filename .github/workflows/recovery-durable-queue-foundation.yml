@@ -35,13 +35,14 @@ jobs:
         run: |
           git rev-parse HEAD | tee source-sha.txt
           python -m compileall -q backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue tests/unit/queue/test_recovery_durable_queue_contract.py
-          python -m ruff check backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue/base.py backend/queue/local_adapter.py backend/queue/adapters/redis_adapter.py tests/unit/queue/test_recovery_durable_queue_contract.py
+          python -m ruff check backend/domain/runtime_queue_dispatch.py backend/repositories/runtime_queue_dispatch_repository.py backend/services/runtime_queue_dispatcher.py backend/queue/base.py backend/queue/local_adapter.py backend/queue/adapters/redis_adapter.py backend/services/execution_coordinator.py backend/services/worker_runtime_service.py backend/services/runtime_maintainer.py backend/services/tools/runtime_authority.py backend/services/security/redaction.py backend/runtime/state_machine.py backend/workers/worker_loop.py tests/unit/queue/test_recovery_durable_queue_contract.py tests/unit/services/test_execution_coordinator.py tests/unit/tools/test_tool_runtime_authority.py
       - name: Existing and new queue unit regression
         run: |
           python -m pytest -q -ra \
             tests/unit/queue \
             tests/unit/services/test_execution_coordinator.py \
             tests/unit/tools/test_tool_runtime_authority.py \
+            tests/unit/services/test_sensitive_redaction.py \
             --junitxml=queue-foundation-unit.xml
       - uses: actions/upload-artifact@v4
         if: always()
@@ -91,3 +92,96 @@ jobs:
           path: |
             runtime-sha.txt
             queue-foundation-real.xml
+
+  full-backend-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Test all backend unit and contract owners
+        run: |
+          git rev-parse HEAD | tee full-source-sha.txt
+          python -m pytest -q -ra tests/unit tests/contract --junitxml=all-backend-contracts.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-full-backend-${{ github.sha }}
+          retention-days: 30
+          path: |
+            full-source-sha.txt
+            all-backend-contracts.xml
+
+  existing-real-runtime-regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      AJENDA_ENV: test
+      AJENDA_QUEUE_ADAPTER: local
+      AJENDA_LOG_LEVEL: WARNING
+      AJENDA_LOG_JSON: "false"
+      AJENDA_RATE_LIMIT_REQUESTS: "10000"
+      AJENDA_RATE_LIMIT_WINDOW_SECONDS: "60"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Install pinned dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+      - name: Test original worker, queue, mission and assurance paths with real services
+        run: |
+          git rev-parse HEAD | tee existing-runtime-sha.txt
+          python -m pytest -q -ra \
+            tests/integration/queue/test_queue_flow_real.py \
+            tests/integration/runtime/test_worker_executes_tool_invoke_task_real.py \
+            tests/integration/runtime/test_runtime_reconciliation_enforcement_real.py \
+            tests/integration/runtime/test_mixed_tenant_selective_recovery_real.py \
+            tests/integration/runtime/test_lease_recovery_real.py \
+            tests/integration/runtime/test_task_graph_runtime_admission_real.py \
+            tests/integration/runtime/test_claim_start_failure_recovery_real.py \
+            tests/integration/runtime/test_worker_loop_dispatcher_compensation_real.py \
+            tests/integration/runtime/test_hvac_dallas_research_artifact_real.py \
+            tests/integration/runtime/test_vertical_ops_research_template_runtime_real.py \
+            tests/integration/assurance/test_continuous_assurance_real.py \
+            --junitxml=existing-runtime-regressions.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-existing-runtime-${{ github.sha }}
+          retention-days: 30
+          path: |
+            existing-runtime-sha.txt
+            existing-runtime-regressions.xml
+
+  frontend-contract-compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Compile frontend and run charter/mission tests
+        working-directory: frontend
+        run: |
+          npm run build
+          npm test -- --run
