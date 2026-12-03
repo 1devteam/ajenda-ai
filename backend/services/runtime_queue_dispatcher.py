@@ -103,10 +103,15 @@ def _publish_committed_dispatches(session: Session) -> None:
 class RuntimeQueueDispatchService:
     """Creates durable admission intents and reconciles them with the queue."""
 
-    def __init__(self, session: Session, queue: QueueAdapter) -> None:
+    def __init__(self, session: Session, queue: QueueAdapter, *, tenant_id: str | None = None) -> None:
         self._session = session
         self._queue = queue
+        self._tenant_id = tenant_id
         self._dispatches = RuntimeQueueDispatchRepository(session)
+
+    def _activate_tenant_scope(self) -> None:
+        if self._tenant_id is not None:
+            activate_tenant_session(self._session, self._tenant_id)
 
     def admit(self, *, task: ExecutionTask, held_for_review: bool) -> tuple[RuntimeQueueDispatch, bool]:
         existing = self._dispatches.get_for_task(tenant_id=task.tenant_id, task_id=task.id)
@@ -205,7 +210,9 @@ class RuntimeQueueDispatchService:
     def publish_due(self, *, limit: int = 25) -> DispatchPublishSummary:
         now = datetime.now(UTC)
         published = retried = 0
+        self._activate_tenant_scope()
         for dispatch in self._dispatches.list_due_pending(now=now, limit=limit):
+            self._activate_tenant_scope()
             task = self._session.get(ExecutionTask, dispatch.task_id)
             if task is None or task.tenant_id != dispatch.tenant_id or task.status != "queued":
                 dispatch.status = "cancelled"
@@ -231,7 +238,9 @@ class RuntimeQueueDispatchService:
     def reconcile_cancelled(self, *, limit: int = 25) -> tuple[int, int]:
         cleaned = failed = 0
         now = datetime.now(UTC)
+        self._activate_tenant_scope()
         for dispatch in self._dispatches.list_cancelled_for_cleanup(now=now, limit=limit):
+            self._activate_tenant_scope()
             result = self._queue.cancel_task(tenant_id=dispatch.tenant_id, task_id=dispatch.task_id)
             if result.ok:
                 dispatch.cancelled_at = datetime.now(UTC)
