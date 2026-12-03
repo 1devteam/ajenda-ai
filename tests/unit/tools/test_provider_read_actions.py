@@ -8,7 +8,6 @@ import pytest
 from backend.domain.execution_task import ExecutionTask
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.runtime_governance import AbilityAuthorizationV1, manifest_fingerprint
-
 from backend.services.credentials.runtime_authority import (
     CredentialRecord,
     CredentialRuntimeAuthority,
@@ -352,9 +351,14 @@ def test_provider_external_read_tenant_mismatch_fails_closed() -> None:
         )
 
 
-def test_provider_external_read_fails_closed_without_independent_review() -> None:
-    """The authorized egress helper must not turn missing approval into a pass."""
+def test_provider_external_read_fails_closed_without_independent_review(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify manifest review independently after capability promotion has passed."""
 
+    from backend.services.tools import runtime_authority
+
+    monkeypatch.setattr(runtime_authority, "validate_capability_action_authority", lambda **kwargs: None)
     authority = ToolRuntimeAuthority(registry=get_default_action_registry(rebuild=True))
     unapproved = _base_task(
         action="provider.external_read",
