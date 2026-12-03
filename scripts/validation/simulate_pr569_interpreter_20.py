@@ -10,13 +10,13 @@ import sys
 import traceback
 from pathlib import Path
 
+from backend.services.mission_composition.capability_resolver import route_jobs_for_intent
+from backend.services.mission_composition.contracts import MissionIntent
 from backend.services.mission_composition.intent_interpreter import (
     _interpret_instruction_pass,
     interpret_instruction,
 )
-from backend.services.mission_composition.capability_resolver import route_jobs_for_intent
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
-from backend.services.mission_composition.contracts import MissionIntent
 
 SCENARIOS = [
   [
