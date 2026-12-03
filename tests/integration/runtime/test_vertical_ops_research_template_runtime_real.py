@@ -19,7 +19,7 @@ from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.evidence import EvidenceRecord
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.lineage_record import LineageRecord
-from backend.domain.mission import Mission
+from backend.domain.mission import MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY, Mission
 from backend.domain.tenant import Tenant
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
@@ -92,6 +92,10 @@ def test_vertical_research_template_queues_claims_executes_and_persists_evidence
         assert queued.queued_task_ids == ()
         assert queued.blocked_task_ids == applied.created_task_ids
         assert "ability manifest" in (queued.results[0].reason or "")
+        receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+        assert receipt["pending_review_execution_task_ids"] == [str(applied.created_task_ids[0])]
+        assert receipt["queued_execution_task_ids"] == []
+        assert receipt["admission_status"] == "blocked"
         task_id = applied.created_task_ids[0]
 
         template_meta = mission.metadata_json[VERTICAL_TEMPLATE_METADATA_KEY]
@@ -119,6 +123,10 @@ def test_vertical_research_template_queues_claims_executes_and_persists_evidence
         )
         assert reviewed.ok, reviewed
         setup_session.commit()
+        receipt = mission.metadata_json[MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY]
+        assert receipt["pending_review_execution_task_ids"] == []
+        assert receipt["queued_execution_task_ids"] == [str(task_id)]
+        assert receipt["admission_status"] == "admitted"
         assert queue_adapter.pending_depth(tenant_id=tenant_id) == 1
 
         runtime = WorkerRuntimeService(setup_session, queue_adapter)
