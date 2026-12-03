@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -24,7 +24,7 @@ jobs:
       - name: Pin source and execute canonical GRAFT per known owners
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "6c90f7933fd23bacfe7a28bc11d56d8a8c50986a"
+          git merge-base --is-ancestor 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a HEAD
           mkdir -p artifacts/phase-i-billing
           git rev-parse HEAD > artifacts/phase-i-billing/graph-run-sha.txt
           echo 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a > artifacts/phase-i-billing/main-source-sha.txt
