@@ -563,11 +563,13 @@ def test_verified_public_research_empty_outcome_preserves_source_lineage() -> No
         tenant_id=tenant_id,
         dependency_keys=["ability-web-research"],
         tool_input={"prospects": [], "binding_required": True, "collect_contacts": False},
-        input_bindings=[{
-            "from_step": "ability-web-research",
-            "output_path": "$.prospect_candidates",
-            "input_path": "$.input.prospects",
-        }],
+        input_bindings=[
+            {
+                "from_step": "ability-web-research",
+                "output_path": "$.prospect_candidates",
+                "input_path": "$.input.prospects",
+            }
+        ],
     )
     verifier.metadata_json["tool_invocation"]["action"] = "research.verify_public_candidates"
 
@@ -604,11 +606,13 @@ def test_provider_failure_never_becomes_valid_empty_verification() -> None:
         tenant_id=tenant_id,
         dependency_keys=["ability-web-research"],
         tool_input={"prospects": [], "binding_required": True, "collect_contacts": False},
-        input_bindings=[{
-            "from_step": "ability-web-research",
-            "output_path": "$.prospect_candidates",
-            "input_path": "$.input.prospects",
-        }],
+        input_bindings=[
+            {
+                "from_step": "ability-web-research",
+                "output_path": "$.prospect_candidates",
+                "input_path": "$.input.prospects",
+            }
+        ],
     )
     verifier.metadata_json["tool_invocation"]["action"] = "research.verify_public_candidates"
 
