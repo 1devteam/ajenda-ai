@@ -6,8 +6,8 @@ from pydantic import ValidationError
 from backend.services.mission_composition.contracts import CompositionProvenance
 from backend.services.mission_composition.vertical_know_how import (
     REVOPS_V1_KNOW_HOW,
-    REVOPS_V2_KNOW_HOW,
     REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
+    REVOPS_V2_KNOW_HOW,
     REVOPS_V2_PUBLIC_VERIFICATION_KNOW_HOW,
     DeliverableField,
     KnowHowBudget,
