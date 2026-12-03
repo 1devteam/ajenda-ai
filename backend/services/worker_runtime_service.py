@@ -26,7 +26,6 @@ from backend.repositories.worker_lease_repository import WorkerLeaseRepository
 from backend.runtime.state_machine import InvalidTransitionError
 from backend.runtime.transitions import transition_lease, transition_mission, transition_task
 from backend.services.mission_acceptance import evaluate_mission_acceptance
-from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.mission_composition.artifact_schemas import (
     ARTIFACT_SCHEMAS_BY_KEY,
     validate_artifact_payload,
@@ -34,6 +33,7 @@ from backend.services.mission_composition.artifact_schemas import (
 from backend.services.mission_composition.deliverable_runtime_read_model import refresh_deliverable_completion_metadata
 from backend.services.mission_intake_quality import contains_composition_clarification
 from backend.services.ontology.algorithms import evaluate_runtime_artifact_completeness
+from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.evidence_bridge import build_tool_action_evidence_records
 from backend.services.tools.mission_input_binding import (
     handler_output_for_task,
