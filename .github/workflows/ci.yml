@@ -4,9 +4,9 @@ name: CI — Pull Request Gate
 # All jobs must pass before a PR can be merged.
 on:
   pull_request:
-    branches: [main]
+    branches: [main, recovery/pr569-base]
   push:
-    branches: [main]
+    branches: [main, recovery/pr569-base]
 
 concurrency:
   group: ci-${{ github.ref }}
