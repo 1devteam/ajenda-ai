@@ -1,0 +1,164 @@
+name: Audit — Three-Pin Full-Tree Entrypoint Census
+on:
+  push:
+    branches: [audit/source-entrypoint-census-three-pins]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full-source-census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pin:
+          - name: pr569
+            sha: f995ab9098b6837ac38978ffb0ae1a37a43ab9b8
+          - name: main
+            sha: 6c90f7933fd23bacfe7a28bc11d56d8a8c50986a
+          - name: recovery
+            sha: 6c56896695a9785fa05b2d8b106d9aa0f9fca1d7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.pin.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Source-only AST, route, registration, frontend and SQL inventory
+        env:
+          SOURCE_PIN_SHA: ${{ matrix.pin.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_PIN_SHA"
+          mkdir -p artifacts/entrypoint-census
+          cat > /tmp/scan-entrypoints.py <<'PY'
+          from __future__ import annotations
+          import ast
+          import json
+          import os
+          import re
+          from pathlib import Path
+          
+          ROOT=Path(".")
+          OUTPUT=Path("artifacts/entrypoint-census")
+          OUTPUT.mkdir(parents=True,exist_ok=True)
+          CONTROL=re.compile(r"(admi[ts]|grant|revok|approv|reject|den(y|ied)|block|cancel|complet|fail|transition|claim|lease|enqueu|publish|execut|dispatch|reconcil|commit|rollback|authoriz|recover|persist|report|create|check|record|activate|start|retry|queue|write|upsert|update|submit|run_tenant|invoke)",re.I)
+          EXTERNAL=re.compile(r"(stripe|httpx|requests|aiohttp|network|socket|provider|connection|egress|billing|webhook)",re.I)
+          ROUTE=re.compile(r"^(get|post|put|patch|delete|websocket|api_route)$")
+          JSEFFECT=re.compile(r"\b(fetch\s*\(|axios\.|XMLHttpRequest|WebSocket\s*\(|apiClient|/v1/|/api/|\.post\s*\(|\.put\s*\(|\.delete\s*\()",re.I)
+          SQL_EFFECT=re.compile(r"\b(CREATE POLICY|ALTER POLICY|FORCE ROW LEVEL SECURITY|ENABLE ROW LEVEL SECURITY|GRANT |REVOKE |ALTER TABLE|CREATE TABLE|CREATE ROLE|SET ROLE|SET LOCAL)\b",re.I)
+          files={"python":[],"frontend":[],"sql":[],"deployment":[]}
+          parse_errors=[]
+          route_declarations=[]
+          control_calls=[]
+          event_hooks=[]
+          registrations=[]
+          dynamic_calls=[]
+          class Stack(ast.NodeVisitor):
+              def __init__(self,path):
+                  self.path=path;self.scope=[]
+              def visit_FunctionDef(self,node):
+                  self.func(node)
+              def visit_AsyncFunctionDef(self,node):
+                  self.func(node)
+              def func(self,node):
+                  name=node.name
+                  for decorator in node.decorator_list:
+                      target=decorator.func if isinstance(decorator,ast.Call) else decorator
+                      attr=ast.unparse(target)
+                      last=attr.split(".")[-1]
+                      if last in ROUTE.pattern.split("|") or last in {"get","post","put","patch","delete","websocket","api_route"}:
+                          route_declarations.append({"path":self.path,"line":node.lineno,"function":".".join([*self.scope,name]),"decorator":ast.unparse(decorator)[:240]})
+                      if "event.listens_for" in attr or "register_handler" in attr or "register_" in attr:
+                          event_hooks.append({"path":self.path,"line":node.lineno,"function":".".join([*self.scope,name]),"decorator":ast.unparse(decorator)[:200]})
+                  self.scope.append(name)
+                  self.generic_visit(node)
+                  self.scope.pop()
+              def visit_ClassDef(self,node):
+                  self.scope.append(node.name)
+                  self.generic_visit(node)
+                  self.scope.pop()
+              def visit_Call(self,node):
+                  target=ast.unparse(node.func)
+                  name=target.split(".")[-1]
+                  if CONTROL.search(name) and (self.path.startswith("backend/") or self.path.startswith("deploy/")):
+                      control_calls.append({"path":self.path,"line":node.lineno,"caller":".".join(self.scope) or "<module>","target":target[:170],"external_candidate":bool(EXTERNAL.search(target))})
+                  if name in {"register","register_handler","register_action","include_router","add_middleware","include"}:
+                      registrations.append({"path":self.path,"line":node.lineno,"caller":".".join(self.scope) or "<module>","target":target,"arguments":[ast.unparse(x)[:110] for x in node.args[:2]]})
+                  if name in {"getattr","import_module","__import__","getattr_static","load_entry_point","eval","exec"}:
+                      dynamic_calls.append({"path":self.path,"line":node.lineno,"caller":".".join(self.scope) or "<module>","target":target,"argument":ast.unparse(node.args[0])[:160] if node.args else ""})
+                  self.generic_visit(node)
+          
+          for p in ROOT.rglob("*"):
+              if not p.is_file() or ".git" in p.parts or ".venv" in p.parts or "node_modules" in p.parts: continue
+              rel=p.as_posix()
+              if rel.startswith("backend/") and p.suffix==".py" or rel.startswith(("alembic/versions/","deploy/scripts/","scripts/validation/")) and p.suffix==".py":
+                  files["python"].append(rel)
+                  try:
+                      Stack(rel).visit(ast.parse(p.read_text(encoding="utf-8"),filename=rel))
+                  except (SyntaxError,UnicodeDecodeError) as exc:
+                      parse_errors.append({"path":rel,"error":str(exc)[:200]})
+              elif rel.startswith("frontend/") and p.suffix in {".ts",".tsx",".js",".jsx"}:
+                  files["frontend"].append(rel)
+              elif p.suffix==".sql" or (rel.startswith("alembic/versions/") and p.suffix==".py"):
+                  files["sql"].append(rel)
+              elif rel.startswith("deploy/") or p.name in {"docker-compose.yml","compose.yml"}:
+                  files["deployment"].append(rel)
+          for category,ps in files.items(): files[category]=sorted(ps)
+          frontend_handoffs=[]
+          for rel in files["frontend"]:
+              src=Path(rel).read_text(encoding="utf-8",errors="replace")
+              for no,line in enumerate(src.splitlines(),1):
+                  if JSEFFECT.search(line):
+                      frontend_handoffs.append({"path":rel,"line":no,"text":line.strip()[:210]})
+          db_authority=[]
+          for rel in sorted(set(files["sql"])):
+              src=Path(rel).read_text(encoding="utf-8",errors="replace")
+              for no,line in enumerate(src.splitlines(),1):
+                  if SQL_EFFECT.search(line):
+                      db_authority.append({"path":rel,"line":no,"text":line.strip()[:210]})
+          data={
+            "target_sha":os.environ.get("SOURCE_PIN_SHA",""),
+            "source_file_counts":{key:len(v) for key,v in files.items()},
+            "parse_errors":parse_errors,
+            "route_declarations":route_declarations,
+            "control_call_candidates":control_calls,
+            "event_hooks":event_hooks,
+            "registry_calls":registrations,
+            "dynamic_dispatch_candidates":dynamic_calls,
+            "frontend_handoff_candidates":frontend_handoffs,
+            "database_authority_lines":db_authority,
+            "deployment_files":files["deployment"],
+          }
+          (OUTPUT/"entrypoint-evidence.json").write_text(json.dumps(data,indent=2,sort_keys=True)+"\n")
+          summary={
+            "pin":data["target_sha"],
+            "file_counts":data["source_file_counts"],
+            "parse_errors":len(parse_errors),
+            "route_declarations":len(route_declarations),
+            "control_call_candidates":len(control_calls),
+            "event_hooks":len(event_hooks),
+            "registry_calls":len(registrations),
+            "dynamic_dispatch_candidates":len(dynamic_calls),
+            "frontend_handoff_candidates":len(frontend_handoffs),
+            "db_authority_lines":len(db_authority),
+            "distinct_control_source_files":len(set(x["path"] for x in control_calls)),
+            "distinct_frontend_handoff_source_files":len(set(x["path"] for x in frontend_handoffs)),
+            "distinct_database_authority_files":len(set(x["path"] for x in db_authority)),
+          }
+          (OUTPUT/"summary.json").write_text(json.dumps(summary,indent=2,sort_keys=True)+"\n")
+          print(json.dumps(summary,indent=2))
+          assert not parse_errors, "All scanned Python sources must parse for the source census"
+          assert summary["route_declarations"]>100
+          assert summary["control_call_candidates"]>200
+          
+          PY
+          python /tmp/scan-entrypoints.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: entrypoint-${{ matrix.pin.name }}-${{ github.sha }}
+          path: artifacts/entrypoint-census/
+          retention-days: 60
