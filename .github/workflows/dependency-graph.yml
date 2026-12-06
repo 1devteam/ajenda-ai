@@ -114,7 +114,7 @@ jobs:
 
       - name: Prove graph generator, semantic inventories, impact traversal, proof selection, selective compatibility, completeness audit, and decision composition
         run: >-
-          pytest -q
+          python -m pytest -q
           tests/unit/validation/test_build_dependency_graph.py
           tests/unit/validation/test_graph_semantic_hardening.py
           tests/unit/validation/test_graph_runtime_contract_inventory.py

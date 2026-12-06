@@ -288,9 +288,7 @@ def _print_human(manifest: dict[str, Any]) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Compose Ajenda graph artifacts into one evidence manifest."
-    )
+    parser = argparse.ArgumentParser(description="Compose Ajenda graph artifacts into one evidence manifest.")
     parser.add_argument("--impact-report", required=True)
     parser.add_argument("--proof-manifest", required=True)
     parser.add_argument("--completeness-report", required=True)
