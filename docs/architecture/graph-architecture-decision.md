@@ -1,16 +1,16 @@
-# Graph Architecture Decision Manifest
+# Graph Architecture Evidence Manifest (schema 2.0)
 
 ## Purpose
 
-`graph-architecture-decision.json` is the consolidated PR-facing decision artifact for Ajenda's canonical dependency graph system.
+`graph-architecture-decision.json` is the consolidated PR-facing evidence artifact for Ajenda's canonical dependency graph system.
 
 It does not replace the underlying graph, impact report, proof manifest, completeness report, PR invariant classifier, or the repository's authoritative CI gate. It composes their architecture evidence into one deterministic view for reviewers and automation.
 
 The input chain is:
 
-`PR diff -> graph impact -> proof selection -> completeness audit -> architecture decision manifest`
+`PR diff -> graph impact -> proof selection -> completeness audit -> architecture evidence manifest`
 
-The raw inputs remain available as separate artifacts so reviewers can inspect the full evidence behind the decision.
+The raw inputs remain available as separate artifacts so reviewers can inspect the full evidence behind the report.
 
 ## Run locally
 
@@ -20,41 +20,23 @@ Generate the prerequisite reports, then run:
 
 CI performs the same composition automatically in the canonical dependency-graph workflow.
 
-## Dispositions
+## Evidence boundary
 
-The manifest emits `decision.architecture_disposition` with one of three values.
+Schema 2.0 replaces `decision.architecture_disposition` with an `evidence` object:
 
-### `clear`
+- `evidence_only: true`: the manifest makes no architecture or repair decision.
+- `integrity_valid`: whether the graph completeness result and proof manifest validate.
+- `integrity_errors`: invalid evidence, including unknown gate names, unsafe or missing
+  test paths, and failed canonical completeness checks.
+- `review_reasons` and `warnings`: existing review obligations and structural observations,
+  not instructions to change the architecture.
+- `merge_authorization: not-determined` and `full_ci_required: true`: existing CI and
+  accountable engineering review remain authoritative.
 
-No graph-derived architecture blocker or explicit human-review obligation was found.
-
-`clear` does **not** mean the pull request is merge-ready. The manifest always emits:
-
-- `merge_authorization: not-determined`
-- `full_ci_required: true`
-
-The existing PR gate remains the authority for lint, type checking, tests, migrations, builds, security checks, and other required merge evidence.
-
-### `review-required`
-
-The graph/proof system found an obligation that cannot be reduced to a deterministic automatic pass/fail result. Examples include:
-
-- known architecture policy drift requiring human review
-- unmapped changed files that the canonical graph does not yet model
-- review-only runtime proof such as live provider/runtime validation
-
-These obligations are emitted as `decision.review_reasons`.
-
-### `blocked`
-
-The graph decision cannot safely be treated as valid. Current blocking conditions include:
-
-- canonical graph completeness integrity failure
-- invalid proof-manifest gate taxonomy
-- unsafe or nonexistent selected test paths
-- other proof-manifest validation failures
-
-A blocked decision exits non-zero in CI.
+An invalid evidence manifest exits nonzero; no review obligation or topology measurement
+alone produces an architecture disposition. The command and historical artifact filename
+are retained for existing callers. Consumers must read schema 2.0 rather than infer a
+verdict from the former `decision` object.
 
 ## Evidence fingerprints
 
@@ -64,7 +46,7 @@ The manifest records a SHA-256 fingerprint for each normalized JSON input:
 - `artifacts/graph-proof-manifest.json`
 - `artifacts/graph-completeness-report.json`
 
-This makes the consolidated decision traceable to the exact reports it summarizes without duplicating their full payloads.
+This makes the consolidated report traceable to the exact reports it summarizes without duplicating their full payloads.
 
 ## Impact summary
 
@@ -91,7 +73,7 @@ The manifest includes:
 - manual-review obligations
 - selective-CI full-suite fallback state and reasons
 
-The decision composer reuses the selective-CI proof-manifest validator. It therefore fails closed on unknown gates, unsafe paths, or selected test paths that do not exist in the repository.
+The evidence composer reuses the selective-CI proof-manifest validator. It therefore fails closed on unknown gates, unsafe paths, or selected test paths that do not exist in the repository.
 
 ## Completeness warnings
 
@@ -113,10 +95,10 @@ The canonical dependency-graph workflow produces five synchronized artifacts:
 4. `artifacts/graph-completeness-report.json`
 5. `artifacts/graph-architecture-decision.json`
 
-The completeness audit is allowed to write its report even when integrity fails. The architecture decision step then converts that condition into a machine-readable `blocked` disposition and fails the workflow. Artifact upload runs even after failure so the available evidence is retained for diagnosis.
+The completeness audit is allowed to write its report even when integrity fails. The evidence composition step records invalid evidence and fails validation. It does not decide whether the architecture should change. Artifact upload runs even after failure so the available evidence is retained for diagnosis.
 
 ## Authority boundary
 
-The architecture decision manifest is an architecture-analysis control, not merge authority.
+The architecture evidence manifest is a diagnostic report, not an architecture, repair, or merge authority.
 
 It must never be used to bypass required CI, branch protection, live-runtime requirements, security checks, or explicit human review. Future selective-CI work may consume the manifest, but any reduction of broad regression coverage requires separate evidence and policy approval.

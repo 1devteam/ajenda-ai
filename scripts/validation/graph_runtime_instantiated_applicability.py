@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Instantiate G.R.A.F.T. runtime-contract findings against concrete execution evidence.
 
-Static binding/consumption findings remain unchanged. This layer decides whether a
+Static binding/consumption findings remain unchanged. This layer reports whether a
 finding is active for one plan/mission slice. Missing job identity, satisfier state,
 resolver state, or required connection evidence yields INDETERMINATE. Enforcement is
 explicitly disabled.
@@ -260,7 +260,7 @@ def _selection_instance(row: dict[str, Any], context: dict[str, Any], inventory:
 def instantiate_runtime_contract_findings(
     graph: dict[str, Any], context: dict[str, Any], *, repo_root: Path = REPO_ROOT
 ) -> dict[str, Any]:
-    """Instantiate all static runtime-contract findings without changing their static disposition."""
+    """Report contextual applicability without changing static findings or granting authority."""
 
     upstream = adjudicate_runtime_action_selection(graph, repo_root=repo_root)
     inventory = _resolver_inventory(repo_root)
@@ -319,7 +319,7 @@ def instantiate_runtime_contract_findings(
         row["instantiated_result"] = instantiated
         row["instantiated_applicability"] = applicability
         row["instantiated_witness"] = witness
-        row["repair_authorized"] = instantiated == "VIOLATED" and applicability == "ACTIVE"
+        row["active_violation"] = instantiated == "VIOLATED" and applicability == "ACTIVE"
         results.append(row)
 
     context_json = json.dumps(context, sort_keys=True, separators=(",", ":"))
@@ -328,11 +328,11 @@ def instantiate_runtime_contract_findings(
         "instantiated_satisfied_count": sum(item["instantiated_result"] == "SATISFIED" for item in results),
         "instantiated_violated_count": sum(item["instantiated_result"] == "VIOLATED" for item in results),
         "instantiated_indeterminate_count": sum(item["instantiated_result"] == "INDETERMINATE" for item in results),
-        "active_violation_count": sum(bool(item["repair_authorized"]) for item in results),
+        "active_violation_count": sum(bool(item["active_violation"]) for item in results),
         "not_applicable_count": sum(item["instantiated_applicability"] == "NOT_APPLICABLE" for item in results),
     }
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "scope": "runtime-contract-instantiated-applicability",
         "source_sha": _source_sha(repo_root),
         "context_sha256": hashlib.sha256(context_json.encode()).hexdigest(),
@@ -343,7 +343,8 @@ def instantiate_runtime_contract_findings(
         "metrics": metrics,
         "policy": {
             "enforcement": "disabled",
-            "repair_authorization": "only ACTIVE + VIOLATED",
+            "repair_authorization": "not-granted",
+            "evidence_only": True,
             "indeterminate": "non-enforceable",
             "action_name_observation_proves_job_identity": False,
         },

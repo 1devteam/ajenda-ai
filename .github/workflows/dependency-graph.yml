@@ -2,7 +2,7 @@ name: Architecture — Canonical Dependency Graph
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, recovery/pr569-base]
     paths:
       - "backend/**"
       - "services/**"
@@ -19,6 +19,8 @@ on:
       - "scripts/validation/graph_completeness_audit.py"
       - "scripts/validation/graph_selective_ci.py"
       - "scripts/validation/graph_architecture_decision.py"
+      - "scripts/validation/graph_filesystem_projection.py"
+      - "scripts/validation/graft_capability_registry.py"
       - "scripts/validation/pr_invariant_classifier.py"
       - "tests/unit/validation/test_build_dependency_graph.py"
       - "tests/unit/validation/test_graph_semantic_hardening.py"
@@ -31,9 +33,11 @@ on:
       - "tests/unit/validation/test_graph_completeness_audit.py"
       - "tests/unit/validation/test_graph_selective_ci.py"
       - "tests/unit/validation/test_graph_architecture_decision.py"
+      - "tests/unit/validation/test_graph_filesystem_projection.py"
+      - "tests/unit/validation/test_graft_capability_registry.py"
       - ".github/workflows/dependency-graph.yml"
   push:
-    branches: [main]
+    branches: [main, recovery/pr569-base]
     paths:
       - "backend/**"
       - "services/**"
@@ -50,6 +54,8 @@ on:
       - "scripts/validation/graph_completeness_audit.py"
       - "scripts/validation/graph_selective_ci.py"
       - "scripts/validation/graph_architecture_decision.py"
+      - "scripts/validation/graph_filesystem_projection.py"
+      - "scripts/validation/graft_capability_registry.py"
       - "scripts/validation/pr_invariant_classifier.py"
       - "tests/unit/validation/test_build_dependency_graph.py"
       - "tests/unit/validation/test_graph_semantic_hardening.py"
@@ -62,6 +68,8 @@ on:
       - "tests/unit/validation/test_graph_completeness_audit.py"
       - "tests/unit/validation/test_graph_selective_ci.py"
       - "tests/unit/validation/test_graph_architecture_decision.py"
+      - "tests/unit/validation/test_graph_filesystem_projection.py"
+      - "tests/unit/validation/test_graft_capability_registry.py"
       - ".github/workflows/dependency-graph.yml"
   workflow_dispatch:
 
@@ -106,7 +114,7 @@ jobs:
 
       - name: Prove graph generator, semantic inventories, impact traversal, proof selection, selective compatibility, completeness audit, and decision composition
         run: >-
-          pytest -q
+          python -m pytest -q
           tests/unit/validation/test_build_dependency_graph.py
           tests/unit/validation/test_graph_semantic_hardening.py
           tests/unit/validation/test_graph_runtime_contract_inventory.py
@@ -117,6 +125,8 @@ jobs:
           tests/unit/validation/test_graph_completeness_audit.py
           tests/unit/validation/test_graph_selective_ci.py
           tests/unit/validation/test_graph_architecture_decision.py
+          tests/unit/validation/test_graph_filesystem_projection.py
+          tests/unit/validation/test_graft_capability_registry.py
 
       - name: Analyze change impact
         run: >-
@@ -139,7 +149,7 @@ jobs:
           --json
           --output artifacts/graph-completeness-report.json
 
-      - name: Compose architecture decision
+      - name: Compose architecture evidence
         run: >-
           python scripts/validation/graph_architecture_decision.py
           --impact-report artifacts/graph-impact-report.json

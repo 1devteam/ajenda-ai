@@ -59,7 +59,7 @@ def test_machine_shadow_federates_graft_evidence(monkeypatch) -> None:
         frontier,
         "build_projection",
         lambda **_kwargs: {
-            "candidate_files": [
+            "flat_service_files": [
                 {
                     "source": "backend/services/account_service.py",
                     "package_affinity": [{"package": "tools", "score": 6, "edge_count": 1}],

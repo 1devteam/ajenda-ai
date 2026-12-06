@@ -65,14 +65,18 @@ def _completeness() -> dict:
     }
 
 
-def test_clear_means_architecture_clear_not_merge_authorized():
+def test_valid_evidence_grants_no_architecture_or_merge_authority():
     manifest = build_decision_manifest(_impact(), _proof(), _completeness())
 
-    assert manifest["decision"]["architecture_disposition"] == "clear"
-    assert manifest["decision"]["merge_authorization"] == "not-determined"
-    assert manifest["decision"]["full_ci_required"] is True
-    assert manifest["decision"]["blocking_reasons"] == []
-    assert manifest["decision"]["review_reasons"] == []
+    assert manifest["evidence"]["integrity_valid"] is True
+    assert manifest["schema_version"] == "2.0"
+    assert "decision" not in manifest
+    assert "architecture_disposition" not in manifest["evidence"]
+    assert manifest["evidence"]["evidence_only"] is True
+    assert manifest["evidence"]["merge_authorization"] == "not-determined"
+    assert manifest["evidence"]["full_ci_required"] is True
+    assert manifest["evidence"]["integrity_errors"] == []
+    assert manifest["evidence"]["review_reasons"] == []
 
 
 def test_accepts_function_layer_impact_schema_1_2():
@@ -89,7 +93,7 @@ def test_accepts_function_layer_impact_schema_1_2():
 
     manifest = build_decision_manifest(impact, _proof(), _completeness())
 
-    assert manifest["decision"]["architecture_disposition"] == "clear"
+    assert manifest["evidence"]["integrity_valid"] is True
     assert manifest["inputs"]["impact_report"]["schema_version"] == "1.2"
     assert manifest["impact"]["changed_node_ids"] == [
         "fn:backend.services.mission_composition.intent_interpreter:_classify_clause"
@@ -103,9 +107,9 @@ def test_manual_review_and_runtime_proof_require_review():
 
     manifest = build_decision_manifest(_impact(), proof, _completeness())
 
-    assert manifest["decision"]["architecture_disposition"] == "review-required"
-    assert "Review policy drift." in manifest["decision"]["review_reasons"]
-    assert "review-only gate required: live-runtime-proof" in manifest["decision"]["review_reasons"]
+    assert manifest["evidence"]["integrity_valid"] is True
+    assert "Review policy drift." in manifest["evidence"]["review_reasons"]
+    assert "review-only gate required: live-runtime-proof" in manifest["evidence"]["review_reasons"]
 
 
 def test_failed_completeness_integrity_blocks():
@@ -118,8 +122,8 @@ def test_failed_completeness_integrity_blocks():
 
     manifest = build_decision_manifest(_impact(), _proof(), completeness)
 
-    assert manifest["decision"]["architecture_disposition"] == "blocked"
-    assert "canonical graph completeness integrity failed" in manifest["decision"]["blocking_reasons"]
+    assert manifest["evidence"]["integrity_valid"] is False
+    assert "canonical graph completeness integrity failed" in manifest["evidence"]["integrity_errors"]
     assert manifest["completeness"]["missing_semantic_edge_evidence"] == ["backend/missing.py"]
 
 
@@ -129,10 +133,10 @@ def test_invalid_proof_gate_blocks_fail_closed():
 
     manifest = build_decision_manifest(_impact(), proof, _completeness())
 
-    assert manifest["decision"]["architecture_disposition"] == "blocked"
+    assert manifest["evidence"]["integrity_valid"] is False
     assert any(
         reason.startswith("proof manifest validation failed: unknown required gate")
-        for reason in manifest["decision"]["blocking_reasons"]
+        for reason in manifest["evidence"]["integrity_errors"]
     )
 
 
@@ -165,10 +169,10 @@ def test_impacted_semantic_only_and_cross_boundary_cycles_are_warnings_not_viola
 
     manifest = build_decision_manifest(impact, _proof(), completeness)
 
-    assert manifest["decision"]["architecture_disposition"] == "clear"
+    assert manifest["evidence"]["integrity_valid"] is True
     assert manifest["metrics"]["impacted_semantic_only_count"] == 1
     assert manifest["metrics"]["impacted_cross_boundary_cycle_count"] == 1
-    assert len(manifest["decision"]["warnings"]) == 2
+    assert len(manifest["evidence"]["warnings"]) == 2
 
 
 def test_input_fingerprints_are_deterministic_for_key_order():

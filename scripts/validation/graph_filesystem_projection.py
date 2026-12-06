@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
-"""Project graph-backed filesystem groupings without moving source files.
+"""Expose filesystem relationship measurements without recommending relocation.
 
-This interpreter consumes Ajenda's canonical dependency graph and emits a
-machine artifact describing where currently-flat backend/services modules have
-strong structural affinity with existing service packages.
-
-It is deliberately non-mutating:
-- no file moves
-- no import rewrites
-- no runtime authority
-- no merge authority
-
-The output is intended for an LLM or follow-on tooling to decide whether a
-bounded reorganization is worth materializing, then send the proposed delta
-back through GRAFT impact/proof analysis.
+Affinity and risk scores are source-derived weighted summaries, not architectural
+judgments. This report grants no authority and does not modify source files.
 """
 
 from __future__ import annotations
@@ -244,39 +233,6 @@ def _risk(
     }
 
 
-def _disposition(ranked: list[dict[str, Any]], risk: dict[str, Any]) -> dict[str, Any]:
-    if not ranked:
-        return {
-            "status": "retain",
-            "reason": "no_existing_package_affinity",
-            "candidate_package": None,
-        }
-    best = ranked[0]
-    second = ranked[1] if len(ranked) > 1 else None
-    margin = int(best["score"]) - int(second["score"]) if second else int(best["score"])
-    if int(best["score"]) < 6:
-        status = "retain"
-        reason = "weak_graph_affinity"
-    elif second and margin < 4:
-        status = "ambiguous"
-        reason = "competing_package_affinity"
-    elif risk["authority_sensitive"] or risk["static_cycle_ids"]:
-        status = "candidate_requires_proof"
-        reason = "graph_affinity_with_authority_or_cycle_risk"
-    else:
-        status = "move_candidate"
-        reason = "dominant_existing_package_affinity"
-    return {
-        "status": status,
-        "reason": reason,
-        "candidate_package": best["package"],
-        "candidate_score": best["score"],
-        "runner_up_package": second["package"] if second else None,
-        "runner_up_score": second["score"] if second else None,
-        "score_margin": margin,
-    }
-
-
 def build_projection(
     graph: dict[str, Any] | None = None,
     audit: dict[str, Any] | None = None,
@@ -324,7 +280,6 @@ def build_projection(
             incident=incident,
             nodes=nodes,
         )
-        disposition = _disposition(ranked, risk)
         candidates.append(
             {
                 "source": source,
@@ -334,27 +289,13 @@ def build_projection(
                 "package_affinity": ranked,
                 "affinity_evidence": affinity_evidence,
                 "risk": risk,
-                "projection": disposition,
             }
         )
 
-    package_projection: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for item in candidates:
-        package = item["projection"].get("candidate_package")
-        if package:
-            package_projection[str(package)].append(
-                {
-                    "source": item["source"],
-                    "status": item["projection"]["status"],
-                    "affinity_score": item["projection"].get("candidate_score"),
-                    "risk_score": item["risk"]["score"],
-                }
-            )
-
     return {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "artifact_kind": "graft_filesystem_projection",
-        "role": "machine_interpretation",
+        "role": "structural_evidence",
         "source_of_truth": {
             "graph_builder": "scripts/validation/build_dependency_graph.py",
             "completeness_audit": "scripts/validation/graph_completeness_audit.py",
@@ -367,7 +308,7 @@ def build_projection(
             "is_refactor_plan": False,
         },
         "scope": {
-            "candidate_surface": "backend/services/*.py",
+            "observed_surface": "backend/services/*.py",
             "anchor_surface": "backend/services/<existing-package>/**",
             "flat_service_file_count": len(candidates),
             "existing_anchor_package_count": len(packages),
@@ -380,27 +321,12 @@ def build_projection(
             "cross_boundary_edge_count": audit.get("cross_boundary_edge_count"),
             "static_cycle_count": len(audit.get("static_cycles", [])),
         },
-        "candidate_files": candidates,
-        "package_projection": {
-            package: sorted(rows, key=lambda row: (-int(row["affinity_score"] or 0), row["source"]))
-            for package, rows in sorted(package_projection.items())
-        },
-        "next_machine_step": {
-            "operation": "materialize_candidate_delta_then_rebuild_graph",
-            "required_comparison": [
-                "cross_boundary_edge_count",
-                "static_cycles",
-                "top_betweenness",
-                "top_transitive_consumers",
-                "impacted_tests",
-                "semantic_reconciliation",
-                "proof_selection",
-            ],
-            "acceptance_rule": (
-                "Do not prefer a filesystem move merely because affinity is high; "
-                "accept only when the post-move graph preserves authority semantics, "
-                "does not expand cycles, and reduces or preserves structural cost."
-            ),
+        "flat_service_files": candidates,
+        "measurement_basis": {
+            "edge_weights": dict(sorted(EDGE_WEIGHT.items())),
+            "default_edge_weight": 2,
+            "test_edge_weight": 0,
+            "scores_are_heuristic": True,
         },
     }
 
