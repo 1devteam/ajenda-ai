@@ -9,6 +9,13 @@
   tests, migrations, persisted state, and runtime artifacts, then uses the dependency graph to
   expose blast radius and proof obligations.
 
+GRAFT exposes evidence; the accountable engineer interprets it and decides the build.
+The established repository validation gates remain independent of that engineering judgment.
+Runtime applicability reports active violations, not repair authorization. Architecture
+reports validate evidence integrity, not architectural disposition. Filesystem reports expose
+weighted relationship measurements, not relocation recommendations. Architect-authored
+filesystem targets and counterfactual experiments are outside routine GRAFT operation.
+
 The names are not interchangeable. A GRAFT1st design may later be reconciled to its growing
 implementation by GRAFT+, but that reconciliation remains GRAFT+ work.
 

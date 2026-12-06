@@ -93,7 +93,7 @@ _SURFACES: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
         "scripts/validation/graph_architecture_decision.py",
         "diagnostic",
         ("blast_radius", "proof_bundles", "integrity"),
-        ("architecture_disposition", "review_reasons"),
+        ("evidence_integrity", "review_reasons", "structural_findings"),
     ),
     (
         "runtime_contract_adjudication",
@@ -161,7 +161,7 @@ _SURFACES: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     (
         "runtime_admission_integrity",
         "backend/services/mission_graph_integrity.py",
-        "read_only_admission",
+        "diagnostic",
         ("mission_instruction", "task_graph", "credential_metadata"),
         ("admission_integrity_findings",),
     ),
@@ -209,7 +209,7 @@ _SURFACES: tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...]], ...] = 
     (
         "target_filesystem_placement",
         "scripts/validation/graph_target_filesystem_placement.py",
-        "diagnostic",
+        "external_observer",
         (
             "graph",
             "centrality",

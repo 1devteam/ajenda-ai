@@ -271,7 +271,7 @@ def build_shadow(frontier_spec: dict[str, Any]) -> dict[str, Any]:
         )
 
     projection_by_source = {
-        item["source"]: item for item in filesystem.get("candidate_files", []) if isinstance(item.get("source"), str)
+        item["source"]: item for item in filesystem.get("flat_service_files", []) if isinstance(item.get("source"), str)
     }
     affinity_rows: list[list[int]] = []
     package_names = sorted(

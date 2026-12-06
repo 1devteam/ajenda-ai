@@ -46,7 +46,7 @@ jobs:
 
       - name: Build uninstantiated applicability report
         env:
-          GRAFT_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          GRAFT_SOURCE_SHA: ${{ github.sha }}
         run: |
           python scripts/validation/graph_runtime_instantiated_applicability.py \
             --output artifacts/graft-runtime-instantiated-applicability.json

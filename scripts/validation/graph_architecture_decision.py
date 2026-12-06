@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compose graph analysis artifacts into one architecture decision manifest."""
+"""Compose graph analysis artifacts into one evidence manifest."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from typing import Any
 from graph_selective_ci import build_shadow_plan
 
 SUPPORTED_INPUT_SCHEMA_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
-DECISION_SCHEMA_VERSION = "1.1"
+DECISION_SCHEMA_VERSION = "2.0"
 
 
 def _load_json_object(path: Path, *, label: str) -> dict[str, Any]:
@@ -153,28 +153,21 @@ def build_decision_manifest(
     if not isinstance(integrity, dict):
         raise RuntimeError("completeness report integrity must be an object")
 
-    blocking_reasons: list[str] = []
+    integrity_errors: list[str] = []
     review_reasons: list[str] = []
     proof_plan: dict[str, Any] | None = None
     try:
         proof_plan = build_shadow_plan(proof)
     except RuntimeError as exc:
-        blocking_reasons.append(f"proof manifest validation failed: {exc}")
+        integrity_errors.append(f"proof manifest validation failed: {exc}")
 
     if integrity.get("pass") is not True:
         blockers = integrity.get("unacknowledged_blocking_findings", [])
         suffix = f": {', '.join(str(item) for item in blockers)}" if blockers else ""
-        blocking_reasons.append(f"canonical graph completeness integrity failed{suffix}")
+        integrity_errors.append(f"canonical graph completeness integrity failed{suffix}")
 
     review_reasons.extend(manual_review)
     review_reasons.extend(f"review-only gate required: {gate}" for gate in review_gates)
-
-    if blocking_reasons:
-        disposition = "blocked"
-    elif review_reasons:
-        disposition = "review-required"
-    else:
-        disposition = "clear"
 
     context_ids = _impact_context_ids(impact)
     semantic_only = _relevant_semantic_only(completeness, context_ids)
@@ -192,11 +185,12 @@ def build_decision_manifest(
 
     return {
         "schema_version": DECISION_SCHEMA_VERSION,
-        "decision": {
-            "architecture_disposition": disposition,
+        "evidence": {
+            "evidence_only": True,
+            "integrity_valid": not integrity_errors,
             "merge_authorization": "not-determined",
             "full_ci_required": True,
-            "blocking_reasons": sorted(set(blocking_reasons)),
+            "integrity_errors": sorted(set(integrity_errors)),
             "review_reasons": sorted(set(review_reasons)),
             "warnings": sorted(set(warnings)),
         },
@@ -275,9 +269,9 @@ def build_decision_manifest(
 
 
 def _print_human(manifest: dict[str, Any]) -> None:
-    decision = manifest["decision"]
+    evidence = manifest["evidence"]
     metrics = manifest["metrics"]
-    print(f"Architecture disposition: {decision['architecture_disposition']}")
+    print(f"Evidence integrity valid: {evidence['integrity_valid']}")
     print("Merge authorization: not-determined (full CI remains authoritative)")
     print(
         "Impact: "
@@ -285,17 +279,17 @@ def _print_human(manifest: dict[str, Any]) -> None:
         f"{metrics['changed_node_count']} changed graph node(s), "
         f"{metrics['relevant_invariant_count']} relevant invariant(s)"
     )
-    for reason in decision["blocking_reasons"]:
-        print(f"BLOCK: {reason}")
-    for reason in decision["review_reasons"]:
+    for reason in evidence["integrity_errors"]:
+        print(f"INTEGRITY ERROR: {reason}")
+    for reason in evidence["review_reasons"]:
         print(f"REVIEW: {reason}")
-    for warning in decision["warnings"]:
+    for warning in evidence["warnings"]:
         print(f"WARN: {warning}")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Compose Ajenda graph artifacts into one architecture decision manifest."
+        description="Compose Ajenda graph artifacts into one evidence manifest."
     )
     parser.add_argument("--impact-report", required=True)
     parser.add_argument("--proof-manifest", required=True)
@@ -322,7 +316,7 @@ def main() -> int:
         print(rendered, end="")
     else:
         _print_human(manifest)
-    return 1 if manifest["decision"]["architecture_disposition"] == "blocked" else 0
+    return 0 if manifest["evidence"]["integrity_valid"] else 1
 
 
 if __name__ == "__main__":

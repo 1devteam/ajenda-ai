@@ -301,7 +301,7 @@ def build_placement(
 
     impact = analyze_impact(graph, sorted(moved_sources))
     proof = select_proofs(impact)
-    decision = build_decision_manifest(impact, proof, audit)
+    evidence = build_decision_manifest(impact, proof, audit)["evidence"]
 
     runtime_consumption = adjudicate_runtime_contracts_with_consumption(graph)
     runtime_selection = adjudicate_runtime_action_selection(graph)
@@ -358,7 +358,7 @@ def build_placement(
         )
 
     artifact: dict[str, Any] = {
-        "v": 1,
+        "v": 2,
         "k": "graft_target_filesystem_placement",
         "g": _sha(graph),
         "tr": _sha(target),
@@ -389,12 +389,12 @@ def build_placement(
             "bundles": [str(item.get("id")) for item in proof.get("selected_bundles", [])],
             "manual": len(proof.get("manual_review", [])),
         },
-        "decision": {
-            "d": decision.get("decision", {}).get("architecture_disposition"),
-            "full": bool(decision.get("decision", {}).get("full_ci_required")),
-            "block": len(decision.get("decision", {}).get("blocking_reasons", [])),
-            "review": len(decision.get("decision", {}).get("review_reasons", [])),
-            "warn": len(decision.get("decision", {}).get("warnings", [])),
+        "evidence": {
+            "integrity_valid": evidence["integrity_valid"],
+            "full": evidence["full_ci_required"],
+            "errors": len(evidence["integrity_errors"]),
+            "review": len(evidence["review_reasons"]),
+            "warn": len(evidence["warnings"]),
         },
         "runtime": {
             "rows": runtime_rows,
@@ -454,7 +454,7 @@ def main() -> int:
         f"tests={len(artifact['impact']['tests'])} "
         f"runtime_rows={len(artifact['runtime']['rows'])} "
         f"graft1st={artifact['g1']['s']} "
-        f"decision={artifact['decision']['d']}"
+        f"evidence_integrity={artifact['evidence']['integrity_valid']}"
     )
 
     protected_ok = all(row["ok"] and not row["routine_graft"] and not row["frontier"] for row in artifact["pf"])
