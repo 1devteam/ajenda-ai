@@ -34,19 +34,20 @@ class LocalQueueAdapter(QueueAdapter):
             self._queue.append(message)
         return QueueOperationResult(ok=True)
 
-    def enqueue_task_idempotent(
-        self, message: QueueMessage, *, idempotency_key: str
-    ) -> QueueOperationResult:
+    def enqueue_task_idempotent(self, message: QueueMessage, *, idempotency_key: str) -> QueueOperationResult:
         if not idempotency_key.strip():
             return QueueOperationResult(ok=False, reason="idempotency key must not be empty")
         key = (message.tenant_id, idempotency_key)
         with self._lock:
             if key in self._dispatch_keys:
                 return QueueOperationResult(ok=True)
-            if any(
-                queued.tenant_id == message.tenant_id and queued.task_id == message.task_id
-                for queued in self._queue
-            ) or (message.tenant_id, message.task_id) in self._claims:
+            if (
+                any(
+                    queued.tenant_id == message.tenant_id and queued.task_id == message.task_id
+                    for queued in self._queue
+                )
+                or (message.tenant_id, message.task_id) in self._claims
+            ):
                 # Adopt an already published legacy payload without duplication.
                 self._dispatch_keys.add(key)
                 return QueueOperationResult(ok=True)
@@ -57,12 +58,9 @@ class LocalQueueAdapter(QueueAdapter):
     def cancel_task(self, *, tenant_id: str, task_id: uuid.UUID) -> QueueOperationResult:
         with self._lock:
             if (tenant_id, task_id) in self._claims:
-                return QueueOperationResult(
-                    ok=False, reason="task is processing with an active owner"
-                )
+                return QueueOperationResult(ok=False, reason="task is processing with an active owner")
             self._queue = deque(
-                queued for queued in self._queue
-                if not (queued.tenant_id == tenant_id and queued.task_id == task_id)
+                queued for queued in self._queue if not (queued.tenant_id == tenant_id and queued.task_id == task_id)
             )
         return QueueOperationResult(ok=True)
 

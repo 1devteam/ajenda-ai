@@ -113,11 +113,11 @@ def test_mission_composition_has_selective_function_layer() -> None:
     interpreter_tree = ast.parse(interpreter_source.read_text(encoding="utf-8"))
     feedback_tree = ast.parse(feedback_source.read_text(encoding="utf-8"))
     wrapper = next(
-        fn for fn in interpreter_tree.body
-        if isinstance(fn, ast.FunctionDef) and fn.name == "interpret_instruction"
+        fn for fn in interpreter_tree.body if isinstance(fn, ast.FunctionDef) and fn.name == "interpret_instruction"
     )
     feedback_loop = next(
-        fn for fn in feedback_tree.body
+        fn
+        for fn in feedback_tree.body
         if isinstance(fn, ast.FunctionDef) and fn.name == "interpret_with_semantic_feedback"
     )
     assert any(

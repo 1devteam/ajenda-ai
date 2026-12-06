@@ -49,13 +49,15 @@ def test_research_report_propagates_completed_empty_identity_reason() -> None:
                 "objective": "Find Austin software companies with evidence",
                 "prospects": [],
                 "binding_required": True,
-                "valid_empty_upstream": [{
-                    "classification": "valid_empty",
-                    "source_action": "research.verify_public_candidates",
-                    "source_task_id": str(uuid.uuid4()),
-                    "reason": "all completed company pages failed verified identity requirements",
-                    "evidence_coverage": "incomplete",
-                }],
+                "valid_empty_upstream": [
+                    {
+                        "classification": "valid_empty",
+                        "source_action": "research.verify_public_candidates",
+                        "source_task_id": str(uuid.uuid4()),
+                        "reason": "all completed company pages failed verified identity requirements",
+                        "evidence_coverage": "incomplete",
+                    }
+                ],
             },
         ),
         ActionRuntimeContext(

@@ -1,4 +1,5 @@
 """Proof that durable dispatch uses original list-based, owner-safe Redis semantics."""
+
 from __future__ import annotations
 
 import uuid
@@ -49,9 +50,9 @@ def test_atomic_legacy_list_publish_and_owner_safe_cancel(queue_adapter, redis_c
 
     assert queue_adapter.cancel_task(tenant_id=another_tenant, task_id=task_id).ok
     assert queue_adapter.pending_depth(tenant_id=another_tenant) == 0
-    assert queue_adapter.enqueue_task_idempotent(
-        _message(another_tenant, uuid.uuid4()), idempotency_key=" "
-    ).ok is False
+    assert (
+        queue_adapter.enqueue_task_idempotent(_message(another_tenant, uuid.uuid4()), idempotency_key=" ").ok is False
+    )
 
 
 def test_existing_legacy_payload_is_adopted_without_duplicate(queue_adapter, redis_client) -> None:
@@ -66,9 +67,7 @@ def test_existing_legacy_payload_is_adopted_without_duplicate(queue_adapter, red
 def test_corrupt_list_prevents_unsafe_dedupe(queue_adapter, redis_client) -> None:
     tenant = str(uuid.uuid4())
     redis_client.rpush(f"ajenda:queue:{tenant}:pending", "{not-json")
-    denied = queue_adapter.enqueue_task_idempotent(
-        _message(tenant, uuid.uuid4()), idempotency_key="corrupt"
-    )
+    denied = queue_adapter.enqueue_task_idempotent(_message(tenant, uuid.uuid4()), idempotency_key="corrupt")
     assert denied.ok is False
     assert "unreadable" in (denied.reason or "")
     assert queue_adapter.pending_depth(tenant_id=tenant) == 1

@@ -29,9 +29,9 @@ from backend.domain.execution_task import ExecutionTask
 from backend.domain.tenant import Tenant
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
+from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.mission_composition.deliverable_runtime_artifacts import collect_materialized_artifacts
 from backend.services.mission_composition.proposal_store import clear_proposals_for_tests
-from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.task_dispatcher import TaskDispatcher
@@ -156,13 +156,16 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             assert launched["compile_status"] == "ready"
             assert isinstance(launched["runtime_admitted"], bool)
         setup.commit()
-        tasks = list(setup.scalars(select(ExecutionTask).where(
-            ExecutionTask.tenant_id == str(tenant_id),
-            ExecutionTask.mission_id == uuid.UUID(mission_id),
-        )).all())
+        tasks = list(
+            setup.scalars(
+                select(ExecutionTask).where(
+                    ExecutionTask.tenant_id == str(tenant_id),
+                    ExecutionTask.mission_id == uuid.UUID(mission_id),
+                )
+            ).all()
+        )
         source_task = next(
-            task for task in tasks
-            if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
+            task for task in tasks if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
         )
         task_id = source_task.id
         # The vertical's research task is externally readable even when the

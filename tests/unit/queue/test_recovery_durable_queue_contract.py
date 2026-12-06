@@ -56,7 +56,5 @@ def test_local_cancellation_cannot_override_claimed_owner_or_other_tenant() -> N
 
 def test_local_empty_idempotency_key_denied() -> None:
     queue = LocalQueueAdapter()
-    result = queue.enqueue_task_idempotent(
-        _message(tenant_id="tenant", task_id=uuid.uuid4()), idempotency_key=" "
-    )
+    result = queue.enqueue_task_idempotent(_message(tenant_id="tenant", task_id=uuid.uuid4()), idempotency_key=" ")
     assert result.ok is False
