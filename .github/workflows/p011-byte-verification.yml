@@ -1,0 +1,79 @@
+name: P011 pinned source byte verification
+on:
+  push:
+    branches: [diagnostic/p011-pinned-source-byte-verification]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify every pinned Git blob and construct reproducible corpora
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, pathlib, subprocess, tarfile, io
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          pins = {"B569": "f995ab9098b6837ac38978ffb0ae1a37a43ab9b8", "R755": "d298e9cbdf837787aa8fe91f522ee472d1331d79"}
+          expected = {"B569": ("0b48769153a44b0e69a543524c756006c301dab9", 1523), "R755": ("20e0fde7985a063ea78359395aab1d5b8aa090f3", 1565)}
+          out = pathlib.Path("p011-evidence")
+          out.mkdir()
+          summaries = {}
+          inventories = {}
+          for label, pin in pins.items():
+              tree = git("rev-parse", pin + "^{tree}").decode().strip()
+              assert tree == expected[label][0], (label, tree)
+              entries = git("ls-tree", "-r", "-z", pin).split(b"\0")
+              records = []
+              archive_path = out / (label + ".tar.gz")
+              with tarfile.open(archive_path, "w:gz", format=tarfile.PAX_FORMAT) as archive:
+                  for entry in filter(None, entries):
+                      metadata, raw_path = entry.split(b"\t", 1)
+                      mode, kind, sha = metadata.decode().split()
+                      assert kind == "blob", (label, raw_path, kind)
+                      path = raw_path.decode("utf-8")
+                      assert not path.startswith("/") and ".." not in pathlib.PurePosixPath(path).parts
+                      data = git("cat-file", "blob", sha)
+                      actual = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+                      assert actual == sha, (label, path, actual, sha)
+                      records.append({"path": path, "mode": mode, "git_blob": sha, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+                      info = tarfile.TarInfo(path)
+                      info.mode = 0o755 if mode == "100755" else 0o644
+                      info.size = len(data)
+                      archive.addfile(info, io.BytesIO(data))
+              assert len(records) == expected[label][1], (label, len(records))
+              by_path = {r["path"]: r for r in records}
+              assert len(by_path) == len(records)
+              verified = set()
+              with tarfile.open(archive_path, "r:gz") as archive:
+                  for member in archive:
+                      assert member.isfile() and member.name not in verified
+                      data = archive.extractfile(member).read()
+                      record = by_path[member.name]
+                      assert len(data) == record["size"]
+                      assert hashlib.sha256(data).hexdigest() == record["sha256"]
+                      assert hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest() == record["git_blob"]
+                      verified.add(member.name)
+              assert verified == set(by_path)
+              (out / (label + "-inventory.json")).write_text(json.dumps(records, indent=2) + "\n")
+              inventories[label] = by_path
+              summaries[label] = {"commit": pin, "tree": tree, "verified_blobs": len(records), "archive_members_reverified": len(verified), "bytes": sum(r["size"] for r in records), "archive_sha256": hashlib.sha256(archive_path.read_bytes()).hexdigest(), "missing": 0, "mismatch": 0, "excluded": 0, "nonregular_git_modes": [r["path"] for r in records if r["mode"] not in {"100644","100755"}]}
+          b, r = inventories["B569"], inventories["R755"]
+          delta = {"added": sorted(r.keys()-b.keys()), "removed": sorted(b.keys()-r.keys()), "modified": sorted(p for p in b.keys() & r.keys() if b[p]["git_blob"] != r[p]["git_blob"]), "identical": sorted(p for p in b.keys() & r.keys() if b[p]["git_blob"] == r[p]["git_blob"]), "mode_changes": sorted(p for p in b.keys() & r.keys() if b[p]["mode"] != r[p]["mode"])}
+          (out / "delta.json").write_text(json.dumps(delta, indent=2) + "\n")
+          receipt = {"corpora": summaries, "delta_counts": {k: len(v) for k,v in delta.items()}, "scope": "raw Git blob bytes; no application execution; no checkout filters; nonregular modes stored as raw blobs with mode in inventory"}
+          (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print("P011_BYTE_RECEIPT " + json.dumps(receipt, sort_keys=True))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p011-verified-source-corpora
+          path: p011-evidence/
+          retention-days: 90
+          if-no-files-found: error
