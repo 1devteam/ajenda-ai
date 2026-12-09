@@ -270,7 +270,8 @@ class OidcLoginService:
             # do not force a second, undeliverable email-code step.
             now = datetime.now(tz=UTC)
             self._members.activate_member(member, verified_at=now)
-            activate_tenant_session(self._session, str(member.tenant_id))
+
+        activate_tenant_session(self._session, str(member.tenant_id))
 
         tenant = self._tenants.get(member.tenant_id)
         if tenant is None or tenant.is_deleted() or tenant.is_suspended():

@@ -1,0 +1,74 @@
+# H052 corrective implementation record
+
+Base: `bb2f4ad36bdeb542ab9b8357b8dbdeffad21bb6a`, tree
+`b08f2e38e7a59931c309d20d0968c7d368d978c4`, branch `advancement/e01-security`.
+Initial checkout clean. H051 qualification is retained, not rerun as discovery.
+No operational database changes, pushes, deployments or historical migration edits authorized.
+
+## UPG/LAP: OIDC tenant activation
+
+Responsibility: `OidcLoginService.complete_login` verifies provider identity, resolves
+membership and issues the customer session with a durable audit event. Existing
+`activate_tenant_session` owns transaction-local tenant context.
+Source finding: activation was inside the pending-verification branch; active
+members skipped it. Membership linking/activation mutate ORM state; audit append
+flushes the session. Context must therefore be established after identity/member
+resolution and subject consistency validation, before tenant lookup/session/audit.
+Dependencies: member, tenant, auth-session and audit repositories; ID token
+validator; tenant session utility; OIDC routes and integration tests.
+Pitfalls: wrong subject, absent membership, pending/active/linked members, tenant
+unavailable, context failure, stale transaction and audit flush failure.
+Invariants: no issuance without successful context activation; context derives
+from resolved membership; existing authentication rejection paths remain intact.
+Proof: regression matrix for active/pending and linked/unlinked members with
+ordering assertions, failure injection, existing auth suites and isolated PG proof.
+No new authentication or authorization owner is introduced.
+
+## UPG/LAP: migration graph scanner
+
+Responsibility: existing semantic inventory reports forward migration RLS state;
+it does not authorize runtime work. Source finding: whole-file regex scans include
+downgrade bodies, only match unqualified tables, accumulate policies without
+removal, and require admin_bypass for completeness.
+Dependencies: graph builder, impact/proof selection, semantic hardening tests,
+all historical migrations and architecture graph artifact.
+Pitfalls: SQL operation order, quoted/schema-qualified identifiers, loop templates,
+helper functions, policy removal/recreation, downgrade-only strings and comments.
+Invariants: forward state excludes downgrade effects; removals change final state;
+public-qualified names map to existing table nodes; tenant RLS completeness never
+requires an administrative bypass. Static inventory is not database execution proof.
+Proof: synthetic migration fixtures testing opposing upgrade/downgrade behavior,
+ordered policy removal, qualified relations and the repository graph gates.
+
+Initial GRAFT graph: 1703 nodes, 4922 edges. Explicit seeds: OIDC service and
+semantic inventory scanner; no unmapped files, 32 impacted tests, three relevant
+invariants. Raw analysis: `/tmp/h052-impact-initial.json` and
+`/tmp/h052-proof-initial.json`. Graph selections include optional live-provider
+suites; these do not substitute for isolated database security proof.
+
+## First implementation unit: qualification
+
+- OIDC context now activates for every resolved, subject-consistent member before
+  tenant lookup, session issuance and audit append. Pending activation is preserved.
+- Scanner consumes upgrade SQL in source order, resolves literal loop/helper
+  arguments, normalizes public-qualified identifiers, handles policy removal and
+  RLS disabling/unforcing. It excludes downgrade-only changes. Administrative
+  bypass is no longer a completeness requirement.
+- `python -m pytest tests/unit/services/test_oidc_login_service.py tests/unit/services/test_oidc_refresh_single_use.py tests/unit/auth/test_oidc_flow_contract.py tests/contract/api/test_oidc_auth_routes.py tests/unit/validation/test_graph_semantic_hardening.py -q`: **35 passed**, exit 0; no skips.
+- `python -m pytest tests/integration/auth/test_oidc_login_service_real.py -q -ra`:
+  **5 passed**, exit 0; isolated PostgreSQL 16 Alpine and Redis 7 Alpine via
+  testcontainers. This fixture uses an elevated test role and does NOT prove
+  restricted-role RLS enforcement. Provider token exchange/validation are mocked.
+- Targeted Ruff check passed; modified Python files formatted.
+- Graph rebuild: 1703 nodes, 4924 edges. `graph_completeness_audit.py`: integrity
+  PASS, 21 semantic findings (existing findings remain visible).
+- Initial focused run failed on the pending-member test's MagicMock `session.info`
+  masquerading as an existing tenant binding. Corrected the fixture to use the
+  empty dictionary of a fresh SQLAlchemy Session; production binding checks remain.
+- Raw local outputs: `/tmp/h052-focused.log`, `/tmp/h052-oidc-integration.log`,
+  `/tmp/h052-graph-build.log`, `/tmp/h052-graph-audit.log`.
+
+Remaining: forward isolation migration; controlled provisioning and historical
+backfill prerequisites; consumer-derived process ACLs; restricted-role consumer
+qualification; deployment credential separation; full required local gates.
+This record does not claim H052 completion.

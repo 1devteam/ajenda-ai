@@ -18,9 +18,24 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-_RLS_ENABLE_RE = re.compile(r"ALTER\s+TABLE\s+([A-Za-z0-9_]+)\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY", re.I)
-_RLS_FORCE_RE = re.compile(r"ALTER\s+TABLE\s+([A-Za-z0-9_]+)\s+FORCE\s+ROW\s+LEVEL\s+SECURITY", re.I)
-_POLICY_RE = re.compile(r"CREATE\s+POLICY\s+([A-Za-z0-9_]+)\s+ON\s+([A-Za-z0-9_]+)", re.I)
+_IDENTIFIER = r'(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
+_RELATION = rf"{_IDENTIFIER}(?:\s*\.\s*{_IDENTIFIER})?"
+_RLS_RE = re.compile(
+    rf"ALTER\s+TABLE\s+(?:ONLY\s+)?({_RELATION})\s+(ENABLE|DISABLE|FORCE|NO\s+FORCE)"
+    r"\s+ROW\s+LEVEL\s+SECURITY",
+    re.I,
+)
+_POLICY_RE = re.compile(
+    rf"(CREATE|DROP)\s+POLICY\s+(?:IF\s+EXISTS\s+)?({_IDENTIFIER})\s+ON\s+({_RELATION})",
+    re.I,
+)
+
+
+def _relation_name(value: str) -> str:
+    parts = [part.strip().strip('"') for part in value.split(".")]
+    return parts[-1] if len(parts) == 1 or parts[0] == "public" else ".".join(parts)
+
+
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "request", "head", "options"})
 _NETWORK_LIBRARIES = frozenset({"httpx", "requests", "smtplib"})
 
@@ -86,61 +101,104 @@ def _joined_string_template(node: ast.JoinedStr) -> str:
     return "".join(parts)
 
 
-def _rendered_strings(node: ast.AST) -> list[str]:
-    strings: list[str] = []
-    for item in ast.walk(node):
-        if isinstance(item, ast.Constant) and isinstance(item.value, str):
-            strings.append(item.value)
-        elif isinstance(item, ast.JoinedStr):
-            strings.append(_joined_string_template(item))
-    return strings
-
-
 def _record_rls_sql(
     sql: str,
     *,
     enabled: set[str],
     forced: set[str],
     policies: dict[str, set[str]],
-) -> None:
-    enabled.update(match.group(1) for match in _RLS_ENABLE_RE.finditer(sql))
-    forced.update(match.group(1) for match in _RLS_FORCE_RE.finditer(sql))
-    for match in _POLICY_RE.finditer(sql):
-        policies[match.group(2)].add(match.group(1))
+) -> set[str]:
+    # Preserve statement order, including DROP then CREATE in the same SQL string.
+    touched: set[str] = set()
+    matches = [(m.start(), "rls", m) for m in _RLS_RE.finditer(sql)]
+    matches += [(m.start(), "policy", m) for m in _POLICY_RE.finditer(sql)]
+    for _, kind, match in sorted(matches, key=lambda item: item[0]):
+        if kind == "rls":
+            table = _relation_name(match.group(1))
+            action = " ".join(match.group(2).upper().split())
+            target = enabled if action in {"ENABLE", "DISABLE"} else forced
+            if action in {"ENABLE", "FORCE"}:
+                target.add(table)
+            else:
+                target.discard(table)
+        else:
+            table = _relation_name(match.group(3))
+            policy = match.group(2).strip('"')
+            if match.group(1).upper() == "CREATE":
+                policies[table].add(policy)
+            else:
+                policies[table].discard(policy)
+        touched.add(table)
+    return touched
 
 
-def _loop_values(loop: ast.For, named_sequences: dict[str, tuple[str, ...]]) -> tuple[str, ...] | None:
-    if isinstance(loop.iter, ast.Name):
-        return named_sequences.get(loop.iter.id)
-    return _literal_string_sequence(loop.iter)
+def _forward_sql(tree: ast.Module) -> list[str]:
+    """Resolve literal SQL on the upgrade path without executing migration code.
 
+    Supports the repository's literal collections and local SQL helper calls.
+    Dynamic database-driven SQL remains outside this static proof surface.
+    """
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    sequences = _named_string_sequences(
+        ast.Module(body=[node for node in tree.body if not isinstance(node, ast.FunctionDef)], type_ignores=[])
+    )
+    result: list[str] = []
 
-def _record_loop_rls(
-    tree: ast.Module,
-    named_sequences: dict[str, tuple[str, ...]],
-    *,
-    enabled: set[str],
-    forced: set[str],
-    policies: dict[str, set[str]],
-) -> None:
-    """Resolve RLS SQL emitted from loops over literal/named table collections."""
-    for loop in (item for item in ast.walk(tree) if isinstance(item, ast.For)):
-        if not isinstance(loop.target, ast.Name):
-            continue
-        tables = _loop_values(loop, named_sequences)
-        if not tables:
-            continue
-        marker = "{" + loop.target.id + "}"
-        for template in _rendered_strings(loop):
-            if marker not in template:
-                continue
-            for table in tables:
-                _record_rls_sql(
-                    template.replace(marker, table),
-                    enabled=enabled,
-                    forced=forced,
-                    policies=policies,
-                )
+    def render(node: ast.AST, values: dict[str, str]) -> str | None:
+        if isinstance(node, ast.Name):
+            return values.get(node.id)
+        if isinstance(node, ast.JoinedStr):
+            template = _joined_string_template(node)
+            for key, value in values.items():
+                template = template.replace("{" + key + "}", value)
+            return template
+        return _literal_string(node)
+
+    def visit(node: ast.AST, values: dict[str, str], stack: tuple[str, ...]) -> None:
+        if isinstance(node, ast.FunctionDef):
+            return
+        if isinstance(node, ast.For) and isinstance(node.target, ast.Name):
+            items = (
+                sequences.get(node.iter.id) if isinstance(node.iter, ast.Name) else _literal_string_sequence(node.iter)
+            )
+            if items:
+                for value in items:
+                    for statement in node.body:
+                        visit(statement, {**values, node.target.id: value}, stack)
+                return
+        if isinstance(node, ast.Call):
+            name = _call_name(node.func) or ""
+            if name in functions and name not in stack and name != "downgrade":
+                function = functions[name]
+                bindings = dict(values)
+                for parameter, argument in zip(function.args.args, node.args, strict=False):
+                    value = render(argument, values)
+                    if value is not None:
+                        bindings[parameter.arg] = value
+                for keyword in node.keywords:
+                    value = render(keyword.value, values)
+                    if keyword.arg and value is not None:
+                        bindings[keyword.arg] = value
+                for statement in function.body:
+                    visit(statement, bindings, (*stack, name))
+                return
+            if name.endswith(".execute") and node.args:
+                argument = node.args[0]
+                if isinstance(argument, ast.Call) and argument.args:
+                    argument = argument.args[0]
+                sql = render(argument, values)
+                if sql is not None:
+                    result.append(sql)
+                return
+        for child in ast.iter_child_nodes(node):
+            visit(child, values, stack)
+
+    upgrade = functions.get("upgrade")
+    if upgrade:
+        sequences.update(_named_string_sequences(ast.Module(body=upgrade.body, type_ignores=[])))
+        for statement in upgrade.body:
+            visit(statement, {}, ("upgrade",))
+    return result
 
 
 def _migration_table_changes(tree: ast.Module) -> dict[str, set[str]]:
@@ -193,30 +251,15 @@ def _migration_inventory(repo_root: Path) -> dict[str, Any]:
         except SyntaxError:
             continue
 
-        table_changes = _migration_table_changes(tree)
-        migration_enabled: set[str] = set()
-        migration_forced: set[str] = set()
-        migration_policies: dict[str, set[str]] = defaultdict(set)
-        _record_rls_sql(
-            text,
-            enabled=migration_enabled,
-            forced=migration_forced,
-            policies=migration_policies,
+        forward = ast.Module(
+            body=[node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "upgrade"],
+            type_ignores=[],
         )
-        _record_loop_rls(
-            tree,
-            _named_string_sequences(tree),
-            enabled=migration_enabled,
-            forced=migration_forced,
-            policies=migration_policies,
-        )
+        table_changes = _migration_table_changes(forward)
+        rls_tables: set[str] = set()
+        for sql in _forward_sql(tree):
+            rls_tables.update(_record_rls_sql(sql, enabled=enabled, forced=forced, policies=policies))
 
-        enabled.update(migration_enabled)
-        forced.update(migration_forced)
-        for table, policy_names in migration_policies.items():
-            policies[table].update(policy_names)
-
-        rls_tables = migration_enabled | migration_forced | set(migration_policies)
         migration_tables = set(table_changes) | rls_tables
         migrations.append({"source": rel, "tables": sorted(migration_tables)})
         for table in migration_tables:
@@ -276,8 +319,7 @@ def _rls_semantics(
         tenant_policies = [name for name in policy_names if name != "admin_bypass"]
         rls_enabled = table in inventory["enabled"]
         rls_forced = table in inventory["forced"]
-        has_admin_bypass = "admin_bypass" in policy_names
-        rls_complete = bool(rls_enabled and rls_forced and tenant_policies and has_admin_bypass)
+        rls_complete = bool(rls_enabled and rls_forced and tenant_policies)
         exempt_reason = exemptions.get(table)
 
         node: dict[str, Any] = {
@@ -330,8 +372,6 @@ def _rls_semantics(
             missing.append("FORCE ROW LEVEL SECURITY")
         if not tenant_policies:
             missing.append("tenant isolation policy")
-        if not has_admin_bypass:
-            missing.append("admin_bypass policy")
         findings.append(
             {
                 "id": f"rls-missing:{table}",

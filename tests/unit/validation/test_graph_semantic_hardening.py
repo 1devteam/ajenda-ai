@@ -174,3 +174,54 @@ def test_rls_only_migration_change_reaches_existing_tables_and_tenant_invariant(
     for table in ("tenant_usage", "webhook_endpoints", "webhook_deliveries"):
         assert f"db:table:{table}" in changed_ids
     assert "tenant-isolation" in invariant_ids
+
+
+def test_forward_migrations_apply_qualified_policy_removal_in_order(tmp_path: Path) -> None:
+    from graph_semantic_inventory import _migration_inventory, _rls_semantics
+
+    migrations = tmp_path / "alembic" / "versions"
+    migrations.mkdir(parents=True)
+    (migrations / "0001.py").write_text("""
+_TABLES = ("events",)
+def upgrade():
+    op.create_table("events", sa.Column("tenant_id", sa.Text()))
+    for table in _TABLES:
+        op.execute(f'ALTER TABLE public.{table} ENABLE ROW LEVEL SECURITY')
+        op.execute(f'ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY')
+        op.execute(f'CREATE POLICY tenant_isolation ON public.{table} USING (true)')
+        op.execute(f'CREATE POLICY admin_bypass ON public.{table} USING (true)')
+def downgrade():
+    op.execute('ALTER TABLE public.events DISABLE ROW LEVEL SECURITY')
+    op.execute('DROP POLICY tenant_isolation ON public.events')
+    op.create_table("downgrade_only", sa.Column("tenant_id", sa.Text()))
+""")
+    (migrations / "0002.py").write_text("""
+def remove_policy(table, policy):
+    op.execute(f'DROP POLICY IF EXISTS {policy} ON public.{table}')
+def upgrade():
+    remove_policy("events", "admin_bypass")
+    op.execute('DROP POLICY tenant_isolation ON "public"."events"; CREATE POLICY tenant_isolation ON public.events USING (true)')
+def downgrade():
+    op.execute('CREATE POLICY admin_bypass ON public.events USING (true)')
+""")
+    inventory = _migration_inventory(tmp_path)
+    assert inventory["enabled"] == {"events"}
+    assert inventory["forced"] == {"events"}
+    assert inventory["policies"]["events"] == {"tenant_isolation"}
+    assert "downgrade_only" not in inventory["columns"]
+    nodes, _, findings = _rls_semantics(tmp_path, {})
+    assert next(node for node in nodes if node["id"] == "db:table:events")["rls_complete"]
+    assert not findings
+    (migrations / "0003.py").write_text("""
+def upgrade():
+    op.execute('DROP POLICY tenant_isolation ON public.events')
+    op.execute('ALTER TABLE public.events NO FORCE ROW LEVEL SECURITY')
+def downgrade():
+    op.execute('CREATE POLICY tenant_isolation ON public.events USING (true)')
+    op.execute('ALTER TABLE public.events FORCE ROW LEVEL SECURITY')
+""")
+    inventory = _migration_inventory(tmp_path)
+    assert inventory["policies"]["events"] == set()
+    assert inventory["forced"] == set()
+    _, _, findings = _rls_semantics(tmp_path, {})
+    assert findings[0]["details"]["missing"] == ["FORCE ROW LEVEL SECURITY", "tenant isolation policy"]

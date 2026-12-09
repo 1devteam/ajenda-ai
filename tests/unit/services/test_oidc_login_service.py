@@ -76,6 +76,7 @@ def test_public_config_disabled_when_login_not_ready() -> None:
 
 def test_start_login_returns_authorization_url() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     service = OidcLoginService(db, settings=_settings())
     metadata = SimpleNamespace(
         authorization_endpoint="https://idp.example.com/authorize",
@@ -108,10 +109,16 @@ def test_start_login_returns_authorization_url() -> None:
     assert "code_challenge=" in result.authorization_url
 
 
-def test_complete_login_links_member_and_issues_session() -> None:
+@pytest.mark.parametrize("status", ["active", "pending_verification"])
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("context_failure", [False, True])
+def test_complete_login_links_member_and_issues_session(status: str, linked: bool, context_failure: bool) -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     tenant_id = uuid.uuid4()
     member = _member(tenant_id=tenant_id)
+    member.status = status
+    member.external_subject_id = "sub-123" if linked else None
     intent = SimpleNamespace(
         id=uuid.uuid4(),
         code_challenge=base64.urlsafe_b64encode(hashlib.sha256(b"verifier-123456789012345678901234567890").digest())
@@ -142,7 +149,23 @@ def test_complete_login_links_member_and_issues_session() -> None:
     )
     claims = IdTokenClaims(sub="sub-123", email="owner@example.com", email_verified=True, nonce="nonce-1")
 
+    context_active = False
+
+    def activate(session: Session, selected_tenant: str) -> None:
+        nonlocal context_active
+        assert session is db
+        assert selected_tenant == str(tenant_id)
+        if context_failure:
+            raise RuntimeError("tenant context unavailable")
+        context_active = True
+
+    def require_context(*_args: object, **_kwargs: object) -> None:
+        assert context_active, "session/audit persistence requires tenant context"
+
+    service._sessions.create.side_effect = require_context
+    service._audit.append.side_effect = require_context
     with (
+        patch("backend.services.oidc_login_service.activate_tenant_session", side_effect=activate),
         patch.object(service, "_discovery", return_value=SimpleNamespace(get_metadata=lambda: metadata)),
         patch.object(service, "_exchange_code", return_value={"id_token": "id-token"}),
         patch.object(service, "_id_token_validator", return_value=SimpleNamespace(validate=lambda *_a, **_k: claims)),
@@ -150,6 +173,19 @@ def test_complete_login_links_member_and_issues_session() -> None:
         patch.object(service._abuse, "check_callback_email"),
         patch.object(service._abuse, "record"),
     ):
+        if context_failure:
+            with pytest.raises(RuntimeError, match="tenant context unavailable"):
+                service.complete_login(
+                    login_intent_id=str(intent.id),
+                    code="auth-code",
+                    code_verifier="verifier-123456789012345678901234567890",
+                    redirect_uri="http://localhost:8080/auth/callback",
+                    client_ip_hash="ip-hash",
+                )
+            service._sessions.create.assert_not_called()
+            service._audit.append.assert_not_called()
+            service._intents.consume.assert_not_called()
+            return
         result = service.complete_login(
             login_intent_id=str(intent.id),
             code="auth-code",
@@ -161,12 +197,14 @@ def test_complete_login_links_member_and_issues_session() -> None:
     assert result.tenant_id == str(tenant_id)
     assert result.access_token
     assert result.refresh_token
-    service._members.link_external_subject.assert_called_once()  # type: ignore[attr-defined]
+    assert service._members.link_external_subject.call_count == (0 if linked else 1)
+    service._audit.append.assert_called_once()
     service._sessions.create.assert_called_once()  # type: ignore[attr-defined]
 
 
 def test_complete_login_rejects_invalid_pkce() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     service = OidcLoginService(db, settings=_settings())
     intent = SimpleNamespace(
         id=uuid.uuid4(),
@@ -195,6 +233,7 @@ def test_complete_login_rejects_invalid_pkce() -> None:
 
 def test_complete_login_fails_when_no_membership() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     service = OidcLoginService(db, settings=_settings())
     intent = SimpleNamespace(
         id=uuid.uuid4(),
@@ -257,6 +296,7 @@ def test_start_login_rejects_invalid_code_challenge() -> None:
 
 def test_complete_login_rejects_redirect_uri_mismatch() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     service = OidcLoginService(db, settings=_settings())
     intent = SimpleNamespace(
         id=uuid.uuid4(),
@@ -287,6 +327,7 @@ def test_complete_login_rejects_redirect_uri_mismatch() -> None:
 
 def test_complete_login_rejects_client_ip_mismatch() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     service = OidcLoginService(db, settings=_settings())
     intent = SimpleNamespace(
         id=uuid.uuid4(),
@@ -317,6 +358,7 @@ def test_complete_login_rejects_client_ip_mismatch() -> None:
 
 def test_complete_login_activates_pending_member_after_verified_oidc_identity() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     tenant_id = uuid.uuid4()
     pending = _member(tenant_id=tenant_id)
     pending.status = "pending_verification"  # type: ignore[attr-defined]
@@ -359,6 +401,7 @@ def test_complete_login_activates_pending_member_after_verified_oidc_identity() 
 
 def test_complete_login_returns_multiple_tenant_choices() -> None:
     db = MagicMock(spec=Session)
+    db.info = {}
     tenant_a = uuid.uuid4()
     tenant_b = uuid.uuid4()
     member_a = _member(tenant_id=tenant_a, email="owner@example.com")
