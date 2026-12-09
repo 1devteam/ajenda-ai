@@ -1,0 +1,51 @@
+I001 [*] Import block is un-sorted or un-formatted
+  --> backend/api/routes/operations.py:1:1
+   |
+ 1 | / from __future__ import annotations
+ 2 | |
+ 3 | | import uuid as _uuid
+ 4 | | from uuid import UUID
+ 5 | |
+ 6 | | from fastapi import APIRouter, Depends, HTTPException, Request
+ 7 | | from sqlalchemy.orm import Session
+ 8 | |
+ 9 | | from backend.api.errors import authentication_required_http
+10 | | from backend.api.routes._authorization import require_platform_permission, require_route_permission
+11 | | from backend.app.dependencies.db import get_database_runtime, get_db_session, get_request_tenant_id, get_tenant_db_session
+12 | | from backend.app.dependencies.services import get_queue_adapter
+13 | | from backend.auth.permissions import Permission
+14 | | from backend.db.tenant_session import bind_tenant_session
+15 | | from backend.queue.base import QueueAdapter
+16 | | from backend.services.operations_service import OperationsService
+   | |_________________________________________________________________^
+17 |
+18 |   router = APIRouter(prefix="/operations", tags=["operations"])
+   |
+help: Organize imports
+
+I001 [*] Import block is un-sorted or un-formatted
+  --> tests/unit/api/test_admin_approve_review.py:11:1
+   |
+ 9 |   """
+10 |
+11 | / from __future__ import annotations
+12 | |
+13 | | import uuid
+14 | | from types import SimpleNamespace
+15 | | from unittest.mock import MagicMock, patch
+16 | |
+17 | | import pytest
+18 | | from fastapi import FastAPI, Request
+19 | | from fastapi.testclient import TestClient
+20 | |
+21 | | from backend.api.routes import admin as admin_module
+22 | | from backend.app.dependencies.db import get_db_session
+23 | | from backend.app.dependencies.services import get_queue_adapter
+   | |_______________________________________________________________^
+24 |
+25 |   @pytest.fixture(autouse=True)
+   |
+help: Organize imports
+
+Found 2 errors.
+[*] 2 fixable with the `--fix` option.

@@ -1,0 +1,13 @@
+ERROR tests/unit/observability/test_platform_metrics_scope.py::test_platform_metrics_count_every_registered_tenant_once
+ERROR tests/unit/observability/test_platform_metrics_scope.py::test_partial_metrics_collection_failure_never_exports_partial_counts
+FAILED tests/contract/api/test_health_route.py::test_health_route_returns_ok
+FAILED tests/contract/api/test_health_route.py::test_system_health_is_deprecated_alias_of_root_health
+FAILED tests/contract/api/test_health_route.py::test_root_readiness_dependency_failure
+FAILED tests/contract/api/test_health_route.py::test_root_readiness_sanitizes_exception
+FAILED tests/contract/api/test_health_route.py::test_health_does_not_update_readiness_metrics
+FAILED tests/contract/api/test_health_route.py::test_root_and_system_readiness_share_normalized_contract
+FAILED tests/contract/api/test_health_route.py::test_root_and_system_readiness_share_degraded_contract[False-True-DATABASE_UNAVAILABLE-expected_dependencies0]
+FAILED tests/contract/api/test_health_route.py::test_root_and_system_readiness_share_degraded_contract[True-False-QUEUE_UNAVAILABLE-expected_dependencies1]
+FAILED tests/contract/api/test_health_route.py::test_root_and_system_readiness_share_degraded_contract[False-False-DEPENDENCY_UNAVAILABLE-expected_dependencies2]
+FAILED tests/contract/api/test_system_status_routes.py::test_metrics_exposes_readiness_dependency_status_after_readiness_check
+===== 10 failed, 3328 passed, 1 deselected, 2 errors in 362.66s (0:06:02) ======

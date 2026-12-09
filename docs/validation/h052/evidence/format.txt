@@ -1,0 +1,16 @@
+Would reformat: backend/api/routes/operations.py
+Would reformat: backend/db/session.py
+Would reformat: backend/db/vector_schema.py
+Would reformat: tests/deployment/test_docker_entrypoint_contract.py
+Would reformat: tests/integration/db/test_connected_database_role_authority_real.py
+Would reformat: tests/integration/db/test_vector_policy_isolation_real.py
+Would reformat: tests/integration/runtime/test_mixed_tenant_selective_recovery_real.py
+Would reformat: tests/unit/api/test_admin_approve_review.py
+Would reformat: tests/unit/api/test_operations_platform_authority.py
+Would reformat: tests/unit/db/test_database_role_authority.py
+Would reformat: tests/unit/db/test_vector_schema_readiness.py
+Would reformat: tests/unit/middleware/test_auth_context.py
+Would reformat: tests/unit/observability/test_platform_metrics_scope.py
+Would reformat: tests/unit/operations/test_operations_recovery_attribution.py
+Would reformat: tests/unit/workers/test_runtime_tenant_session_binding.py
+15 files would be reformatted, 1053 files already formatted

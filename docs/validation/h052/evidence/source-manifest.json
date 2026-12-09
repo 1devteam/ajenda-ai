@@ -1,0 +1,12 @@
+{
+  "source_commit": "1f3a7d1063bcdf0883cfa0b02ffb6d998cf71708",
+  "source_sha256": {
+    "backend/services/oidc_login_service.py": "fa6d5c125b53371c41c2153cb3e1641d0c372a7e81c8b17457b70e4c151f577c",
+    "scripts/validation/graph_semantic_inventory.py": "2c397c97d33782d48e1a2bc9bc05227a2acf14b89f2a240028fe1dec022b1802",
+    "tests/unit/services/test_oidc_login_service.py": "6db4d1e1d09714d5f28ae53e04b8e0d1f1bb6ce7e974740d64fe7ac6dce8bf16",
+    "tests/unit/validation/test_graph_semantic_hardening.py": "cefd5cc416058d8a2999b8c3eb54b044de830600c2f357112b218ce69f19613e",
+    "tests/integration/auth/test_oidc_tenant_context_real.py": "e95d335705026d765bff358512de17277610be19a33c224554f724ceca28e60e"
+  },
+  "full_nonintegration_log_sha256": "c3ab04cdee2478252c5882213d449381091a9af288a17bd7be763ae8d356be60",
+  "status": "partial implementation; H052 incomplete"
+}

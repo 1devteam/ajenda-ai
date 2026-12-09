@@ -98,7 +98,7 @@ OIDC correction, not proof that migration 0051 or production grants exist.
   `graft_plus_graft1st_reconciliation_check.py`: PASS.
 - Full Ruff lint: FAIL, two import-order findings in unchanged
   `backend/api/routes/operations.py` and `tests/unit/api/test_admin_approve_review.py`.
-- Full Ruff format check: FAIL, 15 unchanged files listed in `evidence/format.log`.
+- Full Ruff format check: FAIL, 15 unchanged files listed in `evidence/format.txt`.
 - `graft_plus_gate.py --base-ref bb2f4ad3 --head-ref HEAD --skip-graph-tests
   --output /tmp/h052-graft-gate.json`: 7/8 steps passed. Graph-validator tests are
   included in the full nonintegration suite, so this wrapper did not repeat them.
@@ -116,3 +116,31 @@ OIDC correction, not proof that migration 0051 or production grants exist.
 Raw qualification outputs are preserved under `evidence/`. The H051 checkpoint
 remains an ancestor; its reported workstation qualification is not invalidated or
 relabelled by this environment's separate gate results.
+
+
+## Final recorded qualification state for the completed unit
+
+`python -m pytest tests/unit/ tests/contract/ tests/deployment/ -m 'not integration' -o addopts='-ra'`:
+**3328 passed, 10 failed, 2 setup errors, 1 deselected, zero skipped**, 362.66s,
+exit 1. Ten health/system contract cases fail at the unchanged vector-readiness
+startup assertion; two metrics setup errors are the UUID/SQLite incompatibility
+above. Full raw output remains `/tmp/h052-nonintegration.log`; its failure summary
+and raw-output SHA-256 are committed. No dependency credentials or operational
+configuration were changed to force these gates green.
+
+Local implementation commits: `81479a9a` (OIDC and scanner), `1f3a7d10`
+(restricted-login integration proof and qualification record). This unit changes
+only the established OIDC orchestration and GRAFT scanner; it introduces no new
+runtime owner or authorization path. Tests and evidence are listed above.
+
+**H052 is incomplete.** No forward primary isolation migration, production role
+provisioning, process privilege matrix, or deployment credential split has been
+implemented. Historical role creation and cross-tenant migration 0031 backfill
+remain unresolved prerequisites. Clean/populated migration paths, orphan
+visibility, API/worker/Assurance/migrator production ACLs, remaining restricted
+consumers, migration round trips and separated deployment contracts remain
+unqualified. The recorded isolated audit policy belongs only to the test fixture
+and must not be mistaken for deployed migration behavior.
+
+No push, deployment, operational database change, PR569 change, new checkout,
+or historical migration modification was performed. H051 remains in ancestry.

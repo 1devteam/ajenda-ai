@@ -1,0 +1,2 @@
+pyproject.toml: note: unused section(s): module = ['ddgs', 'ddgs.*', 'duckduckgo_search', 'duckduckgo_search.*']
+Success: no issues found in 448 source files

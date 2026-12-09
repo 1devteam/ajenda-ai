@@ -1,0 +1,11 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-9.0.3, pluggy-1.6.0
+rootdir: /home/inmoa/projects/ajenda-advance
+configfile: pyproject.toml
+plugins: timeout-2.4.0, anyio-4.12.1, asyncio-1.3.0, langsmith-0.3.45, cov-7.1.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 4 items
+
+tests/integration/auth/test_oidc_tenant_context_real.py ....             [100%]
+
+============================== 4 passed in 13.26s ==============================
