@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import event
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.db.tenant_session import activate_tenant_session
+from backend.db.tenant_session import activate_tenant_session, bind_tenant_session
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
 from backend.queue.base import QueueAdapter, QueueMessage, QueueOperationResult
@@ -69,7 +69,7 @@ def _publish_committed_dispatches(session: Session) -> None:
     for intent in intents:
         fresh = factory()
         try:
-            activate_tenant_session(fresh, intent.tenant_id)
+            bind_tenant_session(fresh, intent.tenant_id)
             dispatch = fresh.get(RuntimeQueueDispatch, intent.dispatch_id)
             if dispatch is None or dispatch.tenant_id != intent.tenant_id or dispatch.status != "pending":
                 fresh.rollback()
@@ -211,7 +211,7 @@ class RuntimeQueueDispatchService:
         now = datetime.now(UTC)
         published = retried = 0
         self._activate_tenant_scope()
-        for dispatch in self._dispatches.list_due_pending(now=now, limit=limit):
+        for dispatch in self._dispatches.list_due_pending(now=now, limit=limit, tenant_id=self._tenant_id):
             self._activate_tenant_scope()
             task = self._session.get(ExecutionTask, dispatch.task_id)
             if task is None or task.tenant_id != dispatch.tenant_id or task.status != "queued":
@@ -239,7 +239,7 @@ class RuntimeQueueDispatchService:
         cleaned = failed = 0
         now = datetime.now(UTC)
         self._activate_tenant_scope()
-        for dispatch in self._dispatches.list_cancelled_for_cleanup(now=now, limit=limit):
+        for dispatch in self._dispatches.list_cancelled_for_cleanup(now=now, limit=limit, tenant_id=self._tenant_id):
             self._activate_tenant_scope()
             result = self._queue.cancel_task(tenant_id=dispatch.tenant_id, task_id=dispatch.task_id)
             if result.ok:

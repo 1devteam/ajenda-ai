@@ -14,12 +14,20 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from backend.api.routes import admin as admin_module
 from backend.app.dependencies.db import get_db_session
 from backend.app.dependencies.services import get_queue_adapter
+
+@pytest.fixture(autouse=True)
+def mock_session_events():
+    # Mock only SQLAlchemy event transport; exercise the real tenant binding.
+    with patch("backend.db.tenant_session.event.listen"):
+        yield
+
 
 APPROVAL_BODY = {"approval_expires_at": "2099-01-01T00:00:00Z"}
 
@@ -31,6 +39,12 @@ APPROVAL_BODY = {"approval_expires_at": "2099-01-01T00:00:00Z"}
 def _build_admin_app(*, is_admin: bool = True) -> tuple[FastAPI, MagicMock, MagicMock]:
     """Return (app, mock_db_session, mock_queue) with dependencies wired."""
     mock_db = MagicMock()
+    mock_db.info = {}
+    mock_db.in_transaction.return_value = False
+    mock_db.identity_map = {}
+    mock_db.new = set()
+    mock_db.dirty = set()
+    mock_db.deleted = set()
     mock_queue = MagicMock()
 
     app = FastAPI()
@@ -130,20 +144,22 @@ class TestGetTenant:
 
 class TestApproveTaskReview:
     def test_returns_403_without_admin_role(self) -> None:
-        app, _, _ = _build_admin_app(is_admin=False)
+        app, mock_db, _ = _build_admin_app(is_admin=False)
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.post(
             f"/v1/admin/tenants/{uuid.uuid4()}/tasks/{uuid.uuid4()}/approve-review",
             json=APPROVAL_BODY,
         )
         assert resp.status_code == 403
+        assert mock_db.info == {}
+        mock_db.connection.assert_not_called()
 
     def test_returns_404_when_task_not_found(self) -> None:
         app, _, _ = _build_admin_app()
         client = TestClient(app, raise_server_exceptions=False)
         tid = uuid.uuid4()
         task_id = uuid.uuid4()
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=None):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=None):
             resp = client.post(f"/v1/admin/tenants/{tid}/tasks/{task_id}/approve-review", json=APPROVAL_BODY)
         assert resp.status_code == 404
 
@@ -158,7 +174,7 @@ class TestApproveTaskReview:
             tenant_id=str(other_tid),
             status="pending_review",
         )
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             resp = client.post(f"/v1/admin/tenants/{tid}/tasks/{task_id}/approve-review", json=APPROVAL_BODY)
         assert resp.status_code == 404
 
@@ -172,7 +188,7 @@ class TestApproveTaskReview:
             tenant_id=str(tid),
             status="queued",
         )
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             resp = client.post(f"/v1/admin/tenants/{tid}/tasks/{task_id}/approve-review", json=APPROVAL_BODY)
         assert resp.status_code == 409
         assert "pending_review" in resp.json()["detail"]
@@ -189,7 +205,14 @@ class TestApproveTaskReview:
         )
         result = SimpleNamespace(ok=True, task_id=task_id, state="queued")
 
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        def tenant_bound_lookup(*, task_id: uuid.UUID, tenant_id: str):
+            assert mock_db.info["ajenda_bound_tenant_id"] == str(tid)
+            mock_db.connection.assert_called_once()
+            assert tenant_id == str(tid)
+            assert task_id == fake_task.id
+            return fake_task
+
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", side_effect=tenant_bound_lookup):
             with patch("backend.api.routes.admin.ExecutionCoordinator") as coordinator_cls:
                 coordinator = coordinator_cls.return_value
                 coordinator.approve_review_and_queue.return_value = result
@@ -203,6 +226,8 @@ class TestApproveTaskReview:
         assert body["task_id"] == str(task_id)
         assert body["previous_status"] == "pending_review"
         assert body["status"] == "queued"
+        assert mock_db.info["ajenda_bound_tenant_id"] == str(tid)
+        mock_db.connection.assert_called_once()
         coordinator_cls.assert_called_once_with(mock_db, mock_queue)
         coordinator.approve_review_and_queue.assert_called_once_with(
             tenant_id=str(tid),
@@ -223,7 +248,7 @@ class TestApproveTaskReview:
             status="pending_review",
         )
 
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             with patch("backend.api.routes.admin.ExecutionCoordinator") as coordinator_cls:
                 coordinator_cls.return_value.approve_review_and_queue.side_effect = ValueError("queue enqueue failed")
                 resp = client.post(
@@ -245,7 +270,7 @@ class TestApproveTaskReview:
             tenant_id=str(tid),
             status="cancelled",
         )
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             resp = client.post(f"/v1/admin/tenants/{tid}/tasks/{task_id}/approve-review", json=APPROVAL_BODY)
         assert resp.status_code == 409
 
@@ -259,7 +284,7 @@ class TestApproveTaskReview:
             tenant_id=str(tid),
             status="completed",
         )
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             resp = client.post(f"/v1/admin/tenants/{tid}/tasks/{task_id}/approve-review", json=APPROVAL_BODY)
         assert resp.status_code == 409
 
@@ -275,7 +300,7 @@ class TestApproveTaskReview:
         )
         result = SimpleNamespace(ok=True, task_id=task_id, state="queued")
 
-        with patch.object(admin_module.ExecutionTaskRepository, "get", return_value=fake_task):
+        with patch.object(admin_module.ExecutionTaskRepository, "get_for_tenant", return_value=fake_task):
             with patch("backend.api.routes.admin.ExecutionCoordinator") as coordinator_cls:
                 coordinator_cls.return_value.approve_review_and_queue.return_value = result
                 resp = client.post(

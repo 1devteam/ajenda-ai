@@ -4,16 +4,17 @@ The /observability/metrics endpoint is mounted under /v1/ by the API router,
 making the full path /v1/observability/metrics. The ServiceMonitor and
 AuthContextMiddleware public-path allowlist both reference this path.
 
-Metrics are computed by querying the live database for current task and lease
-counts. This is a lightweight read-only operation (COUNT queries with index
-scans on status columns). For high-traffic deployments, consider caching the
-snapshot for 15-30 seconds to match the Prometheus scrape interval.
+Metrics are computed from registered tenants using two grouped COUNT queries
+per tenant under the existing tenant-scoped database session contract. No
+privileged global read of tenant-owned rows is required.
 """
 
 from __future__ import annotations
 
 import logging
 import uuid as _uuid
+from collections import Counter
+from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,8 +22,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from backend.api.routes._authorization import require_route_permission
-from backend.app.dependencies.db import get_db_session, get_request_tenant_id, get_tenant_db_session
+from backend.app.dependencies.db import get_database_runtime, get_request_tenant_id, get_tenant_db_session
 from backend.auth.permissions import Permission
+from backend.db.tenant_session import open_tenant_session
 from backend.domain.assurance_snapshot import AssuranceMetricState, AssuranceSnapshot
 from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.execution_task import ExecutionTask
@@ -30,6 +32,7 @@ from backend.domain.worker_lease import WorkerLease
 from backend.metrics.prometheus_exporter import PrometheusExporter
 from backend.observability.metrics import MetricsSnapshot
 from backend.repositories.assurance_snapshot_repository import AssuranceSnapshotRepository
+from backend.repositories.tenant_repository import TenantRepository
 from backend.services.observability_service import ObservabilityService
 
 logger = logging.getLogger("ajenda.observability")
@@ -76,40 +79,47 @@ class TenantReliabilitySummaryRead(BaseModel):
     recovery: ReliabilityRecoveryRead
 
 
-def _collect_snapshot(session: Session) -> MetricsSnapshot:
-    """Query the database for current metric values and return a MetricsSnapshot.
+def _collect_snapshot(session_factory: Callable[[], Session]) -> MetricsSnapshot:
+    """Collect the platform aggregate without bypassing tenant RLS.
 
-    All queries are simple COUNT aggregations on indexed status columns.
-    They run in a single read-only transaction (no writes).
+    Tenant roots and the existing Assurance aggregate are control-plane reads.
+    Release that session before opening any tenant session; this also works
+    with a one-connection pool. Explicit predicates protect against legacy
+    privileged connections as well as restricted runtime roles. Each tenant
+    session is read-only in behavior and is closed before the next is opened.
+    An error in any tenant pass invalidates the whole scrape.
     """
+    with session_factory() as session:
+        tenant_ids = TenantRepository(session).list_tenant_ids()
+        assurance = session.get(AssuranceMetricState, 1)
 
-    def _count_tasks(status: str) -> int:
-        result = session.execute(select(func.count()).where(ExecutionTask.status == status))
-        return result.scalar_one()
+    task_counts: Counter[str] = Counter()
+    lease_counts: Counter[str] = Counter()
+    for tenant_id in tenant_ids:
+        with open_tenant_session(session_factory, tenant_id) as session:
+            for status, count in session.execute(
+                select(ExecutionTask.status, func.count())
+                .where(ExecutionTask.tenant_id == tenant_id)
+                .group_by(ExecutionTask.status)
+            ):
+                task_counts[status] += count
+            for status, count in session.execute(
+                select(WorkerLease.status, func.count())
+                .where(WorkerLease.tenant_id == tenant_id)
+                .group_by(WorkerLease.status)
+            ):
+                lease_counts[status] += count
 
-    def _count_leases(status: str) -> int:
-        result = session.execute(select(func.count()).where(WorkerLease.status == status))
-        return result.scalar_one()
-
-    tasks_queued = _count_tasks(ExecutionTaskState.QUEUED.value)
-    tasks_completed = _count_tasks(ExecutionTaskState.COMPLETED.value)
-    tasks_failed = _count_tasks(ExecutionTaskState.FAILED.value)
-    dead_letter_count = _count_tasks(ExecutionTaskState.DEAD_LETTERED.value)
-
-    # Lease expirations: count all leases in EXPIRED state (cumulative)
-    lease_expirations = _count_leases(WorkerLeaseState.EXPIRED.value)
-
-    # Active leases: leases currently in CLAIMED or ACTIVE state
-    active_claimed = _count_leases(WorkerLeaseState.CLAIMED.value)
-    active_active = _count_leases(WorkerLeaseState.ACTIVE.value)
-    active_leases = active_claimed + active_active
-
-    # Worker utilization: active_leases / max(active_leases + released, 1)
-    released_leases = _count_leases(WorkerLeaseState.RELEASED.value)
+    tasks_queued = task_counts[ExecutionTaskState.QUEUED.value]
+    tasks_completed = task_counts[ExecutionTaskState.COMPLETED.value]
+    tasks_failed = task_counts[ExecutionTaskState.FAILED.value]
+    dead_letter_count = task_counts[ExecutionTaskState.DEAD_LETTERED.value]
+    lease_expirations = lease_counts[WorkerLeaseState.EXPIRED.value]
+    active_leases = lease_counts[WorkerLeaseState.CLAIMED.value] + lease_counts[WorkerLeaseState.ACTIVE.value]
+    released_leases = lease_counts[WorkerLeaseState.RELEASED.value]
     total_leases = active_leases + released_leases
     worker_utilization = round(active_leases / total_leases, 4) if total_leases > 0 else 0.0
 
-    assurance = session.get(AssuranceMetricState, 1)
     return MetricsSnapshot(
         tasks_queued=tasks_queued,
         tasks_completed=tasks_completed,
@@ -119,6 +129,7 @@ def _collect_snapshot(session: Session) -> MetricsSnapshot:
         active_leases=active_leases,
         queued_tasks=tasks_queued,  # alias for backward compat
         worker_utilization=worker_utilization,
+        released_leases=released_leases,
         assurance_snapshot_count=assurance.snapshot_count if assurance is not None else 0,
         assurance_incomplete_count=assurance.incomplete_count if assurance is not None else 0,
         assurance_drifted_count=assurance.drifted_count if assurance is not None else 0,
@@ -141,10 +152,10 @@ def _collect_snapshot(session: Session) -> MetricsSnapshot:
     response_class=Response,
     include_in_schema=True,
 )
-def metrics(session: Session = Depends(get_db_session)) -> Response:
+def metrics(request: Request) -> Response:
     """Return Prometheus text format metrics from live DB queries."""
     try:
-        snapshot = _collect_snapshot(session)
+        snapshot = _collect_snapshot(get_database_runtime(request).session_factory)
     except Exception:
         logger.exception("metrics_collection_failed")
         # A successful HTTP response would make Prometheus report up=1 even

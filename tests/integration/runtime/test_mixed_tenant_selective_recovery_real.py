@@ -5,9 +5,10 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import sessionmaker
 
+from backend.db.tenant_session import open_tenant_session
 from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.mission import Mission
@@ -456,3 +457,60 @@ def test_rg_mixed_tenant_selective_recovery_preserves_healthy_running_tenant(
         assert leases_b[0].status == WorkerLeaseState.EXPIRED.value
     finally:
         verify_session.close()
+
+
+def test_scoped_maintenance_does_not_recover_another_expired_tenant_under_privileged_connection(
+    pg_engine, queue_adapter, redis_client,
+) -> None:
+    """Explicit query scoping must protect tenants even before role cutover."""
+    tenant_a, tenant_b = str(uuid.uuid4()), str(uuid.uuid4())
+    factory = sessionmaker(bind=pg_engine, autoflush=False, expire_on_commit=False)
+    with factory.begin() as session:
+        assert session.scalar(text(
+            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        )) is True
+        _create_tenant(session, tenant_a)
+        _create_tenant(session, tenant_b)
+        task_a = _create_task(session, tenant_a)
+        task_b = _create_task(session, tenant_b)
+        task_ids = (task_a.id, task_b.id)
+        for tenant_id, task in ((tenant_a, task_a), (tenant_b, task_b)):
+            QuotaEnforcementService(session).check_and_record_task_creation(uuid.UUID(tenant_id))
+            assert ExecutionCoordinator(session, queue_adapter).queue_task(
+                tenant_id=tenant_id, task_id=task.id
+            ).ok
+
+    assert _claim_concurrently(factory, queue_adapter, (tenant_a, tenant_b)) == {
+        tenant_a: str(task_ids[0]), tenant_b: str(task_ids[1]),
+    }
+    lease_ids = []
+    with factory.begin() as session:
+        for task_id in task_ids:
+            task = session.get(ExecutionTask, task_id)
+            assert task is not None
+            lease_id = uuid.UUID(str(task.metadata_json["worker_lease_id"]))
+            lease = session.get(WorkerLease, lease_id)
+            assert lease is not None
+            lease.heartbeat_at = datetime.now(UTC) - timedelta(minutes=10)
+            lease_ids.append(lease_id)
+
+    with open_tenant_session(factory, tenant_a) as session:
+        summary = RuntimeMaintainer(session, queue_adapter, tenant_id=tenant_a).recover_expired_leases()
+        session.commit()
+    assert summary.expired_lease_count == summary.requeued_task_count == 1
+    with factory() as session:
+        task_a, task_b = (session.get(ExecutionTask, task_id) for task_id in task_ids)
+        lease_a, lease_b = (session.get(WorkerLease, lease_id) for lease_id in lease_ids)
+        assert task_a is not None and task_b is not None
+        assert lease_a is not None and lease_b is not None
+        assert task_a.status == ExecutionTaskState.QUEUED.value
+        assert task_b.status == ExecutionTaskState.CLAIMED.value and task_b.retry_count == 0
+        assert lease_a.status == WorkerLeaseState.EXPIRED.value
+        assert lease_b.status == WorkerLeaseState.CLAIMED.value
+    assert redis_client.llen(f"ajenda:queue:{tenant_b}:processing") == 1
+    assert redis_client.llen(f"ajenda:queue:{tenant_b}:pending") == 0
+
+    with open_tenant_session(factory, tenant_b) as session:
+        summary = RuntimeMaintainer(session, queue_adapter, tenant_id=tenant_b).recover_expired_leases()
+        session.commit()
+    assert summary.expired_lease_count == summary.requeued_task_count == 1

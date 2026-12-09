@@ -102,7 +102,8 @@ def test_admin_review_route_passes_expiry_to_shared_coordinator() -> None:
     session = MagicMock()
     expiry = datetime(2099, 1, 1, tzinfo=UTC)
     with (
-        patch.object(admin.ExecutionTaskRepository, "get", return_value=task),
+        patch.object(admin, "bind_tenant_session") as bind,
+        patch.object(admin.ExecutionTaskRepository, "get_for_tenant", return_value=task) as lookup,
         patch.object(admin, "ExecutionCoordinator") as coordinator_cls,
     ):
         coordinator_cls.return_value.approve_review_and_queue.return_value = SimpleNamespace(state="queued")
@@ -116,4 +117,6 @@ def test_admin_review_route_passes_expiry_to_shared_coordinator() -> None:
         )
 
     assert response.status == "queued"
+    bind.assert_called_once_with(session, str(tenant_id))
+    lookup.assert_called_once_with(task_id=task_id, tenant_id=str(tenant_id))
     assert coordinator_cls.return_value.approve_review_and_queue.call_args.kwargs["approval_expires_at"] == expiry

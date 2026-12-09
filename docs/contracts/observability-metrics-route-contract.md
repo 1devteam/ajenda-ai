@@ -22,6 +22,8 @@ Authority class posture follows `docs/contracts/authority-ledger.v1.yaml` and re
     - `ajenda_stage_budget_limit{stage,budget_kind}` (gauge)
     - `ajenda_stage_budget_spend{stage,budget_kind}` (gauge)
     - `ajenda_stage_budget_breach_total{stage,budget_kind}` (counter)
+- **Collection scope:** all registered tenant roots, including suspended and soft-deleted tenants with retained runtime data. Read the tenant roster and existing Assurance singleton using a short control-plane session, then execute grouped task/lease counts in fresh, tenant-bound sessions with explicit tenant predicates. Preserve aggregate-only output; tenant identities are never included in the platform scrape. This is a live aggregate across bounded reads, not a cross-tenant atomic snapshot.
+- **Role cutover prerequisite:** reconcile and verify tenant-root references for existing task and lease rows before restricting database identities. Unregistered tenant-owned rows cannot be included through a registered-tenant roster and must not be silently treated as a successful migration. Prove restricted-role visibility and aggregate accuracy on real PostgreSQL before deployment.
 - **Failure posture:** HTTP `503` with a generic text response when database collection fails; no fabricated samples or private error details. Prometheus records the failed scrape as `up=0`. The existing Compose alert rules include `AjendaMetricsScrapeUnavailable` for sustained scrape failures. A successful collection of zero values remains HTTP `200`.
 
 ## Route: `GET /v1/observability/reliability/summary`

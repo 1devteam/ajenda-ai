@@ -82,9 +82,10 @@ def test_worker_loop_runs_bounded_tenant_scoped_recovery(monkeypatch: pytest.Mon
     monkeypatch.setattr(worker_loop, "RuntimeMaintainer", MaintainerStub)
     monkeypatch.setattr(worker_loop.time, "monotonic", lambda: 100.0)
 
-    loop._maybe_recover_expired_leases("tenant-loop-contract")
+    loop._maybe_recover_expired_leases()
 
     assert calls == ["init", "recover"]
+    assert session.committed is True
     assert session.closed is True
 
 
@@ -348,3 +349,46 @@ def test_release_unstarted_claim_once_fails_closed_when_runtime_rejects_stale_le
     assert session.rolled_back is True
     assert session.committed is False
     assert session.closed is True
+
+
+def test_maintenance_services_idle_tenants_even_with_sticky_claim_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions = [SessionStub(), SessionStub(), SessionStub()]
+    pending_sessions = iter(sessions)
+    seen: list[str] = []
+    bound: list[str] = []
+    roster = ("busy", "idle", "failed")
+    target = SimpleNamespace(
+        maintenance_tenant_ids=lambda: roster,
+        next_tenant_id=lambda: "busy",
+    )
+    loop = WorkerLoop(
+        session_factory=cast(Any, lambda: next(pending_sessions)),
+        queue=cast(Any, object()),
+        worker_id="worker-loop-contract",
+        claim_target=cast(Any, target),
+    )
+    monkeypatch.setattr(worker_loop, "bind_tenant_session", lambda session, tenant_id: bound.append(tenant_id))
+    monkeypatch.setattr(worker_loop.time, "monotonic", lambda: 100.0)
+    loop._last_recovery = 0.0
+
+    class MaintainerStub:
+        def __init__(self, session_arg: object, queue_arg: object, *, tenant_id: str) -> None:
+            self.tenant_id = tenant_id
+            seen.append(tenant_id)
+
+        def recover_expired_leases(self) -> SimpleNamespace:
+            if self.tenant_id == "failed":
+                raise RuntimeError("tenant recovery failed")
+            return SimpleNamespace(expired_lease_count=0, requeued_task_count=0, dead_lettered_count=0)
+
+    monkeypatch.setattr(worker_loop, "RuntimeMaintainer", MaintainerStub)
+    for expected_count in range(1, 4):
+        loop._maybe_recover_expired_leases()
+        assert len(seen) == expected_count
+    loop._maybe_recover_expired_leases()  # No new cycle before the interval.
+
+    assert seen == list(roster)
+    assert bound == seen
+    assert all(session.closed for session in sessions)
+    assert all(session.committed for session in sessions[:2])
+    assert sessions[2].rolled_back and not sessions[2].committed

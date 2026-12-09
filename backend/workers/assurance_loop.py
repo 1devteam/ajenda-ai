@@ -77,7 +77,7 @@ def main() -> int:
     parser.add_argument("--once", action="store_true", help="Run one assurance cycle and exit.")
     args = parser.parse_args()
     settings = get_settings()
-    runtime = DatabaseRuntime(settings)
+    runtime = DatabaseRuntime(settings, process="assurance")
     interval = max(30.0, float(settings.assurance_interval_seconds))
     logger.info("continuous_assurance_started", extra={"interval_seconds": interval, "once": args.once})
     try:

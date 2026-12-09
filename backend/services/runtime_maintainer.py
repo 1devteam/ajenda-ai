@@ -126,7 +126,10 @@ class RuntimeMaintainer:
 
         stmt = (
             select(WorkerLease, ExecutionTask)
-            .join(ExecutionTask, WorkerLease.task_id == ExecutionTask.id)
+            .join(
+                ExecutionTask,
+                (WorkerLease.task_id == ExecutionTask.id) & (WorkerLease.tenant_id == ExecutionTask.tenant_id),
+            )
             .where(
                 WorkerLease.status.in_(
                     [
@@ -138,6 +141,12 @@ class RuntimeMaintainer:
                 WorkerLease.heartbeat_at < threshold,
             )
         )
+
+        if self._tenant_id is not None:
+            stmt = stmt.where(
+                WorkerLease.tenant_id == self._tenant_id,
+                ExecutionTask.tenant_id == self._tenant_id,
+            )
 
         expired_count = 0
         requeued_count = 0
@@ -405,7 +414,11 @@ class RuntimeMaintainer:
         messages, credentials, approvals, or provider authority.
         """
 
-        tenant_ids = set(self._session.scalars(select(ExecutionTask.tenant_id).distinct()).all())
+        self._activate_tenant_scope()
+        tenant_stmt = select(ExecutionTask.tenant_id).distinct()
+        if self._tenant_id is not None:
+            tenant_stmt = tenant_stmt.where(ExecutionTask.tenant_id == self._tenant_id)
+        tenant_ids = set(self._session.scalars(tenant_stmt).all())
         if not tenant_ids:
             return 0
         # Batch the read side of reconciliation once per maintenance pass.
@@ -433,13 +446,19 @@ class RuntimeMaintainer:
         return reconciled
 
     def _reconcile_queue_processing_payloads(self) -> RecoverySummary:
-        tenant_ids = set(self._session.scalars(select(ExecutionTask.tenant_id)).all())
+        # A tenant with no surviving task rows may still have orphaned queue payloads.
+        tenant_ids = (
+            {self._tenant_id}
+            if self._tenant_id is not None
+            else set(self._session.scalars(select(ExecutionTask.tenant_id)).all())
+        )
         requeued_count = 0
         dead_lettered_count = 0
         mismatched_state_count = 0
 
         for tenant_id in tenant_ids:
             for inspection in self._queue.list_processing(tenant_id=tenant_id):
+                self._activate_tenant_scope()
                 if inspection.error is not None or inspection.message is None:
                     mismatched_state_count += 1
                     logger.error(
@@ -449,6 +468,10 @@ class RuntimeMaintainer:
                     continue
 
                 message = inspection.message
+                if message.tenant_id != tenant_id:
+                    mismatched_state_count += 1
+                    logger.error("runtime_maintainer_cross_tenant_processing_payload", extra={"tenant_id": tenant_id})
+                    continue
                 task = self._session.get(ExecutionTask, message.task_id)
                 if task is None or task.tenant_id != tenant_id:
                     mismatched_state_count += 1

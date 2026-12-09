@@ -21,6 +21,8 @@ class TenantClaimTarget(Protocol):
 
     def next_tenant_id(self) -> str | None: ...
 
+    def maintenance_tenant_ids(self) -> tuple[str, ...]: ...
+
     def record_claim_result(self, *, tenant_id: str, claimed: bool) -> None: ...
 
 
@@ -33,6 +35,10 @@ class FixedTenantClaimTarget:
     def next_tenant_id(self) -> str | None:
         normalized = self.tenant_id.strip()
         return normalized or None
+
+    def maintenance_tenant_ids(self) -> tuple[str, ...]:
+        tenant_id = self.next_tenant_id()
+        return (tenant_id,) if tenant_id is not None else ()
 
     def record_claim_result(self, *, tenant_id: str, claimed: bool) -> None:
         return None
@@ -63,6 +69,11 @@ class RoundRobinActiveTenantClaimTarget:
         tenant_id = candidates[self._index % len(candidates)]
         self._index = (self._index + 1) % len(candidates)
         return tenant_id
+
+    def maintenance_tenant_ids(self) -> tuple[str, ...]:
+        """Return the full active roster, regardless of pending Redis depth."""
+        self._maybe_refresh()
+        return tuple(self._tenant_ids)
 
     def record_claim_result(self, *, tenant_id: str, claimed: bool) -> None:
         if claimed:

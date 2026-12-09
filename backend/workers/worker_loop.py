@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -55,6 +56,7 @@ class WorkerLoop:
     heartbeat_interval_seconds: float = 15.0
     _last_liveness_update: float = field(default=0.0, init=False)
     _last_recovery: float = field(default=0.0, init=False)
+    _recovery_pending: deque[str] = field(default_factory=deque, init=False)
     _current_claim_tenant_id: str | None = field(default=None, init=False)
 
     def __post_init__(self) -> None:
@@ -90,12 +92,12 @@ class WorkerLoop:
 
     def _claim_and_start_task(self) -> tuple[uuid.UUID, uuid.UUID] | None:
         assert self.claim_target is not None
+        self._maybe_recover_expired_leases()
         tenant_id = self.claim_target.next_tenant_id()
         if tenant_id is None:
             return None
 
         object.__setattr__(self, "_current_claim_tenant_id", tenant_id)
-        self._maybe_recover_expired_leases(tenant_id)
         session = self.session_factory()
         lease_id: uuid.UUID | None = None
         started = False
@@ -147,7 +149,7 @@ class WorkerLoop:
         finally:
             session.close()
 
-    def _maybe_recover_expired_leases(self, tenant_id: str) -> None:
+    def _maybe_recover_expired_leases(self) -> None:
         """Recover stale leases through the existing runtime maintainer.
 
         The worker operates under one tenant session at a time, so recovery
@@ -156,13 +158,21 @@ class WorkerLoop:
         loop only schedules the bounded maintenance call.
         """
         now = time.monotonic()
-        if now - self._last_recovery < _RECOVERY_INTERVAL:
+        if not self._recovery_pending:
+            if now - self._last_recovery < _RECOVERY_INTERVAL:
+                return
+            assert self.claim_target is not None
+            self._recovery_pending.extend(self.claim_target.maintenance_tenant_ids())
+            object.__setattr__(self, "_last_recovery", now)
+        if not self._recovery_pending:
             return
-        object.__setattr__(self, "_last_recovery", now)
+        # At most one tenant per poll; sticky claim priority cannot starve maintenance.
+        tenant_id = self._recovery_pending.popleft()
         session = self.session_factory()
         try:
             bind_tenant_session(session, tenant_id)
             summary = RuntimeMaintainer(session, self.queue, tenant_id=tenant_id).recover_expired_leases()
+            session.commit()
             if summary.expired_lease_count or summary.requeued_task_count or summary.dead_lettered_count:
                 logger.info(
                     "worker_runtime_recovery_completed",

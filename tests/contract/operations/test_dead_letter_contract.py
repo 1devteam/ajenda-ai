@@ -14,6 +14,7 @@ from backend.auth.principal import Principal, PrincipalType
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
 from backend.services.operations_service import OperationsService
+from backend.services.runtime_maintainer import RecoverySummary
 
 
 def _build_app(tenant_id: uuid.UUID, *, roles: tuple[str, ...]) -> FastAPI:
@@ -143,32 +144,42 @@ def test_dead_letter_inspection_service_scopes_query_by_tenant_and_dead_lettered
 def test_trigger_recovery_delegates_to_runtime_maintainer_with_human_attribution() -> None:
     session = MagicMock()
     queue = MagicMock()
-    service = OperationsService(session, queue)
+    factory = MagicMock()
+    scoped = MagicMock()
+    scoped.__enter__.return_value = scoped
+    service = OperationsService(session, queue, session_factory=factory)
+    expected_summary = RecoverySummary(2, 1, 1)
+    with (
+        patch("backend.services.operations_service.TenantRepository") as roster,
+        patch("backend.services.operations_service.open_tenant_session", return_value=scoped) as bind,
+        patch("backend.services.operations_service.RuntimeMaintainer") as maintainer,
+    ):
+        roster.return_value.list_tenant_ids.return_value = ["tenant-a"]
+        maintainer.return_value.recover_expired_leases.return_value = expected_summary
+        result = service.trigger_recovery(actor="user:admin-1", actor_tenant_id="admin-home-tenant")
 
-    expected_summary = MagicMock(
-        expired_lease_count=2,
-        requeued_task_count=1,
-        dead_lettered_count=1,
-        mismatched_state_count=0,
-    )
-    service._maintainer = MagicMock()
-    service._maintainer.recover_expired_leases.return_value = expected_summary
-
-    result = service.trigger_recovery(actor="user:admin-1", actor_tenant_id="admin-home-tenant")
-
-    assert result is expected_summary
-    service._maintainer.recover_expired_leases.assert_called_once_with()
+    assert result == expected_summary
+    bind.assert_any_call(factory, "tenant-a")
+    maintainer.assert_called_once_with(scoped, queue, tenant_id="tenant-a")
+    maintainer.return_value.recover_expired_leases.assert_called_once_with()
 
 
 def test_trigger_recovery_propagates_runtime_maintainer_failure() -> None:
     session = MagicMock()
     queue = MagicMock()
-    service = OperationsService(session, queue)
+    factory = MagicMock()
+    scoped = MagicMock()
+    scoped.__enter__.return_value = scoped
+    service = OperationsService(session, queue, session_factory=factory)
+    with (
+        patch("backend.services.operations_service.TenantRepository") as roster,
+        patch("backend.services.operations_service.open_tenant_session", return_value=scoped),
+        patch("backend.services.operations_service.RuntimeMaintainer") as maintainer,
+    ):
+        roster.return_value.list_tenant_ids.return_value = ["tenant-a"]
+        maintainer.return_value.recover_expired_leases.side_effect = RuntimeError("recovery failed")
+        with pytest.raises(RuntimeError, match="recovery failed"):
+            service.trigger_recovery(actor="user:admin-1", actor_tenant_id="admin-home-tenant")
 
-    service._maintainer = MagicMock()
-    service._maintainer.recover_expired_leases.side_effect = RuntimeError("recovery failed")
-
-    with pytest.raises(RuntimeError, match="recovery failed"):
-        service.trigger_recovery(actor="user:admin-1", actor_tenant_id="admin-home-tenant")
-
-    service._maintainer.recover_expired_leases.assert_called_once_with()
+    maintainer.assert_called_once_with(scoped, queue, tenant_id="tenant-a")
+    maintainer.return_value.recover_expired_leases.assert_called_once_with()

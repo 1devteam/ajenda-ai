@@ -22,24 +22,19 @@ queue_adapter = build_queue_adapter(settings)
 if not queue_adapter.ping():
     raise SystemExit(f"queue adapter {settings.queue_adapter} failed startup ping")
 
-database_runtime = DatabaseRuntime(settings)
+database_runtime = DatabaseRuntime(settings, process="worker")
 vector_database_runtime = None
-if settings.vector_db_enabled and settings.resolved_vector_database_url:
-    vector_database_runtime = VectorDatabaseRuntime(settings)
-    try:
-        vector_database_runtime.assert_schema_ready()
-    except Exception:
-        vector_database_runtime.dispose()
-        database_runtime.dispose()
-        raise
-
-claim_target = build_claim_target(
-    settings,
-    session_factory=database_runtime.session_factory,
-    queue=queue_adapter,
-)
-
 try:
+    if settings.vector_db_enabled and settings.resolved_vector_database_url:
+        vector_database_runtime = VectorDatabaseRuntime(settings, process="worker")
+        vector_database_runtime.assert_schema_ready()
+
+    claim_target = build_claim_target(
+        settings,
+        session_factory=database_runtime.session_factory,
+        queue=queue_adapter,
+    )
+
     WorkerLoop(
         session_factory=database_runtime.session_factory,
         vector_session_factory=(

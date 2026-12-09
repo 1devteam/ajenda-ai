@@ -75,45 +75,40 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     configure_logging(settings)
 
     # Step 3: Initialise database connection pool
-    database_runtime = DatabaseRuntime(settings)
+    database_runtime = DatabaseRuntime(settings, process="api")
 
     # Step 4: Initialise vector/ephemeral data plane when enabled
     vector_database_runtime: VectorDatabaseRuntime | None = None
-    if settings.vector_db_enabled and settings.resolved_vector_database_url:
-        vector_database_runtime = VectorDatabaseRuntime(settings)
-        try:
+    try:
+        if settings.vector_db_enabled and settings.resolved_vector_database_url:
+            vector_database_runtime = VectorDatabaseRuntime(settings, process="api")
             vector_database_runtime.assert_schema_ready()
-        except Exception:
-            vector_database_runtime.dispose()
-            database_runtime.dispose()
-            raise
 
-    # Step 5: Build queue adapter and verify connectivity
-    queue_adapter = build_queue_adapter(settings)
-    if not queue_adapter.ping():
-        raise RuntimeError(
-            f"Queue adapter '{settings.queue_adapter}' failed startup ping. "
-            "Check AJENDA_QUEUE_URL and queue service health before starting."
+        # Step 5: Build queue adapter and verify connectivity
+        queue_adapter = build_queue_adapter(settings)
+        if not queue_adapter.ping():
+            raise RuntimeError(
+                f"Queue adapter '{settings.queue_adapter}' failed startup ping. "
+                "Check AJENDA_QUEUE_URL and queue service health before starting."
+            )
+
+        # Step 6: Store shared resources on app.state for dependency injection
+        app.state.settings = settings
+        app.state.database_runtime = database_runtime
+        app.state.vector_database_runtime = vector_database_runtime
+        app.state.queue_adapter = queue_adapter
+        app.state.oidc_authenticator = OidcAuthenticator(
+            jwks_uri=settings.oidc_jwks_uri,
+            issuer=settings.oidc_issuer,
+            audience=settings.oidc_audience,
         )
 
-    # Step 6: Store shared resources on app.state for dependency injection
-    app.state.settings = settings
-    app.state.database_runtime = database_runtime
-    app.state.vector_database_runtime = vector_database_runtime
-    app.state.queue_adapter = queue_adapter
-    app.state.oidc_authenticator = OidcAuthenticator(
-        jwks_uri=settings.oidc_jwks_uri,
-        issuer=settings.oidc_issuer,
-        audience=settings.oidc_audience,
-    )
-
-    try:
         yield
     finally:
-        # Step 8: Clean shutdown — dispose connection pools
-        database_runtime.dispose()
+        # Dispose even when a later startup boundary rejects the process.
         if vector_database_runtime is not None:
             vector_database_runtime.dispose()
+        database_runtime.dispose()
 
 
 def create_app() -> FastAPI:

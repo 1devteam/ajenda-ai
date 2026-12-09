@@ -410,3 +410,14 @@ This policy is considered implemented only when:
 - admin exceptions are explicitly documented
 - route, service, and repository tests prove negative cross-tenant behavior
 - code review checklists enforce the rule going forward
+
+
+### Connected process-role boundary (security advancement candidate)
+
+`Settings.required_database_role()` derives the required PostgreSQL role from the trusted API, worker, Assurance or migration entry point, not from request data. Staging and production must use their matching role; `AJENDA_REQUIRE_PROCESS_DATABASE_ROLES=true` enables the same checks in an isolated local qualification. Legacy development/test connections are not evidence of restricted authority. The existing primary and vector runtimes verify the connected login/effective identity, role attributes, and absence of direct memberships before handing out sessions. Application roles must not own the database or persistent objects in application schemas or hold persistent creation privileges. Primary startup also requires the single shipped Alembic head. Alembic verifies the connected migration role before it opens the migration transaction. These checks supplement PostgreSQL grants and RLS; they are not substitutes for them.
+
+An administrator selecting a tenant for task approval first passes existing admin authorization, then binds the fresh session to the authorized target tenant and uses `ExecutionTaskRepository.get_for_tenant()`. ExecutionCoordinator continues to own approval and admission. The session may not be rebound to another tenant.
+
+Vector provisioning requires the migration-process marker and the actual relation owner. Table creation and policy installation are one transaction. Runtime readiness is read-only and verifies both canonical tenant policy expressions as well as forced RLS and mapped columns. The process marker itself conveys no privileges.
+
+**Release limitation:** The connected-role checks are implemented in this candidate, but the deployment credential separation, exact table/column ACLs, removal of historical bypass grants, audit RLS, and populated-database upgrade have not yet been qualified. Staging/production with legacy shared credentials will deliberately fail startup. Do not deploy this candidate or relax its checks to make legacy credentials work. Rollback before cutover consists of reverting the candidate source; no operational role or schema has been changed. After cutover a separate approved database recovery procedure is required; weakening RLS is not a routine rollback.

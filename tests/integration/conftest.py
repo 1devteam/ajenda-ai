@@ -11,6 +11,7 @@ import os
 from collections.abc import Generator
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from alembic.config import Config as AlembicConfig
@@ -165,11 +166,14 @@ def pg_engine(pg_url: str, integration_env: None):
     alembic_cfg.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
     alembic_cfg.set_main_option("sqlalchemy.url", pg_url)
 
+    previous_migration_context = os.environ.get("AJENDA_MIGRATION_CONTEXT")
     alembic_command.upgrade(alembic_cfg, "head")
+    assert os.environ.get("AJENDA_MIGRATION_CONTEXT") == previous_migration_context
 
     from backend.db.vector_schema import ensure_vector_schema
 
-    ensure_vector_schema(engine)
+    with patch.dict(os.environ, {"AJENDA_MIGRATION_CONTEXT": "1"}):
+        ensure_vector_schema(engine)
 
     yield engine
     engine.dispose()

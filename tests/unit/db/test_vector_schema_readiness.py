@@ -19,6 +19,8 @@ def test_ready_schema_only_uses_selects() -> None:
     assert 'ephemeral_memory_chunk_isolation' in statements[0]
     assert 'NOT EXISTS' in statements[0]
     assert 'polroles = ARRAY[0::oid]' in statements[0]
+    assert "pg_get_expr(p.polqual, p.polrelid)" in statements[0]
+    assert "pg_get_expr(p.polwithcheck, p.polrelid)" in statements[0]
     assert 'embedding_json' in statements[1]
     assert 'LIMIT' in statements[1]
     engine.begin.assert_not_called()
@@ -54,9 +56,11 @@ def test_missing_column_or_select_privilege_fails_closed() -> None:
     engine.begin.assert_not_called()
 
 
-def test_provisioning_replaces_known_bypass_and_tenant_policy() -> None:
+def test_provisioning_replaces_known_bypass_and_tenant_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
     engine = MagicMock()
     connection = engine.begin.return_value.__enter__.return_value
+    connection.execute.return_value.scalar_one_or_none.return_value = True
     connection.execute.return_value.scalars.return_value.all.return_value = []
     with patch("backend.db.vector_schema.inspect") as inspector:
         inspector.return_value.has_table.return_value = True
@@ -68,9 +72,11 @@ def test_provisioning_replaces_known_bypass_and_tenant_policy() -> None:
     assert not any("CREATE ROLE" in sql or "CREATE POLICY admin_bypass" in sql for sql in statements)
 
 
-def test_provisioning_rejects_unknown_policies_without_dropping_them() -> None:
+def test_provisioning_rejects_unknown_policies_without_dropping_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
     engine = MagicMock()
     connection = engine.begin.return_value.__enter__.return_value
+    connection.execute.return_value.scalar_one_or_none.return_value = True
     connection.execute.return_value.scalars.return_value.all.return_value = ["unknown_policy"]
     with patch("backend.db.vector_schema.inspect") as inspector:
         inspector.return_value.has_table.return_value = True
@@ -78,3 +84,39 @@ def test_provisioning_rejects_unknown_policies_without_dropping_them() -> None:
             ensure_vector_schema(engine)
     statements = [str(call.args[0]).strip() for call in connection.execute.call_args_list]
     assert not any("DROP POLICY" in sql or "CREATE POLICY" in sql for sql in statements)
+
+
+def test_provisioning_rejects_runtime_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AJENDA_MIGRATION_CONTEXT", raising=False)
+    engine = MagicMock()
+    with pytest.raises(RuntimeError, match="migration context"):
+        ensure_vector_schema(engine)
+    engine.begin.assert_not_called()
+
+
+def test_provisioning_rejects_non_owner_before_policy_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
+    engine = MagicMock()
+    connection = engine.begin.return_value.__enter__.return_value
+    connection.execute.return_value.scalar_one_or_none.return_value = False
+    with patch("backend.db.vector_schema.inspect") as inspector:
+        inspector.return_value.has_table.return_value = True
+        with pytest.raises(RuntimeError, match="relation owner"):
+            ensure_vector_schema(engine)
+    assert connection.execute.call_count == 1
+
+
+def test_new_vector_table_is_created_in_same_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
+    engine = MagicMock()
+    connection = engine.begin.return_value.__enter__.return_value
+    connection.execute.return_value.scalar_one_or_none.return_value = True
+    connection.execute.return_value.scalars.return_value.all.return_value = []
+    with patch("backend.db.vector_schema.inspect") as inspector, patch(
+        "backend.db.vector_schema.VectorBase.metadata.create_all"
+    ) as create:
+        inspector.return_value.has_table.return_value = False
+        ensure_vector_schema(engine)
+    inspector.assert_called_once_with(connection)
+    assert create.call_args.kwargs["bind"] is connection
+    engine.begin.assert_called_once()

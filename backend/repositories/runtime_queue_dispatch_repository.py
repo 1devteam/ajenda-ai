@@ -25,7 +25,9 @@ class RuntimeQueueDispatchRepository:
         self._session.flush()
         return dispatch
 
-    def list_due_pending(self, *, now: datetime, limit: int = 25) -> list[RuntimeQueueDispatch]:
+    def list_due_pending(
+        self, *, now: datetime, limit: int = 25, tenant_id: str | None = None
+    ) -> list[RuntimeQueueDispatch]:
         stmt = (
             select(RuntimeQueueDispatch)
             .where(
@@ -36,9 +38,13 @@ class RuntimeQueueDispatchRepository:
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
+        if tenant_id is not None:
+            stmt = stmt.where(RuntimeQueueDispatch.tenant_id == tenant_id)
         return list(self._session.scalars(stmt))
 
-    def list_cancelled_for_cleanup(self, *, now: datetime, limit: int = 25) -> list[RuntimeQueueDispatch]:
+    def list_cancelled_for_cleanup(
+        self, *, now: datetime, limit: int = 25, tenant_id: str | None = None
+    ) -> list[RuntimeQueueDispatch]:
         stmt = (
             select(RuntimeQueueDispatch)
             .where(
@@ -51,4 +57,6 @@ class RuntimeQueueDispatchRepository:
             .limit(limit)
             .with_for_update(skip_locked=True)
         )
+        if tenant_id is not None:
+            stmt = stmt.where(RuntimeQueueDispatch.tenant_id == tenant_id)
         return list(self._session.scalars(stmt))

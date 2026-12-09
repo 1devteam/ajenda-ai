@@ -21,6 +21,7 @@ class _RecoverySummary:
 
 def _build_app(tenant_id: uuid.UUID, *, roles: tuple[str, ...] | None = ("admin",)) -> FastAPI:
     app = FastAPI()
+    app.state.database_runtime = MagicMock()
 
     if roles is not None:
 
@@ -53,9 +54,13 @@ def test_recovery_route_rejects_missing_route_principal_and_does_not_call_servic
     client = TestClient(app, raise_server_exceptions=False)
 
     service = MagicMock()
-    with patch("backend.api.routes.operations.OperationsService", return_value=service):
+    with (
+        patch("backend.api.routes.operations.OperationsService", return_value=service),
+        patch("backend.api.routes.operations.bind_tenant_session") as bind,
+    ):
         response = client.post("/v1/operations/recovery")
 
+    bind.assert_not_called()
     assert response.status_code == 401
     service.trigger_recovery.assert_not_called()
 
@@ -66,9 +71,13 @@ def test_recovery_route_rejects_viewer_and_does_not_call_service() -> None:
     client = TestClient(app, raise_server_exceptions=False)
 
     service = MagicMock()
-    with patch("backend.api.routes.operations.OperationsService", return_value=service):
+    with (
+        patch("backend.api.routes.operations.OperationsService", return_value=service),
+        patch("backend.api.routes.operations.bind_tenant_session") as bind,
+    ):
         response = client.post("/v1/operations/recovery")
 
+    assert bind.call_args.args[1] == str(tenant_id)
     assert response.status_code == 403
     service.trigger_recovery.assert_not_called()
 
@@ -79,9 +88,13 @@ def test_recovery_route_rejects_tenant_operator_and_does_not_call_service() -> N
     client = TestClient(app, raise_server_exceptions=False)
 
     service = MagicMock()
-    with patch("backend.api.routes.operations.OperationsService", return_value=service):
+    with (
+        patch("backend.api.routes.operations.OperationsService", return_value=service),
+        patch("backend.api.routes.operations.bind_tenant_session") as bind,
+    ):
         response = client.post("/v1/operations/recovery")
 
+    assert bind.call_args.args[1] == str(tenant_id)
     assert response.status_code == 403
     service.trigger_recovery.assert_not_called()
 
@@ -98,9 +111,13 @@ def test_recovery_route_allows_platform_admin_and_returns_bounded_summary() -> N
         dead_lettered_count=1,
     )
 
-    with patch("backend.api.routes.operations.OperationsService", return_value=service):
+    with (
+        patch("backend.api.routes.operations.OperationsService", return_value=service),
+        patch("backend.api.routes.operations.bind_tenant_session") as bind,
+    ):
         response = client.post("/v1/operations/recovery")
 
+    assert bind.call_args.args[1] == str(tenant_id)
     assert response.status_code == 200
     assert response.json() == {
         "expired_lease_count": 2,

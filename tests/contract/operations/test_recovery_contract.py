@@ -26,6 +26,7 @@ class _RecoveryOpsService:
 
 def test_recovery_route_returns_full_summary_payload_for_platform_admin(monkeypatch) -> None:
     app = FastAPI()
+    app.state.database_runtime = MagicMock()
     tenant_id = uuid.uuid4()
 
     @app.middleware("http")
@@ -54,10 +55,13 @@ def test_recovery_route_returns_full_summary_payload_for_platform_admin(monkeypa
         lambda *_args, **_kwargs: _RecoveryOpsService(),
     )
 
+    bind = MagicMock()
+    monkeypatch.setattr("backend.api.routes.operations.bind_tenant_session", bind)
     client = TestClient(app, raise_server_exceptions=False)
     response = client.post("/v1/operations/recovery")
 
     assert response.status_code == 200
+    assert bind.call_args.args[1] == str(tenant_id)
     assert response.json() == {
         "expired_lease_count": 2,
         "requeued_task_count": 1,

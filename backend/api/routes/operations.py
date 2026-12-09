@@ -6,10 +6,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
+from backend.api.errors import authentication_required_http
 from backend.api.routes._authorization import require_platform_permission, require_route_permission
-from backend.app.dependencies.db import get_db_session, get_request_tenant_id, get_tenant_db_session
+from backend.app.dependencies.db import get_database_runtime, get_db_session, get_request_tenant_id, get_tenant_db_session
 from backend.app.dependencies.services import get_queue_adapter
 from backend.auth.permissions import Permission
+from backend.db.tenant_session import bind_tenant_session
 from backend.queue.base import QueueAdapter
 from backend.services.operations_service import OperationsService
 
@@ -57,16 +59,29 @@ def trigger_recovery(
     tenant ``runtime:operate`` permission. Only the platform control-plane
     permission may invoke it.
     """
-    require_platform_permission(request=request, db=db, permission=Permission.PLATFORM_OPERATE)
     principal = getattr(request.state, "principal", None)
     if principal is None:
-        raise HTTPException(status_code=401, detail="authentication required")
+        raise authentication_required_http()
     actor = str(getattr(principal, "subject_id", "") or "").strip()
-    actor_tenant_id = str(getattr(principal, "tenant_id", "") or "").strip()
-    if not actor or not actor_tenant_id:
+    actor_tenant_id = str(getattr(principal, "tenant_id", "") or "")
+    if not actor or not actor_tenant_id.strip():
         raise HTTPException(status_code=403, detail="platform operator identity required")
 
-    summary = OperationsService(db, queue).trigger_recovery(
+    # Authorization audit events belong to the authenticated actor's tenant,
+    # not to a caller-selected recovery target. The policy decision remains
+    # with the existing platform authorization service.
+    bind_tenant_session(db, actor_tenant_id)
+    try:
+        require_platform_permission(request=request, db=db, permission=Permission.PLATFORM_OPERATE)
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            db.commit()  # Preserve the denial audit before HTTP rollback.
+        raise
+    db.commit()  # Release the authorization connection before recovery.
+
+    summary = OperationsService(
+        db, queue, session_factory=get_database_runtime(request).session_factory
+    ).trigger_recovery(
         actor=actor,
         actor_tenant_id=actor_tenant_id,
     )

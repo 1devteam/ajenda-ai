@@ -22,6 +22,8 @@ class _FakeSession:
 
 
 class _FakeDbRuntime:
+    session_factory = MagicMock()
+
     def session_scope(self):
         yield _FakeSession()
 

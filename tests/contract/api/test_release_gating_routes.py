@@ -18,6 +18,9 @@ from backend.middleware.tenant_context import TenantContextMiddleware
 
 
 class _FakeSession:
+    def commit(self):
+        pass
+
     def execute(self, *_args, **_kwargs):
         return None
 
@@ -117,6 +120,8 @@ def test_rg_recovery_route_fails_closed_on_service_exception_for_platform_admin(
     with (
         patch("backend.middleware.auth_context.OidcAuthenticator.validate_bearer_token", return_value=oidc_result),
         patch("backend.api.routes.operations.OperationsService", return_value=service),
+        patch("backend.api.routes.operations.get_database_runtime", return_value=MagicMock()),
+        patch("backend.api.routes.operations.bind_tenant_session") as bind,
     ):
         response = client.post(
             "/v1/operations/recovery",
@@ -124,6 +129,7 @@ def test_rg_recovery_route_fails_closed_on_service_exception_for_platform_admin(
         )
 
     assert response.status_code == 500
+    assert bind.call_args.args[1] == tenant_id
     service.trigger_recovery.assert_called_once_with(
         actor="platform-admin",
         actor_tenant_id=tenant_id,

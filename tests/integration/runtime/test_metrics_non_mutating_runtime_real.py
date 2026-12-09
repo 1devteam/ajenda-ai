@@ -97,7 +97,7 @@ def test_metrics_snapshot_does_not_trigger_runtime_recovery_or_mutate_stale_leas
             before_lease_status = before_lease.status
             before_lease_heartbeat = before_lease.heartbeat_at
 
-            snapshot = exporter._collect_snapshot(snapshot_session)
+            snapshot = exporter._collect_snapshot(session_factory)
             assert snapshot.active_leases >= 1
 
             snapshot_session.expire_all()

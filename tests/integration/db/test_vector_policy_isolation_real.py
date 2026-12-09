@@ -13,8 +13,9 @@ from backend.domain.ephemeral_memory_chunk import EphemeralMemoryChunk
 pytestmark = pytest.mark.integration
 
 
-def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_access(pg_url: str) -> None:
+def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_access(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Exercise the real policy, not merely its catalog name or mocked SQL."""
+    monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
     suffix = uuid.uuid4().hex
     schema = f"vector_proof_{suffix}"
     role = f"vector_probe_{suffix}"
@@ -31,6 +32,12 @@ def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_acce
             conn.execute(text("CREATE POLICY admin_bypass ON ephemeral_memory_chunks USING (true)"))
             conn.execute(text("ALTER POLICY ephemeral_memory_chunk_isolation ON ephemeral_memory_chunks "
                               "USING (true) WITH CHECK (true)"))
+        with pytest.raises(RuntimeError, match="tenant isolation not provisioned"):
+            assert_vector_schema_ready(vector)
+        # A canonical policy with the wrong expression must fail even when
+        # no additional bypass policy exists.
+        with vector.begin() as conn:
+            conn.execute(text("DROP POLICY admin_bypass ON ephemeral_memory_chunks"))
         with pytest.raises(RuntimeError, match="tenant isolation not provisioned"):
             assert_vector_schema_ready(vector)
         ensure_vector_schema(vector)

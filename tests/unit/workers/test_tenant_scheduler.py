@@ -17,6 +17,7 @@ from backend.workers.tenant_scheduler import (
 def test_fixed_claim_target_returns_configured_tenant() -> None:
     target = FixedTenantClaimTarget(tenant_id="tenant-a")
     assert target.next_tenant_id() == "tenant-a"
+    assert target.maintenance_tenant_ids() == ("tenant-a",)
 
 
 def test_round_robin_cycles_active_tenants() -> None:
@@ -114,4 +115,6 @@ def test_round_robin_prioritizes_tenants_with_pending_queue_depth() -> None:
 
     with patch("backend.workers.tenant_scheduler.TenantRepository", return_value=repo):
         assert target.next_tenant_id() == tenant_c
+        target.record_claim_result(tenant_id=tenant_c, claimed=True)
         assert target.next_tenant_id() == tenant_c
+        assert target.maintenance_tenant_ids() == (tenant_a, tenant_b, tenant_c)

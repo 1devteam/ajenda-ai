@@ -1,25 +1,31 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
+from dataclasses import fields
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.db.tenant_session import open_tenant_session
 from backend.domain.audit_event import AuditEvent
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
 from backend.queue.base import QueueAdapter
 from backend.repositories.audit_event_repository import AuditEventRepository
+from backend.repositories.tenant_repository import TenantRepository
 from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.runtime_maintainer import RecoverySummary, RuntimeMaintainer
 
 
 class OperationsService:
-    def __init__(self, session: Session, queue: QueueAdapter) -> None:
+    def __init__(
+        self, session: Session, queue: QueueAdapter, *, session_factory: Callable[[], Session] | None = None
+    ) -> None:
         self._session = session
         self._queue = queue
         self._audit = AuditEventRepository(session)
-        self._maintainer = RuntimeMaintainer(session, queue)
+        self._session_factory = session_factory
 
     def inspect_dead_letter(self, *, tenant_id: str) -> list[dict[str, str]]:
         stmt = select(ExecutionTask).where(
@@ -68,70 +74,63 @@ class OperationsService:
         )
         return {"task_id": str(task.id), "status": result.state}
 
-    def trigger_recovery(self, *, actor: str, actor_tenant_id: str) -> RecoverySummary:
-        """Run global recovery with durable attribution to the human trigger."""
-        self._audit.append(
-            AuditEvent(
-                tenant_id=actor_tenant_id,
-                mission_id=None,
-                category="runtime_recovery",
-                action="global_recovery_requested",
-                actor=actor,
-                details="Platform operator requested global expired-lease recovery.",
-                payload_json={
-                    "scope": "platform",
-                    "executor": "runtime_maintainer",
-                    "trigger_source": "manual_api",
-                },
-            )
-        )
-        # Persist the initiating human identity before the maintainer begins its
-        # independently committed cross-tenant recovery loop.
-        self._session.flush()
-        self._session.commit()
+    def _record_recovery_event(self, *, factory: Callable[[], Session], event: AuditEvent) -> None:
+        """Persist operator attribution in the actor's own tenant scope."""
+        with open_tenant_session(factory, event.tenant_id) as session:
+            AuditEventRepository(session).append(event)
+            session.commit()
 
-        try:
-            summary = self._maintainer.recover_expired_leases()
-        except Exception as exc:
-            self._audit.append(
-                AuditEvent(
+    def trigger_recovery(self, *, actor: str, actor_tenant_id: str) -> RecoverySummary:
+        """Run the existing maintainer once per registered tenant under platform authority.
+
+        The route owns authorization. This service never widens database authority,
+        and a failed tenant pass is not represented as a successful global recovery.
+        """
+        factory = self._session_factory
+        if factory is None:
+            raise RuntimeError("global recovery requires the existing database session factory")
+        if not actor.strip() or not actor_tenant_id.strip():
+            raise ValueError("global recovery requires a human actor and tenant")
+        context = {"scope": "platform", "executor": "runtime_maintainer", "trigger_source": "manual_api"}
+
+        def record(action: str, details: str, payload: dict[str, object]) -> None:
+            self._record_recovery_event(
+                factory=factory,
+                event=AuditEvent(
                     tenant_id=actor_tenant_id,
                     mission_id=None,
                     category="runtime_recovery",
-                    action="global_recovery_failed",
+                    action=action,
                     actor=actor,
-                    details="Platform-triggered global recovery failed.",
-                    payload_json={
-                        "scope": "platform",
-                        "executor": "runtime_maintainer",
-                        "trigger_source": "manual_api",
-                        "error_type": type(exc).__name__,
-                    },
-                )
+                    details=details,
+                    payload_json={**context, **payload},
+                ),
             )
-            self._session.flush()
-            self._session.commit()
-            raise
 
-        self._audit.append(
-            AuditEvent(
-                tenant_id=actor_tenant_id,
-                mission_id=None,
-                category="runtime_recovery",
-                action="global_recovery_completed",
-                actor=actor,
-                details="Platform-triggered global recovery completed.",
-                payload_json={
-                    "scope": "platform",
-                    "executor": "runtime_maintainer",
-                    "trigger_source": "manual_api",
-                    "expired_lease_count": summary.expired_lease_count,
-                    "requeued_task_count": summary.requeued_task_count,
-                    "dead_lettered_count": summary.dead_lettered_count,
-                    "mismatched_state_count": summary.mismatched_state_count,
-                },
+        record("global_recovery_requested", "Platform operator requested global expired-lease recovery.", {})
+        totals = {field.name: 0 for field in fields(RecoverySummary)}
+        completed = 0
+        try:
+            with factory() as roster_session:
+                tenant_ids = TenantRepository(roster_session).list_tenant_ids()
+            for tenant_id in tenant_ids:
+                with open_tenant_session(factory, tenant_id) as session:
+                    summary = RuntimeMaintainer(session, self._queue, tenant_id=tenant_id).recover_expired_leases()
+                    # The maintainer owns its internal commits; finalize any remaining work.
+                    session.commit()
+                for field in totals:
+                    totals[field] += getattr(summary, field)
+                completed += 1
+        except Exception as exc:
+            record(
+                "global_recovery_failed",
+                "Platform-triggered global recovery failed; completed tenant passes remain committed.",
+                {"error_type": type(exc).__name__, "completed_tenant_count": completed, **totals},
             )
+            raise
+        record(
+            "global_recovery_completed",
+            "Platform-triggered global recovery completed.",
+            {"completed_tenant_count": completed, **totals},
         )
-        self._session.flush()
-        self._session.commit()
-        return summary
+        return RecoverySummary(**totals)

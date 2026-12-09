@@ -11,6 +11,10 @@ from typing import Literal
 from cryptography.fernet import Fernet
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+DatabaseProcess = Literal["api", "worker", "assurance", "migrator"]
 
 
 class Settings(BaseSettings):
@@ -45,6 +49,8 @@ class Settings(BaseSettings):
         default="postgresql+psycopg://ajenda:ajenda@db:5432/ajenda",
         alias="AJENDA_DATABASE_URL",
     )
+    # Required in staging/production; opt in during isolated local qualification.
+    require_process_database_roles: bool = Field(default=False, alias="AJENDA_REQUIRE_PROCESS_DATABASE_ROLES")
     vector_database_url: str | None = Field(default=None, alias="AJENDA_VECTOR_DATABASE_URL")
     vector_db_enabled: bool = Field(default=True, alias="AJENDA_VECTOR_DB_ENABLED")
     vector_search_enabled: bool = Field(default=True, alias="AJENDA_VECTOR_SEARCH_ENABLED")
@@ -416,6 +422,27 @@ class Settings(BaseSettings):
         password = str(payload.get("password", "")).strip()
         user = str(payload.get("user", payload.get("username", ""))).strip()
         return bool(host and password and user)
+
+    def required_database_role(self, process: DatabaseProcess | None, database_url: str) -> str | None:
+        """Resolve the expected role from the trusted process entry point.
+
+        Legacy local fixtures remain possible in development/test. Staging
+        and production cannot disable process-role enforcement. A URL check
+        is only a configuration preflight; the connected database is verified
+        separately by the existing database runtime.
+        """
+        if self.env not in {"staging", "production"} and not self.require_process_database_roles:
+            return None
+        if process not in {"api", "worker", "assurance", "migrator"}:
+            raise ValueError("A trusted database process identity is required")
+        expected = f"ajenda_{process}"
+        try:
+            url = make_url(database_url)
+        except (ArgumentError, ValueError):
+            raise ValueError("Invalid database URL for process identity") from None
+        if url.get_backend_name() != "postgresql" or url.username != expected:
+            raise ValueError(f"Database URL must use the {expected} identity")
+        return expected
 
     def validate_runtime_contract(self) -> None:
         """Validate production/runtime safety configuration.

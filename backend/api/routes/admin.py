@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.dependencies.db import get_db_session
 from backend.app.dependencies.services import get_queue_adapter
+from backend.db.tenant_session import bind_tenant_session
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.provision_source import ProvisionSource
 from backend.queue.base import QueueAdapter
@@ -326,8 +327,11 @@ def approve_task_review(
     """
     _require_admin(request)
 
+    # The platform role authorizes selecting the target tenant, not bypassing
+    # tenant isolation. Bind before any protected read or coordinator write.
+    bind_tenant_session(db, str(tenant_id))
     task_repo = ExecutionTaskRepository(db)
-    task = task_repo.get(task_id)
+    task = task_repo.get_for_tenant(task_id=task_id, tenant_id=str(tenant_id))
 
     if task is None or str(task.tenant_id) != str(tenant_id):
         raise HTTPException(
