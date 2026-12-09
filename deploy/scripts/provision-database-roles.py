@@ -29,18 +29,13 @@ def provision_roles(conn: psycopg.Connection) -> None:
         authority = cursor.fetchone()
 
         if authority is None or authority[0] is not True:
-            raise RuntimeError(
-                "Provisioning requires explicitly authorized "
-                "PostgreSQL administration credentials"
-            )
+            raise RuntimeError("Provisioning requires explicitly authorized PostgreSQL administration credentials")
 
         for role in PROCESS_ROLES:
             password = os.environ.get(f"{role.upper()}_PASSWORD")
 
             if not password:
-                raise RuntimeError(
-                    f"Missing password for {role}"
-                )
+                raise RuntimeError(f"Missing password for {role}")
 
             cursor.execute(
                 "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s",
@@ -48,11 +43,7 @@ def provision_roles(conn: psycopg.Connection) -> None:
             )
 
             if cursor.fetchone() is None:
-                cursor.execute(
-                    sql.SQL("CREATE ROLE {}").format(
-                        sql.Identifier(role)
-                    )
-                )
+                cursor.execute(sql.SQL("CREATE ROLE {}").format(sql.Identifier(role)))
 
             cursor.execute(
                 sql.SQL(
@@ -120,17 +111,90 @@ def provision_roles(conn: psycopg.Connection) -> None:
         )
 
 
+def provision_ownership(conn: psycopg.Connection) -> None:
+    """Assign application schema ownership to the migrator."""
+
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT current_database()")
+        database = cursor.fetchone()[0]
+
+        cursor.execute(sql.SQL("ALTER DATABASE {} OWNER TO ajenda_migrator").format(sql.Identifier(database)))
+
+        cursor.execute("ALTER SCHEMA public OWNER TO ajenda_migrator")
+
+        cursor.execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+
+        cursor.execute(
+            """
+            SELECT c.relname, c.relkind
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n
+                ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM pg_catalog.pg_depend d
+                  WHERE d.classid = 'pg_class'::regclass
+                    AND d.objid = c.oid
+                    AND d.deptype = 'e'
+              )
+            ORDER BY
+                CASE WHEN c.relkind IN ('r', 'p') THEN 0 ELSE 1 END,
+                c.relname
+            """
+        )
+
+        relations = cursor.fetchall()
+
+        object_types = {
+            "r": "TABLE",
+            "p": "TABLE",
+            "S": "SEQUENCE",
+            "v": "VIEW",
+            "m": "MATERIALIZED VIEW",
+            "f": "FOREIGN TABLE",
+        }
+
+        for name, kind in relations:
+            cursor.execute(
+                sql.SQL("ALTER {} {} OWNER TO ajenda_migrator").format(
+                    sql.SQL(object_types[kind]),
+                    sql.Identifier("public", name),
+                )
+            )
+
+        for role in PROCESS_ROLES:
+            cursor.execute(
+                sql.SQL("GRANT CONNECT ON DATABASE {} TO {}").format(
+                    sql.Identifier(database),
+                    sql.Identifier(role),
+                )
+            )
+
+            cursor.execute(sql.SQL("GRANT USAGE ON SCHEMA public TO {}").format(sql.Identifier(role)))
+
+        for role in PROCESS_ROLES:
+            if role == "ajenda_migrator":
+                continue
+
+            cursor.execute(
+                sql.SQL("REVOKE CREATE ON DATABASE {} FROM {}").format(
+                    sql.Identifier(database),
+                    sql.Identifier(role),
+                )
+            )
+
+            cursor.execute(sql.SQL("REVOKE CREATE ON SCHEMA public FROM {}").format(sql.Identifier(role)))
+
+
 def main() -> None:
     """Run provisioning inside a single database transaction."""
 
-    database_url = os.environ.get(
-        "AJENDA_PROVISIONING_DATABASE_URL"
-    )
+    database_url = os.environ.get("AJENDA_PROVISIONING_DATABASE_URL")
 
     if not database_url:
-        raise RuntimeError(
-            "AJENDA_PROVISIONING_DATABASE_URL is required"
-        )
+        raise RuntimeError("AJENDA_PROVISIONING_DATABASE_URL is required")
 
     database_url = database_url.replace(
         "postgresql+psycopg://",
@@ -140,6 +204,7 @@ def main() -> None:
 
     with psycopg.connect(database_url) as conn:
         provision_roles(conn)
+        provision_ownership(conn)
 
     print("Restricted database identities provisioned")
 
