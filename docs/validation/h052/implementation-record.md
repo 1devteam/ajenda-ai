@@ -72,3 +72,47 @@ Remaining: forward isolation migration; controlled provisioning and historical
 backfill prerequisites; consumer-derived process ACLs; restricted-role consumer
 qualification; deployment credential separation; full required local gates.
 This record does not claim H052 completion.
+
+## Restricted-login OIDC proof
+
+`tests/integration/auth/test_oidc_tenant_context_real.py` exercises four combinations
+of active/pending and linked/unlinked membership. Each case uses a real PostgreSQL
+login with no ownership, role memberships, DDL authority or RLS bypass. Explicit
+per-operation auth grants and a forced audit tenant policy isolate this proof from
+unfinished provisioning work. The test verifies actual connected authority, empty
+initial tenant context, successful callback, committed session/audit, own-tenant
+readback, and no audit visibility without context or with another tenant context.
+Provider exchange/identity claims remain fixtures; SQL and persistence are real.
+Cleanup restores the original audit RLS flags in the disposable database.
+
+Command: `python -m pytest tests/integration/auth/test_oidc_tenant_context_real.py -o addopts='-ra'`.
+Result: **4 passed in 13.26s**, no skips, exit 0. Explicit GRAFT changed-file impact
+maps the new integration test with no unmapped files. The test is proof of the
+OIDC correction, not proof that migration 0051 or production grants exist.
+
+## Broader gates on the implementation unit
+
+- `mypy backend/`: PASS, 448 source files (unused configuration section note).
+- `contract_drift_check.py`, `runtime_authority_inventory_check.py`,
+  `migration_seed_contract_check.py`, `ability_rollout_contract_check.py`,
+  `graft_plus_graft1st_reconciliation_check.py`: PASS.
+- Full Ruff lint: FAIL, two import-order findings in unchanged
+  `backend/api/routes/operations.py` and `tests/unit/api/test_admin_approve_review.py`.
+- Full Ruff format check: FAIL, 15 unchanged files listed in `evidence/format.log`.
+- `graft_plus_gate.py --base-ref bb2f4ad3 --head-ref HEAD --skip-graph-tests
+  --output /tmp/h052-graft-gate.json`: 7/8 steps passed. Graph-validator tests are
+  included in the full nonintegration suite, so this wrapper did not repeat them.
+  Mission contract subgate fails two unchanged CRM interpretation cases:
+  `crm-deal-records-no-implied-public-observation` adds `observe_contacts`, and
+  `internal-crm-readback-no-implied-qualification` adds `qualify_prospects`.
+  GRAFT reconciliation, graph build, admission/drift controls, impact, proof
+  selection, completeness and architecture decision all pass.
+- Targeted investigation of full-suite setup errors:
+  `python -m pytest tests/unit/observability/test_platform_metrics_scope.py -o addopts='-ra'`:
+  two setup errors. Installed SQLAlchemy **2.0.25** cannot compile PostgreSQL UUID
+  columns for the SQLite fixture. Neither the fixture nor its production consumer
+  was changed in this unit. No test was skipped or weakened to hide these errors.
+
+Raw qualification outputs are preserved under `evidence/`. The H051 checkpoint
+remains an ancestor; its reported workstation qualification is not invalidated or
+relabelled by this environment's separate gate results.

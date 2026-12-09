@@ -1,0 +1,73 @@
+{
+  "artifacts": [
+    "artifacts/mission-contract-gate.json",
+    "docs/architecture/dependency-graph.v1.json",
+    "artifacts/graph-impact-report.json",
+    "artifacts/graph-proof-manifest.json",
+    "artifacts/graph-completeness-report.json",
+    "artifacts/graph-architecture-decision.json"
+  ],
+  "base_ref": "bb2f4ad3",
+  "head_ref": "HEAD",
+  "schema_version": 1,
+  "status": "failed",
+  "steps": [
+    {
+      "label": "mission-contract-gate",
+      "returncode": 1,
+      "status": "failed",
+      "stderr_tail": "",
+      "stdout_tail": "Mission contract gate: 4/6 cases passed\nFAIL crm-deal-records-no-implied-public-observation: outcomes expected=['persist_internal_crm', 'qualify_prospects', 'research_prospects'] actual=['observe_contacts', 'persist_internal_crm', 'qualify_prospects', 'research_prospects']\nFAIL internal-crm-readback-no-implied-qualification: outcomes expected=['observe_contacts', 'persist_internal_crm', 'research_prospects'] actual=['observe_contacts', 'persist_internal_crm', 'qualify_prospects', 'research_prospects']\n"
+    },
+    {
+      "label": "graft1st-reconciliation-and-lifecycle",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "PASS: GRAFT+ reconciliation of the GRAFT1st package passed (35 nodes, 11 edges, 5 simulations, 17 implementation proofs).\n"
+    },
+    {
+      "label": "build-canonical-graph",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "Wrote docs/architecture/dependency-graph.v1.json\nNodes: 1704; edges: 4926\n"
+    },
+    {
+      "label": "graft-admission-and-drift-controls",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "PASS: GRAFT drift controls and canonical graph freshness checks passed.\n"
+    },
+    {
+      "label": "impact-analysis",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "AuthProvider.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/auth/AuthProvider.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 6,\n      \"id\": \"fe:frontend/src/components/OidcProviderButton.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/components/OidcProviderButton.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 6,\n      \"id\": \"fe:frontend/src/hooks/useOidcConfig.ts\",\n      \"label\": null,\n      \"source\": \"frontend/src/hooks/useOidcConfig.ts\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 6,\n      \"id\": \"fe:frontend/src/pages/DashboardPage.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/pages/DashboardPage.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 6,\n      \"id\": \"fe:frontend/src/pages/SettingsPage.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/pages/SettingsPage.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 7,\n      \"id\": \"fe:frontend/src/components/ProtectedRoute.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/components/ProtectedRoute.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 7,\n      \"id\": \"fe:frontend/src/components/marketing/PublicSiteLayout.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/components/marketing/PublicSiteLayout.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 7,\n      \"id\": \"fe:frontend/src/components/shell/AppShell.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/components/shell/AppShell.tsx\",\n      \"type\": \"frontend_module\"\n    },\n    {\n      \"decision_role\": null,\n      \"distance\": 7,\n      \"id\": \"fe:frontend/src/main.tsx\",\n      \"label\": null,\n      \"source\": \"frontend/src/main.tsx\",\n      \"type\": \"frontend_module\"\n    }\n  ]\n}\n"
+    },
+    {
+      "label": "proof-selection",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "my_queue_real.py\",\n    \"tests/integration/credentials/test_credential_rbac_session_real.py\",\n    \"tests/integration/credentials/test_external_read_credential_flow_real.py\",\n    \"tests/integration/credentials/test_github_credential_api_invoke_live_real.py\",\n    \"tests/integration/credentials/test_gmail_credential_api_invoke_live_real.py\",\n    \"tests/integration/credentials/test_gmail_credential_flow_real.py\",\n    \"tests/integration/credentials/test_google_calendar_credential_api_invoke_live_real.py\",\n    \"tests/integration/credentials/test_hubspot_credential_api_invoke_live_real.py\",\n    \"tests/integration/credentials/test_hubspot_credential_api_invoke_real.py\",\n    \"tests/integration/credentials/test_hubspot_credential_flow_real.py\",\n    \"tests/integration/credentials/test_linkedin_credential_api_invoke_live_real.py\",\n    \"tests/integration/credentials/test_oauth_connect_http_real.py\",\n    \"tests/integration/credentials/test_salesforce_credential_api_invoke_live_real.py\",\n    \"tests/integration/saas/test_human_customer_loop_real.py\",\n    \"tests/integration/saas/test_paid_customer_loop_real.py\",\n    \"tests/integration/standalone/test_brain_e2e_no_simulation_real.py\",\n    \"tests/unit/api/test_vertical_ops_route.py\",\n    \"tests/unit/services/test_oidc_login_service.py\",\n    \"tests/unit/services/test_oidc_refresh_single_use.py\",\n    \"tests/unit/test_main_middleware_order.py\",\n    \"tests/unit/validation/test_graph_semantic_hardening.py\"\n  ],\n  \"review_gates\": [],\n  \"schema_version\": \"1.1\",\n  \"selected_bundles\": [\n    {\n      \"id\": \"tenant-isolation-proof\",\n      \"matched_invariants\": [\n        \"tenant-isolation\"\n      ],\n      \"matched_risk_domains\": [],\n      \"title\": \"Tenant isolation contract proof\"\n    },\n    {\n      \"id\": \"state-ownership-proof\",\n      \"matched_invariants\": [\n        \"atomic-quota-reservation\",\n        \"single-use-secret-consumption\"\n      ],\n      \"matched_risk_domains\": [],\n      \"title\": \"Atomic state ownership and consumption proof\"\n    }\n  ]\n}\n"
+    },
+    {
+      "label": "completeness-audit",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "ries.audit_event_repository\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 427,\n      \"transitive_dependencies\": 5\n    },\n    {\n      \"betweenness\": 0.0,\n      \"boundary\": \"backend:services\",\n      \"direct_consumers\": 12,\n      \"direct_dependencies\": 0,\n      \"id\": \"py:backend.services.ontology.evidence_lineage\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 426,\n      \"transitive_dependencies\": 0\n    },\n    {\n      \"betweenness\": 0.0,\n      \"boundary\": \"backend:domain\",\n      \"direct_consumers\": 3,\n      \"direct_dependencies\": 0,\n      \"id\": \"py:backend.domain.business_profile_projection\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 425,\n      \"transitive_dependencies\": 0\n    },\n    {\n      \"betweenness\": 4.604e-05,\n      \"boundary\": \"backend:domain\",\n      \"direct_consumers\": 1,\n      \"direct_dependencies\": 1,\n      \"id\": \"py:backend.domain.tenant_internal_record\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 425,\n      \"transitive_dependencies\": 1\n    },\n    {\n      \"betweenness\": 0.0,\n      \"boundary\": \"backend:services\",\n      \"direct_consumers\": 2,\n      \"direct_dependencies\": 0,\n      \"id\": \"py:backend.services.ontology.product_knowledge\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 425,\n      \"transitive_dependencies\": 0\n    },\n    {\n      \"betweenness\": 0.0,\n      \"boundary\": \"backend:services:tools\",\n      \"direct_consumers\": 3,\n      \"direct_dependencies\": 0,\n      \"id\": \"py:backend.services.tools.record_types\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 425,\n      \"transitive_dependencies\": 0\n    },\n    {\n      \"betweenness\": 0.00102949,\n      \"boundary\": \"backend:repositories\",\n      \"direct_consumers\": 6,\n      \"direct_dependencies\": 5,\n      \"id\": \"py:backend.repositories.tenant_internal_record_repository\",\n      \"semantic_incident_edges\": 0,\n      \"transitive_consumers\": 424,\n      \"transitive_dependencies\": 13\n    }\n  ]\n}\n"
+    },
+    {
+      "label": "architecture-decision",
+      "returncode": 0,
+      "status": "passed",
+      "stderr_tail": "",
+      "stdout_tail": "st_support.py\",\n      \"tests/integration/auth/test_oidc_customer_login_real.py\",\n      \"tests/integration/auth/test_oidc_login_service_real.py\",\n      \"tests/integration/auth/test_oidc_tenant_context_real.py\",\n      \"tests/integration/auth/test_single_use_credential_transitions_real.py\",\n      \"tests/integration/autonomy/test_informed_autonomy_queue_real.py\",\n      \"tests/integration/credentials/test_credential_rbac_session_real.py\",\n      \"tests/integration/credentials/test_external_read_credential_flow_real.py\",\n      \"tests/integration/credentials/test_github_credential_api_invoke_live_real.py\",\n      \"tests/integration/credentials/test_gmail_credential_api_invoke_live_real.py\",\n      \"tests/integration/credentials/test_gmail_credential_flow_real.py\",\n      \"tests/integration/credentials/test_google_calendar_credential_api_invoke_live_real.py\",\n      \"tests/integration/credentials/test_hubspot_credential_api_invoke_live_real.py\",\n      \"tests/integration/credentials/test_hubspot_credential_api_invoke_real.py\",\n      \"tests/integration/credentials/test_hubspot_credential_flow_real.py\",\n      \"tests/integration/credentials/test_linkedin_credential_api_invoke_live_real.py\",\n      \"tests/integration/credentials/test_oauth_connect_http_real.py\",\n      \"tests/integration/credentials/test_salesforce_credential_api_invoke_live_real.py\",\n      \"tests/integration/saas/test_human_customer_loop_real.py\",\n      \"tests/integration/saas/test_paid_customer_loop_real.py\",\n      \"tests/integration/standalone/test_brain_e2e_no_simulation_real.py\",\n      \"tests/unit/api/test_vertical_ops_route.py\",\n      \"tests/unit/services/test_oidc_login_service.py\",\n      \"tests/unit/services/test_oidc_refresh_single_use.py\",\n      \"tests/unit/test_main_middleware_order.py\",\n      \"tests/unit/validation/test_graph_semantic_hardening.py\"\n    ],\n    \"review_gates\": [],\n    \"selected_bundle_ids\": [\n      \"state-ownership-proof\",\n      \"tenant-isolation-proof\"\n    ]\n  },\n  \"schema_version\": \"2.0\"\n}\n"
+    }
+  ],
+  "workflow": "mission-contract -> GRAFT1st/lifecycle reconciliation -> GRAFT+ graph -> impact -> proof -> completeness -> decision"
+}
