@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 
 from alembic import op
+from backend.db.migration_authority import migration_owner_access
 
 revision = "0040_onboarding_connectors"
 down_revision = "0039_add_password_login"
@@ -41,20 +42,21 @@ def upgrade() -> None:
         "provider_runtime_credentials",
         sa.Column("integration", sa.String(length=80), nullable=False, server_default="generic"),
     )
-    op.execute(
-        sa.text(
-            "UPDATE provider_runtime_credentials SET integration = CASE "
-            "WHEN credential_id = 'gmail-email' THEN 'gmail' "
-            "WHEN credential_id = 'google-calendar-read' THEN 'google_calendar' "
-            "WHEN credential_id = 'google-contacts-read' THEN 'google_contacts' "
-            "WHEN credential_id = 'hubspot-crm' THEN 'hubspot' "
-            "WHEN credential_id = 'ajenda-email' THEN 'smtp' "
-            "WHEN credential_id = 'github-read' THEN 'github' "
-            "WHEN credential_id = 'linkedin-read' THEN 'linkedin' "
-            "WHEN credential_id = 'salesforce-read' THEN 'salesforce' "
-            "ELSE 'generic' END"
+    with migration_owner_access(op.get_bind(), "provider_runtime_credentials"):
+        op.execute(
+            sa.text(
+                "UPDATE provider_runtime_credentials SET integration = CASE "
+                "WHEN credential_id = 'gmail-email' THEN 'gmail' "
+                "WHEN credential_id = 'google-calendar-read' THEN 'google_calendar' "
+                "WHEN credential_id = 'google-contacts-read' THEN 'google_contacts' "
+                "WHEN credential_id = 'hubspot-crm' THEN 'hubspot' "
+                "WHEN credential_id = 'ajenda-email' THEN 'smtp' "
+                "WHEN credential_id = 'github-read' THEN 'github' "
+                "WHEN credential_id = 'linkedin-read' THEN 'linkedin' "
+                "WHEN credential_id = 'salesforce-read' THEN 'salesforce' "
+                "ELSE 'generic' END"
+            )
         )
-    )
 
 
 def downgrade() -> None:

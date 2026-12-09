@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sqlalchemy as sa
+
 from alembic import op
+from backend.db.migration_authority import migration_owner_access
 
 revision = "0047_knowledge_apply"
 down_revision = "0046_knowledge_change_proposals"
@@ -22,7 +24,8 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     conn = op.get_bind()
-    conn.execute(sa.text("UPDATE knowledge_change_proposals SET status = 'accepted' WHERE status = 'applied'"))
+    with migration_owner_access(conn, "knowledge_change_proposals"):
+        conn.execute(sa.text("UPDATE knowledge_change_proposals SET status = 'accepted' WHERE status = 'applied'"))
     op.drop_constraint("ck_knowledge_change_proposals_status", "knowledge_change_proposals", type_="check")
     op.create_check_constraint(
         "ck_knowledge_change_proposals_status",

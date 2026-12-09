@@ -19,12 +19,8 @@ def upgrade() -> None:
     # Migration-owner-only access within this transaction.
     # Application roles remain subject to tenant RLS.
     for table in ("execution_tasks", "worker_leases"):
-        conn.execute(
-            sa.text(f"LOCK TABLE public.{table} IN ACCESS EXCLUSIVE MODE")
-        )
-        conn.execute(
-            sa.text(f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY")
-        )
+        conn.execute(sa.text(f"LOCK TABLE public.{table} IN ACCESS EXCLUSIVE MODE"))
+        conn.execute(sa.text(f"ALTER TABLE public.{table} NO FORCE ROW LEVEL SECURITY"))
 
     # Fail rather than accept RLS-filtered integrity measurements.
     conn.execute(sa.text("SET LOCAL row_security = off"))
@@ -45,15 +41,10 @@ def upgrade() -> None:
         ).scalar_one()
 
         if orphan_count:
-            raise RuntimeError(
-                f"Tenant isolation migration blocked: "
-                f"{table} contains {orphan_count} orphaned records"
-            )
+            raise RuntimeError(f"Tenant isolation migration blocked: {table} contains {orphan_count} orphaned records")
 
     for table in ("execution_tasks", "worker_leases"):
-        conn.execute(
-            sa.text(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY")
-        )
+        conn.execute(sa.text(f"ALTER TABLE public.{table} FORCE ROW LEVEL SECURITY"))
 
     conn.execute(
         sa.text(
@@ -80,24 +71,9 @@ def upgrade() -> None:
         )
     )
 
-    conn.execute(
-        sa.text(
-            "REVOKE ALL PRIVILEGES ON ALL TABLES "
-            "IN SCHEMA public FROM ajenda_admin"
-        )
-    )
-    conn.execute(
-        sa.text(
-            "REVOKE ALL PRIVILEGES ON ALL SEQUENCES "
-            "IN SCHEMA public FROM ajenda_admin"
-        )
-    )
-    conn.execute(
-        sa.text(
-            "REVOKE ALL PRIVILEGES ON SCHEMA public "
-            "FROM ajenda_admin"
-        )
-    )
+    conn.execute(sa.text("REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM ajenda_admin"))
+    conn.execute(sa.text("REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM ajenda_admin"))
+    conn.execute(sa.text("REVOKE ALL PRIVILEGES ON SCHEMA public FROM ajenda_admin"))
 
     conn.execute(
         sa.text(
@@ -118,18 +94,8 @@ def upgrade() -> None:
             """
         )
     )
-    conn.execute(
-        sa.text(
-            "ALTER TABLE public.audit_events "
-            "ENABLE ROW LEVEL SECURITY"
-        )
-    )
-    conn.execute(
-        sa.text(
-            "ALTER TABLE public.audit_events "
-            "FORCE ROW LEVEL SECURITY"
-        )
-    )
+    conn.execute(sa.text("ALTER TABLE public.audit_events ENABLE ROW LEVEL SECURITY"))
+    conn.execute(sa.text("ALTER TABLE public.audit_events FORCE ROW LEVEL SECURITY"))
 
     conn.execute(sa.text("SET LOCAL row_security = on"))
 

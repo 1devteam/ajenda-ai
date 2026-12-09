@@ -14,6 +14,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 from alembic import op
+from backend.db.migration_authority import migration_owner_access
 
 revision = "0029_api_key_bootstrap"
 down_revision = "0028_add_tenant_members"
@@ -51,15 +52,16 @@ def upgrade() -> None:
             comment="RBAC role names for machine principal resolution",
         ),
     )
-    op.execute(
-        sa.text(
-            """
-            UPDATE api_key_records
-            SET roles_json = '["machine_executor"]'::jsonb
-            WHERE roles_json IS NULL OR roles_json = '[]'::jsonb
-            """
+    with migration_owner_access(op.get_bind(), "api_key_records"):
+        op.execute(
+            sa.text(
+                """
+                UPDATE api_key_records
+                SET roles_json = '["machine_executor"]'::jsonb
+                WHERE roles_json IS NULL OR roles_json = '[]'::jsonb
+                """
+            )
         )
-    )
     op.create_check_constraint(
         "ck_api_key_records_bootstrap_expires",
         "api_key_records",
