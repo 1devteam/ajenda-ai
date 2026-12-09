@@ -147,12 +147,12 @@ def metrics(session: Session = Depends(get_db_session)) -> Response:
         snapshot = _collect_snapshot(session)
     except Exception:
         logger.exception("metrics_collection_failed")
-        # Return a minimal safe response rather than 500 — Prometheus will
-        # record a scrape failure but the application remains healthy.
+        # A successful HTTP response would make Prometheus report up=1 even
+        # though the application could not collect any runtime measurements.
         return Response(
-            content="# metrics collection failed\najenda_up 0\n",
+            content="# metrics collection failed\n",
             media_type="text/plain; version=0.0.4",
-            status_code=200,
+            status_code=503,
         )
 
     content = _exporter.render(snapshot)

@@ -10,6 +10,12 @@ from backend.workers import worker_loop
 from backend.workers.worker_loop import WorkerLoop
 
 
+@pytest.fixture(autouse=True)
+def stub_binding_for_orchestration_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests use session doubles; actual binding is tested separately."""
+    monkeypatch.setattr(worker_loop, "bind_tenant_session", lambda session, tenant_id: None)
+
+
 class SessionStub:
     def __init__(self) -> None:
         self.committed = False

@@ -59,6 +59,10 @@ class _FakeDatabaseRuntime:
     def session_scope(self) -> _FakeSessionScope:
         return _FakeSessionScope(self._session)
 
+    def tenant_session_context(self, tenant_id: str) -> _FakeSessionScope:
+        assert tenant_id == "tenant-a"
+        return _FakeSessionScope(self._session)
+
 
 class _Principal:
     def __init__(self, tenant_id: str) -> None:
@@ -407,3 +411,73 @@ def test_bearer_auth_reuses_app_state_oidc_authenticator() -> None:
 
     assert response.status_code == 200
     assert reusable.calls == 1
+
+
+def test_api_key_uses_only_scoped_session_before_authentication(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    calls = []
+    session = object()
+    request = _request(headers={"X-Api-Key": "kid.secret"}, tenant_id="tenant-a")
+
+    class Runtime:
+        @contextmanager
+        def tenant_session_context(self, tenant_id):
+            assert tenant_id == "tenant-a"
+            assert request.state.principal is None
+            calls.append("scope")
+            yield session
+            assert request.state.principal is None
+            calls.append("commit")
+
+    class Service:
+        def __init__(self, session):
+            assert session is scoped_session
+            assert calls == ["scope"]
+
+        def authenticate_machine(self, **kwargs):
+            assert kwargs == {"tenant_id": "tenant-a", "key_id": "kid", "plaintext": "secret"}
+            assert request.state.principal is None
+            calls.append("authenticate")
+            return _Principal("tenant-a")
+
+    scoped_session = session
+    request.app.state.database_runtime = Runtime()
+    monkeypatch.setattr("backend.middleware.auth_context.ApiKeyService", Service)
+    middleware = AuthContextMiddleware(app=lambda scope, receive, send: None)
+    response = asyncio.run(middleware.dispatch(request, _call_next))
+    assert response.status_code == 200
+    assert calls == ["scope", "authenticate", "commit"]
+    assert request.state.principal.tenant_id == "tenant-a"
+
+
+def test_api_key_scope_failure_does_not_authenticate_or_fallback(monkeypatch) -> None:
+    from contextlib import contextmanager
+
+    calls = []
+
+    class Runtime:
+        @contextmanager
+        def tenant_session_context(self, tenant_id):
+            calls.append("scope")
+            raise RuntimeError("tenant scope unavailable")
+            yield  # pragma: no cover
+
+        def session_scope(self):
+            calls.append("fallback")
+            raise AssertionError("unscoped fallback must not be used")
+
+    def forbidden_service(**kwargs):
+        calls.append("lookup")
+        raise AssertionError("credential lookup must not run")
+
+    monkeypatch.setattr("backend.middleware.auth_context.ApiKeyService", forbidden_service)
+    request = _request(
+        headers={"X-Api-Key": "kid.secret"}, tenant_id="tenant-a",
+        app_state=SimpleNamespace(database_runtime=Runtime()),
+    )
+    middleware = AuthContextMiddleware(app=lambda scope, receive, send: None)
+    response = asyncio.run(middleware.dispatch(request, _call_next))
+    assert response.status_code == 500
+    assert request.state.principal is None
+    assert calls == ["scope"]

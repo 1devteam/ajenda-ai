@@ -81,12 +81,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     vector_database_runtime: VectorDatabaseRuntime | None = None
     if settings.vector_db_enabled and settings.resolved_vector_database_url:
         vector_database_runtime = VectorDatabaseRuntime(settings)
-        vector_database_runtime.ensure_schema()
-        if not vector_database_runtime.ping():
-            raise RuntimeError(
-                "Vector database failed startup ping. "
-                "Check AJENDA_VECTOR_DATABASE_URL / AJENDA_DATABASE_URL and database health."
-            )
+        try:
+            vector_database_runtime.assert_schema_ready()
+        except Exception:
+            vector_database_runtime.dispose()
+            database_runtime.dispose()
+            raise
 
     # Step 5: Build queue adapter and verify connectivity
     queue_adapter = build_queue_adapter(settings)

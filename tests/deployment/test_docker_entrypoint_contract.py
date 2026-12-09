@@ -95,3 +95,11 @@ def test_frontend_image_builds_static_assets_with_nginx() -> None:
     assert "npm run build" in dockerfile
     assert "nginx:1.27-alpine" in dockerfile
     assert "deploy/nginx/" in dockerfile
+
+
+def test_runtime_vector_startup_checks_schema_without_provisioning() -> None:
+    for path in (Path('backend/main.py'), START_WORKER_SCRIPT):
+        source = _read(path)
+        assert 'vector_database_runtime.assert_schema_ready()' in source
+        assert 'vector_database_runtime.ensure_schema()' not in source
+    assert 'runtime.ensure_schema()' in _read(RUN_MIGRATIONS_SCRIPT)

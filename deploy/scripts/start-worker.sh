@@ -26,9 +26,12 @@ database_runtime = DatabaseRuntime(settings)
 vector_database_runtime = None
 if settings.vector_db_enabled and settings.resolved_vector_database_url:
     vector_database_runtime = VectorDatabaseRuntime(settings)
-    vector_database_runtime.ensure_schema()
-    if not vector_database_runtime.ping():
-        raise SystemExit("vector database failed startup ping")
+    try:
+        vector_database_runtime.assert_schema_ready()
+    except Exception:
+        vector_database_runtime.dispose()
+        database_runtime.dispose()
+        raise
 
 claim_target = build_claim_target(
     settings,

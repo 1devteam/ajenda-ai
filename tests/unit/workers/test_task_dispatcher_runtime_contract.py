@@ -205,6 +205,9 @@ def test_dispatcher_executes_tool_invoke_and_persists_structured_result(monkeypa
     monkeypatch.setattr(TaskDispatcher, "_complete", complete)
     monkeypatch.setattr(TaskDispatcher, "_fail", lambda self, **kwargs: pytest.fail(f"unexpected fail: {kwargs}"))
 
+    # This synthetic local-record handler test intentionally uses a non-DB factory.
+    # Real tenant-bound handler factories are exercised in the database contract tests.
+    monkeypatch.setattr(task_dispatcher, "open_tenant_session", lambda factory, tenant_id: factory())
     dispatcher = TaskDispatcher(
         session_factory=lambda: type("Session", (), {"close": lambda self: None})(),
         queue=object(),

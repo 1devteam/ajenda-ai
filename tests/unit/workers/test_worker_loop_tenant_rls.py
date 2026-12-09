@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 from backend.workers.worker_loop import WorkerLoop
 
 
-def test_claim_and_start_task_activates_tenant_rls_context() -> None:
+def test_claim_and_start_task_binds_tenant_rls_context() -> None:
     tenant_id = str(uuid.uuid4())
     session = MagicMock()
     session_factory = MagicMock(return_value=session)
@@ -21,7 +21,7 @@ def test_claim_and_start_task_activates_tenant_rls_context() -> None:
     )
 
     with (
-        patch("backend.workers.worker_loop.activate_tenant_session") as activate,
+        patch("backend.workers.worker_loop.bind_tenant_session") as activate,
         patch("backend.workers.worker_loop.WorkerRuntimeService", return_value=runtime),
     ):
         assert loop._claim_and_start_task() is None

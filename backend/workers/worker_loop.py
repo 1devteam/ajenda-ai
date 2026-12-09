@@ -22,7 +22,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import sessionmaker
 
-from backend.db.tenant_session import activate_tenant_session
+from backend.db.tenant_session import bind_tenant_session
 from backend.queue.base import QueueAdapter
 from backend.runtime.claim_holders import worker_daemon_holder
 from backend.services.runtime_maintainer import RuntimeMaintainer
@@ -97,10 +97,10 @@ class WorkerLoop:
         object.__setattr__(self, "_current_claim_tenant_id", tenant_id)
         self._maybe_recover_expired_leases(tenant_id)
         session = self.session_factory()
-        activate_tenant_session(session, tenant_id)
         lease_id: uuid.UUID | None = None
         started = False
         try:
+            bind_tenant_session(session, tenant_id)
             runtime = WorkerRuntimeService(session, self.queue)
             task = runtime.claim_next_task(
                 tenant_id=tenant_id,
@@ -161,7 +161,7 @@ class WorkerLoop:
         object.__setattr__(self, "_last_recovery", now)
         session = self.session_factory()
         try:
-            activate_tenant_session(session, tenant_id)
+            bind_tenant_session(session, tenant_id)
             summary = RuntimeMaintainer(session, self.queue, tenant_id=tenant_id).recover_expired_leases()
             if summary.expired_lease_count or summary.requeued_task_count or summary.dead_lettered_count:
                 logger.info(
@@ -188,7 +188,7 @@ class WorkerLoop:
             return
         session = self.session_factory()
         try:
-            activate_tenant_session(session, tenant_id)
+            bind_tenant_session(session, tenant_id)
             runtime = WorkerRuntimeService(session, self.queue)
             runtime.release(
                 tenant_id=tenant_id,
@@ -237,7 +237,7 @@ class WorkerLoop:
             return
         session = self.session_factory()
         try:
-            activate_tenant_session(session, tenant_id)
+            bind_tenant_session(session, tenant_id)
             runtime = WorkerRuntimeService(session, self.queue)
             runtime.fail(
                 tenant_id=tenant_id,

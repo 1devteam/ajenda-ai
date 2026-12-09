@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.config import Settings
+from backend.db.tenant_session import bind_tenant_session
 
 
 class VectorDatabaseRuntime:
@@ -60,10 +61,7 @@ class VectorDatabaseRuntime:
     def tenant_session_scope(self, tenant_id: str) -> Generator[Session, None, None]:
         session = self._session_factory()
         try:
-            session.execute(
-                text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
-                {"tenant_id": tenant_id},
-            )
+            bind_tenant_session(session, tenant_id)
             yield session
             session.commit()
         except Exception:
@@ -80,6 +78,11 @@ class VectorDatabaseRuntime:
         from backend.db.vector_schema import ensure_vector_schema
 
         ensure_vector_schema(self._engine)
+
+    def assert_schema_ready(self) -> None:
+        from backend.db.vector_schema import assert_vector_schema_ready
+
+        assert_vector_schema_ready(self._engine)
 
     def ping(self) -> bool:
         try:

@@ -52,3 +52,20 @@ def test_rg_metrics_route_public_and_prometheus_text() -> None:
     assert response.status_code == 200
     assert "text/plain" in response.headers.get("content-type", "")
     assert "ajenda_tasks_queued" in response.text
+
+
+def test_metrics_collection_failure_is_not_a_successful_scrape() -> None:
+    app = _build_app()
+    client = TestClient(app, raise_server_exceptions=False)
+    with patch(
+        "backend.api.routes.observability._collect_snapshot",
+        side_effect=[RuntimeError("private database details"), MetricsSnapshot(0, 0, 0, 0, 0, 0, 0, 0.0)],
+    ):
+        failed = client.get("/v1/observability/metrics")
+        recovered = client.get("/v1/observability/metrics")
+
+    assert failed.status_code == 503
+    assert "text/plain" in failed.headers["content-type"]
+    assert failed.text == "# metrics collection failed\n"
+    assert recovered.status_code == 200
+    assert "ajenda_tasks_queued 0" in recovered.text

@@ -88,3 +88,9 @@ def test_alert_expressions_reference_metrics_only() -> None:
             continue
         for banned in banned_substrings:
             assert banned not in line
+
+
+def test_metrics_scrape_failure_alert_contract() -> None:
+    content = Path("deploy/compose/prometheus-alerts.yml").read_text(encoding="utf-8")
+    assert "alert: AjendaMetricsScrapeUnavailable" in content
+    assert 'expr: up{job="ajenda-api"} == 0' in content

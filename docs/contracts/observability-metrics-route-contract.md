@@ -22,7 +22,7 @@ Authority class posture follows `docs/contracts/authority-ledger.v1.yaml` and re
     - `ajenda_stage_budget_limit{stage,budget_kind}` (gauge)
     - `ajenda_stage_budget_spend{stage,budget_kind}` (gauge)
     - `ajenda_stage_budget_breach_total{stage,budget_kind}` (counter)
-- **Failure posture:** fail-safe scrape response with `200` and minimal safe metric text (`ajenda_up 0`) when collection fails.
+- **Failure posture:** HTTP `503` with a generic text response when database collection fails; no fabricated samples or private error details. Prometheus records the failed scrape as `up=0`. The existing Compose alert rules include `AjendaMetricsScrapeUnavailable` for sustained scrape failures. A successful collection of zero values remains HTTP `200`.
 
 ## Route: `GET /v1/observability/reliability/summary`
 

@@ -8,9 +8,9 @@ from typing import Any, Literal, cast
 from uuid import UUID
 
 from fastapi import Request
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from backend.db.tenant_session import open_tenant_session
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.mission import MISSION_WORKER_RUN_ADMISSION_SCHEMA_VERSION
 from backend.domain.worker_lease import WorkerLease
@@ -70,11 +70,7 @@ def tenant_aware_dispatcher_session_factory(*, request: Request, tenant_id: str)
     runtime = request.app.state.database_runtime
 
     def _factory() -> Session:
-        session = cast(Session, runtime.session_factory())
-        session.execute(
-            text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
-            {"tenant_id": tenant_id},
-        )
+        session = open_tenant_session(runtime.session_factory, tenant_id)
         session_any = cast(Any, session)
         session_any._ajenda_tenant_id = tenant_id
         session_any._ajenda_rls_context_applied = True

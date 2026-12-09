@@ -8,7 +8,7 @@ import time
 
 from backend.app.config import get_settings
 from backend.db.session import DatabaseRuntime
-from backend.db.tenant_session import activate_tenant_session
+from backend.db.tenant_session import bind_tenant_session
 from backend.domain.assurance_snapshot import AssuranceMetricState, AssuranceSnapshot
 from backend.repositories.tenant_repository import TenantRepository
 from backend.services.continuous_assurance import ContinuousAssuranceService
@@ -29,7 +29,7 @@ def run_once(runtime: DatabaseRuntime) -> int:
     for tenant_id in tenant_ids:
         session = runtime.session_factory()
         try:
-            activate_tenant_session(session, tenant_id)
+            bind_tenant_session(session, tenant_id)
             records = ContinuousAssuranceService(session).run_tenant(tenant_id=tenant_id)
             session.commit()
             records_all.extend(records)

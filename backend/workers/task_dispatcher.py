@@ -23,11 +23,12 @@ import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, TypedDict, cast
 
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session
 
-from backend.db.tenant_session import activate_tenant_session
+from backend.db.tenant_session import open_tenant_session
 from backend.domain.execution_task import ExecutionTask
 from backend.queue.base import QueueAdapter
 from backend.services.tools.schemas import SideEffectClass
@@ -166,16 +167,14 @@ def _validate_handler_result(
 class TaskDispatcher:
     """Dispatches claimed tasks to registered handlers with heartbeat maintenance."""
 
-    session_factory: sessionmaker  # type: ignore[type-arg]
+    session_factory: Callable[[], Session]
     queue: QueueAdapter
     worker_id: str
     tenant_id: str
-    vector_session_factory: sessionmaker | None = None  # type: ignore[type-arg]
+    vector_session_factory: Callable[[], Session] | None = None
 
     def _open_tenant_session(self) -> Session:
-        session = cast(Session, self.session_factory())
-        activate_tenant_session(session, self.tenant_id)
-        return session
+        return open_tenant_session(self.session_factory, self.tenant_id)
 
     def execute(self, *, task_id: uuid.UUID, lease_id: uuid.UUID) -> None:
         """Execute a claimed task. Always calls complete() or fail() — never returns silently."""
@@ -219,10 +218,12 @@ class TaskDispatcher:
                 "worker_id": self.worker_id,
                 "tenant_id": self.tenant_id,
                 "lease_id": str(lease_id),
-                "session_factory": self.session_factory,
+                "session_factory": partial(open_tenant_session, self.session_factory, self.tenant_id),
             }
             if self.vector_session_factory is not None:
-                context["vector_session_factory"] = self.vector_session_factory
+                context["vector_session_factory"] = partial(
+                    open_tenant_session, self.vector_session_factory, self.tenant_id
+                )
             output_reason = _OUTPUT_REASON_BY_TASK_TYPE.get(task_type)
             result = _validate_handler_result(
                 handler(task, context),
@@ -420,7 +421,7 @@ class TaskDispatcher:
             from backend.repositories.execution_task_repository import ExecutionTaskRepository
 
             repo = ExecutionTaskRepository(session)
-            return repo.get(task_id)
+            return repo.get_for_tenant(task_id=task_id, tenant_id=self.tenant_id)
         except Exception as exc:
             logger.error("dispatcher_load_task_failed", extra={"error": str(exc)})
             return None

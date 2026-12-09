@@ -9,7 +9,9 @@ def test_ephemeral_memory_chunk_schema_defines_table_rls_and_orm_alignment() -> 
 
     assert "ephemeral_memory_chunks" in schema
     assert "ephemeral_memory_chunk_isolation" in schema
-    assert "admin_bypass" in schema
+    assert "DROP POLICY IF EXISTS admin_bypass" in schema
+    assert "CREATE ROLE ajenda_admin" not in schema
+    assert "CREATE POLICY admin_bypass" not in schema
     assert "ENABLE ROW LEVEL SECURITY" in schema
     assert "EphemeralMemoryChunk" in model
     assert "embedding_json" in model

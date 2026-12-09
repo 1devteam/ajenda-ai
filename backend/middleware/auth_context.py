@@ -70,6 +70,8 @@ class _SessionScopeLike(Protocol):
 
 
 class _DatabaseRuntimeLike(Protocol):
+    def tenant_session_context(self, tenant_id: str) -> AbstractContextManager[Session]: ...
+
     def session_context(self) -> AbstractContextManager[Session]: ...
 
     def session_scope(self) -> _SessionScopeLike | AbstractContextManager[Session]: ...
@@ -201,7 +203,10 @@ class AuthContextMiddleware(BaseHTTPMiddleware):
         key_id, plaintext = api_key_header.split(".", 1)
 
         db_runtime = request.app.state.database_runtime
-        with _db_session_context(db_runtime) as session:
+        # TenantContextMiddleware has validated the requested tenant. This
+        # scopes credential lookup, not authority: no principal is published
+        # until the key is verified and the transaction has completed.
+        with db_runtime.tenant_session_context(tenant_id) as session:
             service = ApiKeyService(session=session)
             try:
                 principal = service.authenticate_machine(

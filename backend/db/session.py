@@ -7,6 +7,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.config import Settings
+from backend.db.tenant_session import bind_tenant_session
 
 
 class DatabaseRuntime:
@@ -57,10 +58,7 @@ class DatabaseRuntime:
         """Yield a transactional session with tenant RLS context activated."""
         session = self._session_factory()
         try:
-            session.execute(
-                text("SELECT set_config('app.current_tenant_id', :tenant_id, true)"),
-                {"tenant_id": tenant_id},
-            )
+            bind_tenant_session(session, tenant_id)
             yield session
             session.commit()
         except Exception:

@@ -1,6 +1,15 @@
 groups:
   - name: ajenda-readiness-dependencies
     rules:
+      - alert: AjendaMetricsScrapeUnavailable
+        expr: up{job="ajenda-api"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Ajenda metrics scrape is unavailable.
+          description: Prometheus has been unable to collect metrics from the configured Ajenda API target for at least 2 minutes.
+
       - alert: AjendaDatabaseReadinessUnavailable
         expr: ajenda_readiness_dependency_status{dependency="database"} == 0
         for: 2m

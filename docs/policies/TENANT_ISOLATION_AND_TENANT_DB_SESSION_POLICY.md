@@ -209,7 +209,8 @@ Tenant extraction and tenant availability checks must happen before any handler 
 
 - open a transactional SQLAlchemy session
 - set PostgreSQL tenant session context using `SET LOCAL app.current_tenant_id`
-- ensure the tenant context is scoped to the current transaction
+- bind the session to the validated tenant for its lifetime and reapply transaction-local context at the start of each new transaction, including after commit or rollback
+- reject re-binding to another tenant (use a fresh session for another tenant)
 - close and clean up after the request completes
 
 ### 8.2 Required Postgres behavior
@@ -220,11 +221,13 @@ Tenant session context must be set with the transaction-scoped pattern:
 SET LOCAL app.current_tenant_id = '<tenant_uuid>';
 ```
 
-This is implemented in `DatabaseRuntime.tenant_session_scope()`.
+`DatabaseRuntime.tenant_session_scope()` and `VectorDatabaseRuntime.tenant_session_scope()` use `bind_tenant_session()` in `backend/db/tenant_session.py`. Its per-session transaction listener applies the parameterized `set_config(..., true)` equivalent to SET LOCAL. This is a persistence-context contract, not a new source of authorization. The caller must establish the trusted tenant before binding.
+
+Tenant-specific worker claim/start, recovery, failure compensation and Assurance observation sessions must bind the selected tenant. `TaskDispatcher` supplies fresh tenant-bound primary and vector session factories to registered handlers, including tool authorization and credential retrieval. Each factory must close a session if binding fails. Task loading uses the existing tenant-filtered repository method. Tenant roster discovery and aggregate monitoring retain intentionally unbound sessions; this does not grant access to tenant-owned rows. These contracts do not replace authorization or lease verification.
 
 ### 8.3 Admin session contract
 
-`get_db_session` is a cross-tenant-capable session and therefore must be treated as privileged. It is never the default choice for tenant-facing request handling. Cross-tenant control-plane mutations such as lease recovery may use `get_db_session` only when they still require a validated tenant/auth envelope and explicit operator/admin authorization.
+`get_db_session` provides an explicitly unbound session and must be treated as privileged in application code. It does not itself grant an RLS bypass. `activate_tenant_session()` selects context for one transaction in explicitly authorized control-plane code; the caller must deliberately select scope again after transaction completion. It is never the default choice for tenant-facing request handling. Cross-tenant control-plane mutations such as lease recovery may use `get_db_session` only when they still require a validated tenant/auth envelope and explicit operator/admin authorization.
 
 ---
 
