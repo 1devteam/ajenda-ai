@@ -21,19 +21,23 @@ def assert_connected_database_role(connection: Connection, expected_role: str, *
     only on the trusted migration path. Exact object ACLs and tenant policies
     remain the responsibility of the database provisioning/migration contract.
     """
-    role_ok = connection.execute(text("""
+    role_ok = connection.execute(
+        text("""
         SELECT session_user = :expected_role AND current_user = :expected_role
             AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolbypassrls
             AND NOT r.rolcreaterole AND NOT r.rolcreatedb AND NOT r.rolreplication
             AND NOT r.rolinherit
             AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid)
         FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
-    """), {"expected_role": expected_role}).scalar_one_or_none()
+    """),
+        {"expected_role": expected_role},
+    ).scalar_one_or_none()
     if role_ok is not True:
         raise RuntimeError(f"Connected database role violates the {expected_role} authority contract")
     if migration:
         return
-    persistent_ddl_denied = connection.execute(text("""
+    persistent_ddl_denied = connection.execute(
+        text("""
         SELECT NOT pg_catalog.has_database_privilege(current_database(), 'CREATE')
             AND NOT EXISTS (
                 SELECT 1 FROM pg_catalog.pg_database d
@@ -57,7 +61,8 @@ def assert_connected_database_role(connection: Connection, expected_role: str, *
                 WHERE t.typowner = r.oid AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
             )
         FROM pg_catalog.pg_roles r WHERE r.rolname = current_user
-    """)).scalar_one_or_none()
+    """)
+    ).scalar_one_or_none()
     if persistent_ddl_denied is not True:
         raise RuntimeError(f"Connected database role {expected_role} owns objects or permits persistent DDL")
 

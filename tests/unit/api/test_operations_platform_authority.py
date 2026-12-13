@@ -47,7 +47,7 @@ def test_global_recovery_requires_platform_permission_and_propagates_actor(monke
                 subject_id="user:admin-1",
                 tenant_id="admin-home-tenant",
             )
-        )
+        ),
     )
 
     result = operations.trigger_recovery(request=request, db=db, queue=object())
@@ -77,9 +77,9 @@ def test_platform_denial_commits_actor_scoped_audit_without_recovery(monkeypatch
         raise HTTPException(status_code=403, detail="denied")
 
     monkeypatch.setattr(operations, "require_platform_permission", deny)
-    request = SimpleNamespace(state=SimpleNamespace(principal=SimpleNamespace(
-        subject_id="viewer", tenant_id="actor-tenant"
-    )))
+    request = SimpleNamespace(
+        state=SimpleNamespace(principal=SimpleNamespace(subject_id="viewer", tenant_id="actor-tenant"))
+    )
     with pytest.raises(HTTPException) as exc:
         operations.trigger_recovery(request=request, db=db, queue=MagicMock())
     assert exc.value.status_code == 403

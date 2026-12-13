@@ -3,6 +3,7 @@
 SQLite records tenant binding and executes real filtered SQL; it does not
 emulate PostgreSQL RLS. Restricted-role proof remains an integration gate.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -48,16 +49,27 @@ def scoped_metrics_db(tmp_path: Path) -> Iterator[tuple[sessionmaker[Session], l
         for tenant_id, status in zip(ids, ("active", "suspended", "deleted"), strict=True):
             session.add(Tenant(id=uuid.UUID(tenant_id), name=tenant_id, slug=tenant_id, status=status, plan="free"))
         session.add(AssuranceMetricState(id=1, snapshot_count=7, tenant_failure_count=2))
-        session.execute(text("INSERT INTO execution_tasks VALUES (:tenant, :status)"), [
-            {"tenant": ids[0], "status": "queued"}, {"tenant": ids[0], "status": "completed"},
-            {"tenant": ids[1], "status": "queued"}, {"tenant": ids[1], "status": "failed"},
-            {"tenant": ids[2], "status": "dead_lettered"},
-        ])
-        session.execute(text("INSERT INTO worker_leases VALUES (:tenant, :status)"), [
-            {"tenant": ids[0], "status": "active"}, {"tenant": ids[0], "status": "released"},
-            {"tenant": ids[1], "status": "claimed"}, {"tenant": ids[1], "status": "released"},
-            {"tenant": ids[2], "status": "expired"}, {"tenant": ids[2], "status": "released"},
-        ])
+        session.execute(
+            text("INSERT INTO execution_tasks VALUES (:tenant, :status)"),
+            [
+                {"tenant": ids[0], "status": "queued"},
+                {"tenant": ids[0], "status": "completed"},
+                {"tenant": ids[1], "status": "queued"},
+                {"tenant": ids[1], "status": "failed"},
+                {"tenant": ids[2], "status": "dead_lettered"},
+            ],
+        )
+        session.execute(
+            text("INSERT INTO worker_leases VALUES (:tenant, :status)"),
+            [
+                {"tenant": ids[0], "status": "active"},
+                {"tenant": ids[0], "status": "released"},
+                {"tenant": ids[1], "status": "claimed"},
+                {"tenant": ids[1], "status": "released"},
+                {"tenant": ids[2], "status": "expired"},
+                {"tenant": ids[2], "status": "released"},
+            ],
+        )
     try:
         yield factory, bindings, ids
     finally:

@@ -76,7 +76,8 @@ def test_manual_global_recovery_records_human_trigger_identity(recovery_dependen
 def test_manual_recovery_failure_records_committed_partial_work(recovery_dependencies) -> None:
     service, _, _, sessions, events, maintainer, _ = recovery_dependencies
     maintainer.return_value.recover_expired_leases.side_effect = [
-        RecoverySummary(2, 1, 1), RuntimeError("tenant recovery failed")
+        RecoverySummary(2, 1, 1),
+        RuntimeError("tenant recovery failed"),
     ]
 
     with pytest.raises(RuntimeError, match="tenant recovery failed"):

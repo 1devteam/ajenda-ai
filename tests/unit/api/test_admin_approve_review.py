@@ -22,6 +22,7 @@ from backend.api.routes import admin as admin_module
 from backend.app.dependencies.db import get_db_session
 from backend.app.dependencies.services import get_queue_adapter
 
+
 @pytest.fixture(autouse=True)
 def mock_session_events():
     # Mock only SQLAlchemy event transport; exercise the real tenant binding.
