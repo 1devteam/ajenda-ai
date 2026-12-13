@@ -11,9 +11,10 @@ TIMEOUT_SECONDS="${AJENDA_PROOF_TIMEOUT_SECONDS:-90}"
 POLL_SECONDS="${AJENDA_PROOF_POLL_SECONDS:-2}"
 CURL_CONNECT_TIMEOUT_SECONDS="${AJENDA_PROOF_CURL_CONNECT_TIMEOUT_SECONDS:-5}"
 CURL_MAX_TIME_SECONDS="${AJENDA_PROOF_CURL_MAX_TIME_SECONDS:-10}"
-GRAFT_IMPACT_REPORT="${AJENDA_PROOF_GRAFT_IMPACT_REPORT:-/tmp/ajenda-graph-impact-report.json}"
-GRAFT_RUNTIME_EVIDENCE="${AJENDA_PROOF_GRAFT_RUNTIME_EVIDENCE:-/tmp/ajenda-runtime-evidence.json}"
-GRAFT_RUNTIME_IMPACT="${AJENDA_PROOF_GRAFT_RUNTIME_IMPACT:-/tmp/ajenda-graph-runtime-impact.json}"
+GRAFT_OUTPUT_DIR="${AJENDA_PROOF_GRAFT_OUTPUT_DIR:-$(mktemp -d)}"
+GRAFT_IMPACT_REPORT="${AJENDA_PROOF_GRAFT_IMPACT_REPORT:-$GRAFT_OUTPUT_DIR/graph-impact-report.json}"
+GRAFT_RUNTIME_EVIDENCE="${AJENDA_PROOF_GRAFT_RUNTIME_EVIDENCE:-$GRAFT_OUTPUT_DIR/runtime-evidence.json}"
+GRAFT_RUNTIME_IMPACT="${AJENDA_PROOF_GRAFT_RUNTIME_IMPACT:-$GRAFT_OUTPUT_DIR/graph-runtime-impact.json}"
 
 log() {
   printf '[live-runtime-proof] %s\n' "$*"
@@ -109,6 +110,19 @@ require_command curl
 require_command grep
 require_command python
 
+if [[ "$GRAFT_IMPACT_REPORT" == "$GRAFT_RUNTIME_EVIDENCE" ||
+      "$GRAFT_IMPACT_REPORT" == "$GRAFT_RUNTIME_IMPACT" ||
+      "$GRAFT_RUNTIME_EVIDENCE" == "$GRAFT_RUNTIME_IMPACT" ]]; then
+  fail "GRAFT proof output paths must be distinct"
+fi
+for output in "$GRAFT_IMPACT_REPORT" "$GRAFT_RUNTIME_EVIDENCE" "$GRAFT_RUNTIME_IMPACT"; do
+  if [[ -e "$output" || -L "$output" ]]; then
+    fail "proof output already exists; use a fresh path: $output"
+  fi
+  mkdir -p "$(dirname "$output")"
+done
+log "GRAFT runtime evidence output: $GRAFT_RUNTIME_EVIDENCE"
+
 if [[ ! -f "$COMPOSE_FILE" ]]; then
   fail "compose file not found: $COMPOSE_FILE"
 fi
@@ -169,7 +183,7 @@ if [[ -f "$GRAFT_RUNTIME_EVIDENCE" ]]; then
     --runtime-evidence "$GRAFT_RUNTIME_EVIDENCE" \
     --output "$GRAFT_RUNTIME_IMPACT"
 else
-  fail "operator mission proof did not produce runtime evidence"
+  fail "operator mission proof status=$proof_status; runtime evidence unavailable"
 fi
 
 if (( proof_status != 0 )); then

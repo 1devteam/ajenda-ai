@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -174,7 +176,45 @@ def seed_internal_crm_fixture(*, api_base: str, headers: dict[str, str]) -> None
         )
 
 
+def persist_runtime_evidence(payload: dict[str, Any], *, mission_id: str) -> None:
+    """Persist only a matching public runtime projection, atomically."""
+
+    if payload.get("mission_id") != mission_id:
+        raise ProofFailure("runtime evidence does not match the confirmed mission")
+    if not RUNTIME_EVIDENCE_OUTPUT:
+        return
+    output = Path(RUNTIME_EVIDENCE_OUTPUT)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=output.parent, prefix=f".{output.name}.", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        temporary.replace(output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def capture_failed_launch(*, mission_id: str, headers: dict[str, str]) -> None:
+    """Collect read-only diagnostics without masking the launch failure."""
+
+    if not RUNTIME_EVIDENCE_OUTPUT:
+        return
+    try:
+        evidence = request("GET", API_BASE, f"/v1/missions/{mission_id}/runtime-evidence", headers=headers)
+        persist_runtime_evidence(evidence, mission_id=mission_id)
+    except (ProofFailure, OSError, ValueError) as exc:
+        print(f"launch failure evidence unavailable: {type(exc).__name__}", file=sys.stderr)
+
+
 def main() -> int:
+    if RUNTIME_EVIDENCE_OUTPUT:
+        output = Path(RUNTIME_EVIDENCE_OUTPUT)
+        if output.exists() or output.is_symlink():
+            raise ProofFailure("runtime evidence output already exists; use a fresh proof path")
     frontend = urllib.request.urlopen(f"{FRONTEND_BASE}/", timeout=30).read().decode("utf-8")
     if 'id="root"' not in frontend:
         raise ProofFailure("frontend root page did not contain the SPA mount point")
@@ -220,16 +260,22 @@ def main() -> int:
     if confirmed.get("runtime_queued") is not False:
         raise ProofFailure("confirmation granted runtime queue authority")
 
-    launched = request(
-        "POST",
-        API_BASE,
-        f"/v1/missions/{mission_id}/launch",
-        headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
-    )
+    try:
+        launched = request(
+            "POST",
+            API_BASE,
+            f"/v1/missions/{mission_id}/launch",
+            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+        )
+    except (ProofFailure, OSError, ValueError):
+        capture_failed_launch(mission_id=mission_id, headers=headers)
+        raise
     queued_task_ids = launched.get("queued_task_ids")
     if not isinstance(queued_task_ids, list) or not queued_task_ids:
+        capture_failed_launch(mission_id=mission_id, headers=headers)
         raise ProofFailure(f"launch returned no queued task IDs: {json.dumps(launched, sort_keys=True)}")
     if launched.get("blockers"):
+        capture_failed_launch(mission_id=mission_id, headers=headers)
         raise ProofFailure(f"launch returned blockers: {launched['blockers']}")
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
@@ -239,12 +285,9 @@ def main() -> int:
     while time.monotonic() < deadline:
         lifecycle = request("GET", API_BASE, f"/v1/missions/{mission_id}/lifecycle", headers=headers)
         runtime_evidence = request("GET", API_BASE, f"/v1/missions/{mission_id}/runtime-evidence", headers=headers)
+        persist_runtime_evidence(runtime_evidence, mission_id=mission_id)
         mission_state = (lifecycle.get("mission") or {}).get("status")
         if mission_state in {"failed", "blocked", "cancelled", "dead_lettered"}:
-            if RUNTIME_EVIDENCE_OUTPUT:
-                output = Path(RUNTIME_EVIDENCE_OUTPUT)
-                output.parent.mkdir(parents=True, exist_ok=True)
-                output.write_text(json.dumps(runtime_evidence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             raise ProofFailure(
                 "mission reached terminal failure before deliverable: "
                 f"status={mission_state} lifecycle={json.dumps(lifecycle, sort_keys=True)} "
@@ -284,10 +327,6 @@ def main() -> int:
     task_state = deliverable.get("task_state") or {}
     completion = deliverable.get("completion") or {}
     prospects = deliverable.get("prospects")
-    if RUNTIME_EVIDENCE_OUTPUT:
-        output = Path(RUNTIME_EVIDENCE_OUTPUT)
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(runtime_evidence or {}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     mission_status = (lifecycle or {}).get("mission", {}).get("status") or (runtime_evidence or {}).get(
         "mission_status"
@@ -304,13 +343,19 @@ def main() -> int:
     if not isinstance(reconciliation, dict):
         raise ProofFailure("completed mission omitted runtime reconciliation")
     if reconciliation.get("status") != "aligned":
-        raise ProofFailure(f"shadow/runtime reconciliation was not aligned: {json.dumps(reconciliation, sort_keys=True)}")
+        raise ProofFailure(
+            f"shadow/runtime reconciliation was not aligned: {json.dumps(reconciliation, sort_keys=True)}"
+        )
     if reconciliation.get("grants_execution_authority") is not False:
         raise ProofFailure("runtime reconciliation granted execution authority")
     if reconciliation.get("semantic_mismatch_codes"):
-        raise ProofFailure(f"semantic reconciliation reported contradictions: {reconciliation['semantic_mismatch_codes']}")
+        raise ProofFailure(
+            f"semantic reconciliation reported contradictions: {reconciliation['semantic_mismatch_codes']}"
+        )
     if reconciliation.get("semantic_drift_codes"):
-        raise ProofFailure(f"semantic reconciliation reported unexplained drift: {reconciliation['semantic_drift_codes']}")
+        raise ProofFailure(
+            f"semantic reconciliation reported unexplained drift: {reconciliation['semantic_drift_codes']}"
+        )
 
     contradictions = (runtime_evidence or {}).get("contradictions", [])
     if contradictions:

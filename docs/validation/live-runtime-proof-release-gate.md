@@ -92,7 +92,8 @@ Configurable inputs:
 | `AJENDA_OPERATOR_PROOF_EXPECTED_PROSPECT_COUNT` | `5` | Expected rows for the selected proof instruction |
 | `AJENDA_PROOF_FRONTEND_BASE_URL` | `http://localhost:8080` | Frontend base URL used by the operator mission proof |
 | `AJENDA_PROOF_GRAFT_BASE_REF` / `AJENDA_PROOF_GRAFT_HEAD_REF` | `HEAD^` / `HEAD` | Git refs used to build the static GRAFT impact snapshot |
-| `AJENDA_PROOF_GRAFT_RUNTIME_IMPACT` | `/tmp/ajenda-graph-runtime-impact.json` | Joined static/runtime GRAFT artifact produced by the proof |
+| `AJENDA_PROOF_GRAFT_OUTPUT_DIR` | Fresh temporary directory | Root for the three proof artifacts; CI uses `artifacts/live-runtime-proof` |
+| `AJENDA_PROOF_GRAFT_RUNTIME_IMPACT` | `$GRAFT_OUTPUT_DIR/graph-runtime-impact.json` | Joined static/runtime GRAFT artifact produced by the proof; explicit output overrides must be fresh |
 | `AJENDA_PROOF_PLUGIN_LANE_ENABLED` | unset (`0`) | When `1`, run optional plugin proof after the operator mission proof |
 | `AJENDA_PROOF_AUTONOMY_LANE` | unset (`0`) | When `1`, plugin script also runs informed-autonomy tier-3 queue proof |
 | `AJENDA_E2E_HUBSPOT_PAK` | unset | HubSpot bearer/PAK for live CRM plugin lane |
@@ -126,10 +127,15 @@ verification rule. A staging proof must also expose a verification code or
 provide a test mailbox delivery path; production email verification remains
 private.
 
-The live proof also writes the mission runtime-evidence response and joins it
-with the static impact snapshot using
-`graph_runtime_impact.py`. The joined artifact is diagnostic evidence only; it
-does not grant execution authority or decide whether a repair is authorized.
+The live proof preserves the latest matching mission runtime-evidence response
+on polling, terminal failure, and timeout, and attempts read-only evidence
+collection when launch fails or is held for review. A failed evidence read
+cannot replace the original launch failure. The output paths must be fresh;
+prior proof receipts cannot satisfy a later run. The proof joins the observed
+runtime response with the static impact snapshot using `graph_runtime_impact.py`.
+The joined artifact is diagnostic evidence only; it does not grant execution
+authority or decide whether a repair is authorized. A blocked or failed mission
+still fails the proof.
 
 The broader mission portfolio is defined in
 `docs/validation/mission-verification-portfolio.v1.json`. It marks which
@@ -175,7 +181,13 @@ The workflow uploads diagnostics on success or failure:
 ```text
 artifacts/live-runtime-proof/compose-ps.txt
 artifacts/live-runtime-proof/compose-logs.txt
+artifacts/live-runtime-proof/graph-impact-report.json
+artifacts/live-runtime-proof/runtime-evidence.json
+artifacts/live-runtime-proof/graph-runtime-impact.json
 ```
+
+Graph artifacts are uploaded when produced; missing observations remain missing.
+The main push, pre-merge, and manual full-proof workflows retain these diagnostics.
 
 ---
 
