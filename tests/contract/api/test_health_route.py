@@ -7,6 +7,10 @@ from backend.main import create_app
 from backend.metrics.prometheus_exporter import readiness_dependency_samples
 
 
+# The real application lifespan requires a migrated primary and vector schema.
+pytestmark = pytest.mark.usefixtures("pg_engine")
+
+
 class _FailIfCalled:
     def ping(self) -> bool:
         raise AssertionError("dependency ping should not be called for health")
@@ -14,9 +18,9 @@ class _FailIfCalled:
 
 def test_health_route_returns_ok() -> None:
     app = create_app()
-    app.state.database_runtime = _FailIfCalled()
-    app.state.queue_adapter = _FailIfCalled()
     with TestClient(app) as client:
+        app.state.database_runtime = _FailIfCalled()
+        app.state.queue_adapter = _FailIfCalled()
         response = client.get("/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
@@ -24,9 +28,9 @@ def test_health_route_returns_ok() -> None:
 
 def test_system_health_is_deprecated_alias_of_root_health() -> None:
     app = create_app()
-    app.state.database_runtime = _FailIfCalled()
-    app.state.queue_adapter = _FailIfCalled()
     with TestClient(app) as client:
+        app.state.database_runtime = _FailIfCalled()
+        app.state.queue_adapter = _FailIfCalled()
         response = client.get("/v1/system/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}

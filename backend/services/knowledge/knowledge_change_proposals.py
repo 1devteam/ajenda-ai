@@ -164,11 +164,8 @@ def build_knowledge_change_proposals(
     """
 
     now = generated_at or datetime.now(UTC)
-    raw_reconciliation = (
-        runtime_state.runtime_reconciliation.status
-        if runtime_state and runtime_state.runtime_reconciliation
-        else "not_available"
-    )
+    observation = runtime_state.current_runtime_reconciliation() if runtime_state is not None else None
+    raw_reconciliation = observation.status if observation is not None else "not_available"
     reconciliation: Literal["not_available", "aligned", "incomplete", "drifted", "contradictory"] = (
         "not_available" if raw_reconciliation == "not_run" else raw_reconciliation
     )

@@ -24,24 +24,6 @@ def _node_key(item: dict[str, Any]) -> str | None:
     return str(value) if value else None
 
 
-def _nested_strings(value: Any) -> list[str]:
-    """Collect strings from a runtime snapshot without interpreting them."""
-
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        result: list[str] = []
-        for item in value.values():
-            result.extend(_nested_strings(item))
-        return result
-    if isinstance(value, list):
-        result = []
-        for item in value:
-            result.extend(_nested_strings(item))
-        return result
-    return []
-
-
 def _runtime_consistency_facts(
     runtime_projection: dict[str, Any], task_flows: list[dict[str, Any]]
 ) -> tuple[list[str], list[str]]:
@@ -72,15 +54,6 @@ def _runtime_consistency_facts(
             and not flow.get("artifact_ids")
         ):
             artifact_linkage_gaps.add(f"task:{task_id}:output_without_artifact_identity:{contract_key}")
-
-    queue_admitted = any(
-        isinstance(flow.get("queue_admitted"), bool) and flow.get("queue_admitted") for flow in task_flows
-    )
-    stale_admission_text = any(
-        "no runtime work was queued or dispatched" in text.lower() for text in _nested_strings(runtime_projection)
-    )
-    if queue_admitted and stale_admission_text:
-        contradictions.add("runtime_admission_summary_conflicts_with_observed_queue_execution")
 
     mission_status = str(runtime_projection.get("mission_status") or "").lower()
     acceptance = runtime_projection.get("acceptance")
@@ -135,6 +108,23 @@ def build_runtime_impact_artifact(
     observed_keys = {key for item in task_flows if (key := _node_key(item)) and item.get("status") is not None}
     unobserved_selected = sorted(selected_keys - observed_keys)
     static_nodes = _static_nodes(impact_report)
+    # Keep factual stage observations separate. Admission is not publication,
+    # publication is not execution, and a materialized task is not a result.
+    task_observations = [
+        {
+            "task_id": flow.get("task_id"),
+            "node_key": flow.get("node_key"),
+            "task_status": flow.get("status"),
+            "queue_admitted": flow.get("queue_admitted"),
+            "queue_publication": flow.get("queue_publication") or {"status": "unavailable"},
+            "binding_observation": flow.get("binding_observation") or {"status": "unavailable"},
+            "lease_ids": flow.get("lease_ids") or [],
+            "lineage_ids": flow.get("lineage_ids") or [],
+            "evidence_ids": flow.get("evidence_ids") or [],
+            "artifact_ids": flow.get("artifact_ids") or [],
+        }
+        for flow in task_flows
+    ]
     runtime_nodes = [
         {
             "id": key,
@@ -189,6 +179,7 @@ def build_runtime_impact_artifact(
             "observed_nodes": runtime_nodes,
             "selected_unobserved_nodes": runtime_unobserved,
             "task_flow_count": len(task_flows),
+            "task_observations": task_observations,
             "contradictions": contradictions,
             "artifact_linkage_gaps": artifact_linkage_gaps,
             "missing_evidence": missing,

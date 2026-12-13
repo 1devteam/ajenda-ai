@@ -285,3 +285,33 @@ def test_route_distinguishes_absent_and_invalid_runtime_state(monkeypatch) -> No
 
     assert invalid.status_code == 409
     assert invalid.json() == {"detail": "mission deliverable assembly is invalid"}
+
+
+def test_runtime_evidence_get_preserves_review_held_mission(monkeypatch):
+    tenant_id = uuid.uuid4()
+    mission = _mission(tenant_id=str(tenant_id), instruction="Return drafts.")
+    before = dict(mission.metadata_json)
+    db = MagicMock()
+    db.scalar.return_value = mission
+    db.connection.return_value.scalar.return_value = False
+    app = _build_app(tenant_id)
+    app.dependency_overrides[get_tenant_db_session] = lambda: db
+    monkeypatch.setattr(route_module, "require_route_permission", lambda **_: None)
+    for name, method in (
+        ("ExecutionTaskRepository", "list_for_mission_for_tenant"),
+        ("LineageRecordRepository", "list_for_mission_for_tenant"),
+        ("EvidenceRepository", "list_for_mission"),
+        ("AuditEventRepository", "list_for_mission_for_tenant"),
+    ):
+        repo = MagicMock()
+        getattr(repo, method).return_value = []
+        monkeypatch.setattr(route_module, name, lambda _db, repo=repo: repo)
+    response = TestClient(app).get(f"/v1/missions/{mission.id}/runtime-evidence")
+    assert response.status_code == 200, response.text
+    assert mission.status == "running" and mission.metadata_json == before
+    db.add.assert_not_called()
+    db.flush.assert_not_called()
+    db.execute.assert_not_called()
+    db.commit.assert_not_called()
+    db.scalar.return_value = None
+    assert TestClient(app).get(f"/v1/missions/{mission.id}/runtime-evidence").status_code == 404

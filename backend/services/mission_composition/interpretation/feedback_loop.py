@@ -5,6 +5,7 @@ No job selection, execution authority, persistence, or failure evaluation lives 
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -32,8 +33,7 @@ _SEMANTIC_QUALIFICATION_NEGATION = re.compile(
 _MAX_INTERPRETATION_PASSES = 3
 
 # Semantic feedback may enrich canonical requested outcomes and their evidence.
-# Source-derived scope and authority must remain owned by the initial pass.
-# Keep this tuple explicit and regression-probed when MissionIntent evolves.
+# CB-01 preserves these first-pass guards until provenance-aware reconciliation.
 _IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
     "raw_instruction",
     "normalized_instruction",
@@ -56,6 +56,37 @@ _IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
     "context_requirements",
     "deliverable_request",
 )
+
+
+_INTENT_TELEMETRY_FIELDS = frozenset(
+    {
+        "interpretation_passes",
+        "interpretation_stop_reason",
+        "components_available",
+        "components_executed",
+        "components_contributing",
+        "components_active",
+    }
+)
+
+
+def _material_intent_signature(intent: MissionIntent) -> str:
+    """Compare meaning without pass bookkeeping or component telemetry."""
+    payload = intent.model_dump(mode="json", exclude=set(_INTENT_TELEMETRY_FIELDS))
+    for evidence in payload["interpretation_evidence"]:
+        evidence.pop("components_active", None)
+    # Evidence is a collection of observations, not an ordered instruction.
+    payload["interpretation_evidence"].sort(key=lambda item: json.dumps(item, sort_keys=True))
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _semantic_selection_signature(selection: SemanticSelection) -> str:
+    """Canonicalize unordered lattice evidence without introducing job authority."""
+    payload = selection.model_dump(mode="json", exclude={"bindings", "component_job_guidance"})
+    for key, value in payload.items():
+        if isinstance(value, list):
+            payload[key] = sorted(value, key=lambda item: json.dumps(item, sort_keys=True))
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
 def _source_contract_changed(current: MissionIntent, candidate: MissionIntent) -> bool:
@@ -97,9 +128,8 @@ def _builtin_qualification_proposal(context: FeedbackContext) -> FeedbackProposa
         context.semantic_selection,
         context.intent,
     )
-    normalized = normalize_concept_text(context.instruction)
     source = next(
-        (term for term in ("lead quality", "qualification") if term in normalized),
+        (term for term in ("lead quality", "qualification") if term in context.semantic_selection.matched_terms),
         None,
     )
     return FeedbackProposal(
@@ -118,6 +148,7 @@ def _collect_feedback(
     intent: MissionIntent,
     selection: SemanticSelection,
     providers: tuple[FeedbackProvider, ...],
+    proposal_receipts: list[FeedbackProposal] | None = None,
 ) -> tuple[frozenset[str], tuple[str, ...]]:
     """Validate builtin and opt-in providers before passing hints to the core."""
 
@@ -150,6 +181,8 @@ def _collect_feedback(
         if novel:
             contributing.add(proposal.provider_id)
             merged.update(novel)
+    if proposal_receipts is not None:
+        proposal_receipts.extend(proposal.model_copy(deep=True) for proposal in proposals if proposal.outcome_hints)
     # Providers may repeat already accepted hints without causing cycles.
     return frozenset(merged), tuple(sorted(contributing))
 
@@ -196,7 +229,10 @@ def interpret_with_semantic_feedback(
             reason="initial_interpretation",
         )
     ]
-    seen = {(tuple(current.requested_outcomes), tuple(selection.concepts))}
+    current_signature = (_material_intent_signature(current), _semantic_selection_signature(selection))
+    seen = {current_signature}
+    accepted_hints: frozenset[str] = frozenset()
+    accepted_proposals: list[FeedbackProposal] = []
     stop_reason = "converged"
     initial_conflicts = selection.conflicts
     providers = tuple(feedback_providers)
@@ -211,13 +247,22 @@ def interpret_with_semantic_feedback(
             tenant_override_conflicts=initial_conflicts,
             validate_job_bindings=False,
         )
+        proposals: list[FeedbackProposal] = []
         try:
+            # Revalidate the original accepted evidence, not just its outcome ID.
+            if accepted_proposals:
+                context = FeedbackContext(
+                    instruction=instruction, pass_number=pass_number, intent=current, semantic_selection=next_selection
+                )
+                for proposal in accepted_proposals:
+                    validated_hints(proposal, context=context)
             hints, contributor_ids = _collect_feedback(
                 instruction=instruction,
                 pass_number=pass_number,
                 intent=current,
                 selection=next_selection,
                 providers=providers,
+                proposal_receipts=proposals,
             )
         except (FeedbackContractError, ValueError):
             history.append(
@@ -231,8 +276,8 @@ def interpret_with_semantic_feedback(
             )
             stop_reason = "rejected"
             break
-        concepts_changed = set(next_selection.concepts) != set(selection.concepts)
-        if not hints and not concepts_changed:
+        next_selection_signature = _semantic_selection_signature(next_selection)
+        if not hints and next_selection_signature == current_signature[1]:
             break
         candidate = interpreter_module._interpret_instruction_pass(
             instruction,
@@ -240,7 +285,7 @@ def interpret_with_semantic_feedback(
             spelling_enabled=spelling_enabled,
             fuzzy_enabled=fuzzy_enabled,
             semantic_selection=next_selection,
-            semantic_outcome_hints=hints,
+            semantic_outcome_hints=accepted_hints | hints,
         )
         # A future interpreter module must not smuggle invalid nested state
         # through a model_copy or in-place mutation before guard comparison.
@@ -260,19 +305,24 @@ def interpret_with_semantic_feedback(
             )
             stop_reason = "rejected"
             break
-        signature = (tuple(candidate.requested_outcomes), tuple(next_selection.concepts))
+        signature = (_material_intent_signature(candidate), next_selection_signature)
         rejection = ""
-        if signature in seen:
-            rejection = "repeated_interpretation"
-            stop_reason = "cycle"
-        elif not hints.issubset(set(candidate.requested_outcomes)):
-            rejection = "feedback_not_grounded"
+        if _source_contract_changed(current, candidate):
+            rejection = "source_or_authority_contract_changed"
         elif not set(current.requested_outcomes).issubset(candidate.requested_outcomes):
             rejection = "existing_outcome_removed"
         elif current.interpretation_ready and not candidate.interpretation_ready:
             rejection = "readiness_regressed"
-        elif _source_contract_changed(current, candidate):
-            rejection = "source_or_authority_contract_changed"
+        elif not (accepted_hints | hints).issubset(set(candidate.requested_outcomes)):
+            rejection = "feedback_not_grounded"
+        elif signature != current_signature and signature in seen:
+            rejection = "repeated_interpretation"
+            stop_reason = "cycle"
+        reason = (
+            "fixed_point"
+            if signature == current_signature
+            else ("semantic_context_updated" if signature[0] == current_signature[0] else "new_semantic_information")
+        )
         history.append(
             InterpretationPassTrace(
                 pass_number=pass_number,
@@ -281,13 +331,19 @@ def interpret_with_semantic_feedback(
                 feedback_hints=tuple(sorted(hints)),
                 feedback_provider_ids=contributor_ids,
                 decision="rejected" if rejection else "accepted",
-                reason=rejection or "new_semantic_information",
+                reason=rejection or reason,
             )
         )
         if rejection:
             if stop_reason != "cycle":
                 stop_reason = "rejected"
             break
+        if signature == current_signature:
+            stop_reason = "converged"
+            break
+        accepted_hints |= hints
+        accepted_proposals.extend(proposal for proposal in proposals if set(proposal.outcome_hints) & hints)
+        current_signature = signature
         seen.add(signature)
         current = candidate
         selection = next_selection

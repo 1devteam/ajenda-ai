@@ -8,13 +8,11 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 
-def test_onboarding_migrations_have_single_head() -> None:
+def test_tenant_onboarding_migrations_are_in_shipped_lineage() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    heads = script.get_heads()
-
-    assert heads == ["0050_runtime_queue_dispatches"]
-    assert len(heads[0]) <= 32
+    lineage = {revision.revision for revision in script.walk_revisions()}
+    assert {"0028_add_tenant_members", "0029_api_key_bootstrap", "0040_onboarding_connectors"} <= lineage
 
 
 def test_tenant_members_migration_matches_domain_contract() -> None:

@@ -180,28 +180,13 @@ jobs:
             --timeout=60
 
   # ─────────────────────────────────────────────────────────────────────────
-  # Job 4: Migration safety — verify downgrade/upgrade round-trip
+  # Job 4: Migration safety — reversible history and forward-only security
   # Catches migration regressions before they reach production.
   # ─────────────────────────────────────────────────────────────────────────
   migration-safety:
     name: Migration Round-Trip
     runs-on: ubuntu-latest
     needs: lint
-
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_DB: ajenda_test
-          POSTGRES_USER: ajenda_test
-          POSTGRES_PASSWORD: ajenda_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ajenda_test -d ajenda_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
 
     steps:
       - name: Checkout
@@ -218,14 +203,11 @@ jobs:
           pip install --upgrade pip
           pip install ".[dev]"
 
-      - name: Upgrade to head
-        run: alembic upgrade head
+      - name: Verify Docker daemon for Testcontainers
+        run: docker info
 
-      - name: Downgrade to base
-        run: alembic downgrade base
-
-      - name: Upgrade again (verify idempotency)
-        run: alembic upgrade head
+      - name: Verify migration safety using existing local parity gate
+        run: bash scripts/run_ci_parity.sh --migration-only
 
   # ─────────────────────────────────────────────────────────────────────────
   # Job 5: Docker build — verify the image builds cleanly
@@ -282,7 +264,7 @@ jobs:
       AJENDA_PROOF_TIMEOUT_SECONDS: "120"
       AJENDA_PROOF_POLL_SECONDS: "2"
       AJENDA_PROOF_COMPOSE_ENV_FILE: deploy/compose/.env.prod
-      AJENDA_PROOF_COMPOSE_PROJECT_NAME: ajenda-ai
+      AJENDA_PROOF_COMPOSE_PROJECT_NAME: ajenda-ci-${{ github.run_id }}-${{ github.run_attempt }}
       AJENDA_OPERATOR_MISSION_PROOF: "1"
       # Deterministic fixture lane proves the deployed queue/worker/artifact
       # path without pretending a fresh tenant has a public-search provider.
@@ -296,53 +278,15 @@ jobs:
           # GRAFT impact artifact; the default shallow checkout has no parent.
           fetch-depth: 0
 
-      - name: Write prod-like Compose environment
-        run: |
-          python - <<'PY'
-          from __future__ import annotations
-
-          from pathlib import Path
-          from uuid import uuid4
-
-          env_path = Path("deploy/compose/.env.prod")
-          worker_tenant_id = uuid4()
-          postgres_password = f"ci-{uuid4().hex}"
-          env_path.write_text(
-              "\n".join(
-                  [
-                      f"POSTGRES_PASSWORD={postgres_password}",
-                      f"AJENDA_DATABASE_URL=postgresql+psycopg://ajenda:{postgres_password}@db:5432/ajenda",
-                      "AJENDA_DB_POOL_SIZE=10",
-                      "AJENDA_DB_MAX_OVERFLOW=20",
-                      "AJENDA_DB_POOL_TIMEOUT=30",
-                      "AJENDA_DB_POOL_RECYCLE=1800",
-                      "AJENDA_QUEUE_ADAPTER=redis",
-                      "AJENDA_QUEUE_URL=redis://redis:6379/0",
-                      "AJENDA_ENV=staging",
-                      "AJENDA_LOG_LEVEL=INFO",
-                      "AJENDA_LOG_JSON=false",
-                      "AJENDA_APP_NAME=Ajenda AI Live Runtime Proof",
-                      "AJENDA_HOST=0.0.0.0",
-                      "AJENDA_PORT=8000",
-                      "AJENDA_OIDC_ISSUER=http://localhost:8080/realms/ajenda",
-                      "AJENDA_OIDC_AUDIENCE=ajenda-api",
-                      "AJENDA_OIDC_JWKS_URI=http://localhost:8080/realms/ajenda/protocol/openid-connect/certs",
-                      "AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN=true",
-                      "AJENDA_WORKER_TENANT_MODE=multi",
-                      f"AJENDA_WORKER_TENANT_ID={worker_tenant_id}",
-                      "AJENDA_RATE_LIMIT_REQUESTS=10000",
-                      "AJENDA_RATE_LIMIT_WINDOW_SECONDS=60",
-                      "AJENDA_REDACT_KEYS=password,secret,token,api_key,authorization,cookie,set-cookie",
-                      "",
-                  ]
-              ),
-              encoding="utf-8",
-          )
-          PY
+      - name: Prepare restricted prod-like Compose environment
+        run: python deploy/scripts/prepare-live-proof.py
 
       - name: Run live runtime proof
         run: bash deploy/scripts/live-runtime-proof.sh
 
       - name: Stop compose stack
         if: always()
-        run: docker compose -p "$AJENDA_PROOF_COMPOSE_PROJECT_NAME" --env-file "$AJENDA_PROOF_COMPOSE_ENV_FILE" -f deploy/compose/docker-compose.prod.yml down --remove-orphans
+        run: |
+          if [[ -f "$AJENDA_PROOF_COMPOSE_ENV_FILE" ]]; then
+            docker compose -p "$AJENDA_PROOF_COMPOSE_PROJECT_NAME" --env-file "$AJENDA_PROOF_COMPOSE_ENV_FILE" -f deploy/compose/docker-compose.prod.yml down --remove-orphans
+          fi

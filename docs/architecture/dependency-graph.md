@@ -69,6 +69,27 @@ Every edge has `from`, `to`, `type`, and `evidence`. Edge types are not intercha
 
 Canonical direction is `consumer -> dependency`. Reverse traversal answers what a change can affect; forward traversal answers what the changed component relies on.
 
+## Selective responsibility resolution
+
+The module-first JSON graph also observes selected source symbols: mission-composition
+functions, class-qualified methods, directly declared nested handlers, literal FastAPI
+routes, named `ActionDefinition` handlers and direct test references. The selected
+sources are listed in `graph_function_inventory.py` and in the generated graph metadata.
+PR584 responsibility resolution is preserved on current recovery paths. A direct nested
+call is attributed to its nested symbol instead of falsely attributing it to its parent.
+These are static relationships, not runtime call traces: dynamically resolved dispatch,
+indirect bindings and arbitrary Python control flow are not exhaustively resolved. Test
+edges select candidates for proof; they do not prove execution.
+
+Production Python source that cannot be read or parsed raises an explicit graph build
+error rather than silently dropping dependencies. The canonical representation remains
+JSON, without ASCII V2. The aggregate `graft_plus_gate.py` writes atomic incremental
+receipts before subprocess launch, during long-running steps and after completion or
+interruption, including commands, elapsed time, exit status and bounded diagnostic tails.
+An incomplete receipt is not a passed gate or an automatically resumable execution.
+Use separate output paths for independent gate runs. `graph_tests_requested` records
+whether the optional graph-test step was requested.
+
 ## Database and RLS semantics
 
 The graph derives table facts from Alembic rather than treating PostgreSQL as one opaque tenant boundary.

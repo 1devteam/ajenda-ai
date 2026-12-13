@@ -74,10 +74,17 @@ def test_rls_inventory_preserves_explicit_cross_tenant_exceptions() -> None:
     nodes = {node["id"]: node for node in graph["nodes"]}
     finding_ids = {item["id"] for item in graph["semantic_findings"]}
 
-    for table in ("audit_events", "tenant_members", "stripe_webhook_events"):
+    for table in ("audit_events", "tenant_members"):
         node = nodes[f"db:table:{table}"]
         assert node["rls_exempt"] is True
         assert f"rls-missing:{table}" not in finding_ids
+
+    stripe_receipts = nodes["db:table:stripe_webhook_events"]
+    assert stripe_receipts["rls_exempt"] is False
+    assert stripe_receipts["rls_enabled"] is True
+    assert stripe_receipts["rls_forced"] is True
+    assert stripe_receipts["rls_complete"] is True
+    assert "rls-missing:stripe_webhook_events" not in finding_ids
 
     auth_sessions = nodes["db:table:customer_auth_sessions"]
     assert auth_sessions["rls_exempt"] is True

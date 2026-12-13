@@ -1,5 +1,6 @@
--- Assurance is an independent observer, not a runtime authority.
+-- Assurance observes canonical state and persists its own findings.
 -- Execute as the authorized migration owner after schema migration.
+-- Any failed assertion rolls back the complete privilege transaction.
 
 BEGIN;
 
@@ -9,7 +10,7 @@ REVOKE ALL PRIVILEGES ON ALL TABLES
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES
     IN SCHEMA public FROM ajenda_assurance;
 
--- Remove stale column-level grants independently of table grants.
+-- Table-level revocation does not remove individual column grants.
 DO $$
 DECLARE
     existing_grant record;
@@ -52,80 +53,283 @@ GRANT SELECT, INSERT, UPDATE
     ON public.assurance_metric_state
     TO ajenda_assurance;
 
--- Reject inherited, PUBLIC, ownership or residual column privileges
--- that could permit unauthorized application-state mutations.
+-- Remove direct future-object grants from the migration owner.
+ALTER DEFAULT PRIVILEGES FOR ROLE ajenda_migrator
+    REVOKE ALL ON TABLES FROM ajenda_assurance;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ajenda_migrator
+    REVOKE ALL ON SEQUENCES FROM ajenda_assurance;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ajenda_migrator
+    IN SCHEMA public
+    REVOKE ALL ON TABLES FROM ajenda_assurance;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE ajenda_migrator
+    IN SCHEMA public
+    REVOKE ALL ON SEQUENCES FROM ajenda_assurance;
+
 DO $$
 DECLARE
     relation record;
+    attribute record;
+    routine record;
+    privilege_name text;
+    expected_select boolean;
+    expected_insert boolean;
+    expected_update boolean;
 BEGIN
+    -- Inspect all accessible application relations, including views.
     FOR relation IN
-        SELECT c.oid, c.relname
+        SELECT c.oid, c.relname, n.nspname
         FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n
             ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public'
-          AND c.relkind IN ('r', 'p')
+        WHERE n.nspname NOT IN (
+            'pg_catalog',
+            'information_schema'
+        )
+          AND left(n.nspname, 3) <> 'pg_'
+          AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
     LOOP
-        IF relation.relname NOT IN (
-            'assurance_snapshots',
-            'assurance_metric_state'
-        ) AND (
-            has_any_column_privilege(
-                'ajenda_assurance', relation.oid, 'INSERT'
-            )
-            OR has_any_column_privilege(
-                'ajenda_assurance', relation.oid, 'UPDATE'
-            )
-        ) THEN
-            RAISE EXCEPTION
-                'Unauthorized Assurance write permission: %',
-                relation.relname;
-        END IF;
+        expected_insert :=
+            relation.nspname = 'public'
+            AND relation.relname IN (
+                'assurance_snapshots',
+                'assurance_metric_state'
+            );
 
-        IF has_table_privilege(
-            'ajenda_assurance', relation.oid, 'DELETE'
-        ) OR has_table_privilege(
-            'ajenda_assurance', relation.oid, 'TRUNCATE'
-        ) OR has_table_privilege(
-            'ajenda_assurance', relation.oid, 'TRIGGER'
-        ) THEN
-            RAISE EXCEPTION
-                'Unauthorized Assurance table authority: %',
-                relation.relname;
-        END IF;
+        expected_update :=
+            relation.nspname = 'public'
+            AND relation.relname = 'assurance_metric_state';
 
-        IF relation.relname NOT IN (
-            'tenants',
-            'alembic_version',
-            'missions',
-            'execution_tasks',
-            'worker_leases',
-            'lineage_records',
-            'evidence_records',
-            'audit_events',
-            'assurance_snapshots',
-            'assurance_metric_state'
-        ) AND has_any_column_privilege(
-            'ajenda_assurance', relation.oid, 'SELECT'
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'DELETE',
+            'TRUNCATE',
+            'TRIGGER',
+            'REFERENCES'
+        ]
+        LOOP
+            IF has_table_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                privilege_name
+            ) THEN
+                RAISE EXCEPTION
+                    'Forbidden Assurance privilege: %.% %',
+                    relation.nspname,
+                    relation.relname,
+                    privilege_name;
+            END IF;
+        END LOOP;
+
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'SELECT',
+            'INSERT',
+            'UPDATE',
+            'DELETE',
+            'TRUNCATE',
+            'TRIGGER',
+            'REFERENCES'
+        ]
+        LOOP
+            IF has_table_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                privilege_name || ' WITH GRANT OPTION'
+            ) THEN
+                RAISE EXCEPTION
+                    'Assurance cannot delegate privileges: %.%',
+                    relation.nspname,
+                    relation.relname;
+            END IF;
+        END LOOP;
+
+        FOR attribute IN
+            SELECT attnum, attname
+            FROM pg_catalog.pg_attribute
+            WHERE attrelid = relation.oid
+              AND attnum > 0
+              AND NOT attisdropped
+        LOOP
+            expected_select :=
+                relation.nspname = 'public'
+                AND (
+                    relation.relname IN (
+                        'alembic_version',
+                        'missions',
+                        'execution_tasks',
+                        'worker_leases',
+                        'lineage_records',
+                        'evidence_records',
+                        'audit_events',
+                        'assurance_snapshots',
+                        'assurance_metric_state'
+                    )
+                    OR (
+                        relation.relname = 'tenants'
+                        AND attribute.attname IN (
+                            'id',
+                            'status',
+                            'deleted_at',
+                            'created_at'
+                        )
+                    )
+                );
+
+            IF has_column_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                attribute.attnum,
+                'SELECT'
+            ) IS DISTINCT FROM expected_select THEN
+                RAISE EXCEPTION
+                    'Incorrect Assurance SELECT: %.%.%',
+                    relation.nspname,
+                    relation.relname,
+                    attribute.attname;
+            END IF;
+
+            IF has_column_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                attribute.attnum,
+                'INSERT'
+            ) IS DISTINCT FROM expected_insert THEN
+                RAISE EXCEPTION
+                    'Incorrect Assurance INSERT: %.%.%',
+                    relation.nspname,
+                    relation.relname,
+                    attribute.attname;
+            END IF;
+
+            IF has_column_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                attribute.attnum,
+                'UPDATE'
+            ) IS DISTINCT FROM expected_update THEN
+                RAISE EXCEPTION
+                    'Incorrect Assurance UPDATE: %.%.%',
+                    relation.nspname,
+                    relation.relname,
+                    attribute.attname;
+            END IF;
+
+            IF has_column_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                attribute.attnum,
+                'REFERENCES'
+            ) THEN
+                RAISE EXCEPTION
+                    'Forbidden Assurance REFERENCES: %.%.%',
+                    relation.nspname,
+                    relation.relname,
+                    attribute.attname;
+            END IF;
+
+            FOREACH privilege_name IN ARRAY ARRAY[
+                'SELECT',
+                'INSERT',
+                'UPDATE',
+                'REFERENCES'
+            ]
+            LOOP
+                IF has_column_privilege(
+                    'ajenda_assurance',
+                    relation.oid,
+                    attribute.attnum,
+                    privilege_name || ' WITH GRANT OPTION'
+                ) THEN
+                    RAISE EXCEPTION
+                        'Forbidden column grant delegation: %.%.%',
+                        relation.nspname,
+                        relation.relname,
+                        attribute.attname;
+                END IF;
+            END LOOP;
+        END LOOP;
+    END LOOP;
+
+    -- Assurance must not control application sequences.
+    FOR relation IN
+        SELECT c.oid, c.relname, n.nspname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n
+            ON n.oid = c.relnamespace
+        WHERE c.relkind = 'S'
+          AND left(n.nspname, 3) <> 'pg_'
+          AND n.nspname <> 'information_schema'
+    LOOP
+        FOREACH privilege_name IN ARRAY ARRAY[
+            'USAGE', 'SELECT', 'UPDATE'
+        ]
+        LOOP
+            IF has_sequence_privilege(
+                'ajenda_assurance',
+                relation.oid,
+                privilege_name
+            ) THEN
+                RAISE EXCEPTION
+                    'Unexpected Assurance sequence access: %.%',
+                    relation.nspname,
+                    relation.relname;
+            END IF;
+        END LOOP;
+    END LOOP;
+
+    -- Do not silently revoke shared function permissions.
+    -- Reject unqualified application security-definer exposure.
+    FOR routine IN
+        SELECT p.oid, p.proname, n.nspname
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_namespace n
+            ON n.oid = p.pronamespace
+        WHERE p.prosecdef
+          AND left(n.nspname, 3) <> 'pg_'
+          AND n.nspname <> 'information_schema'
+    LOOP
+        IF has_schema_privilege(
+            'ajenda_assurance',
+            routine.nspname,
+            'USAGE'
+        ) AND has_function_privilege(
+            'ajenda_assurance',
+            routine.oid,
+            'EXECUTE'
         ) THEN
             RAISE EXCEPTION
-                'Unauthorized Assurance read permission: %',
-                relation.relname;
+                'Unqualified Assurance security-definer access: %.%',
+                routine.nspname,
+                routine.proname;
         END IF;
     END LOOP;
 
-    IF has_any_column_privilege(
-        'ajenda_assurance',
-        'public.assurance_snapshots',
-        'UPDATE'
+    -- Reject explicit future relation privileges from default ACLs.
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_default_acl d
+        CROSS JOIN LATERAL aclexplode(d.defaclacl) a
+        WHERE d.defaclobjtype IN ('r', 'S')
+          AND (
+              d.defaclnamespace = 0
+              OR d.defaclnamespace = (
+                  SELECT oid
+                  FROM pg_catalog.pg_namespace
+                  WHERE nspname = 'public'
+              )
+          )
+          AND a.grantee IN (
+              0,
+              (
+                  SELECT oid
+                  FROM pg_catalog.pg_roles
+                  WHERE rolname = 'ajenda_assurance'
+              )
+          )
     ) THEN
-        RAISE EXCEPTION 'Assurance snapshots must remain append-only';
-    END IF;
-
-    IF has_table_privilege(
-        'ajenda_assurance', 'public.tenants', 'SELECT'
-    ) THEN
-        RAISE EXCEPTION 'Assurance tenant access must be column-scoped';
+        RAISE EXCEPTION
+            'Unsafe future-object default ACL for Assurance';
     END IF;
 END
 $$;

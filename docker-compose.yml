@@ -22,7 +22,7 @@ services:
       context: .
       dockerfile: Dockerfile
     env_file:
-      - .env
+      - ${AJENDA_API_ENV_FILE:-.env}
     environment:
       # API and worker are separate processes, so the in-memory queue is invalid here.
       AJENDA_QUEUE_ADAPTER: redis
@@ -51,7 +51,7 @@ services:
       context: .
       dockerfile: deploy/docker/worker.Dockerfile
     env_file:
-      - .env
+      - ${AJENDA_WORKER_ENV_FILE:-.env}
     environment:
       # Multi-tenant scheduling discovers active tenants instead of polling a stale ID.
       AJENDA_QUEUE_ADAPTER: redis
@@ -75,7 +75,7 @@ services:
       context: .
       dockerfile: deploy/docker/worker.Dockerfile
     env_file:
-      - .env
+      - ${AJENDA_ASSURANCE_ENV_FILE:-.env}
     entrypoint: ["sh", "/app/deploy/scripts/start-assurance.sh"]
     environment:
       AJENDA_ASSURANCE_INTERVAL_SECONDS: "${AJENDA_ASSURANCE_INTERVAL_SECONDS:-300}"
@@ -91,7 +91,7 @@ services:
       context: .
       dockerfile: deploy/docker/migrate.Dockerfile
     env_file:
-      - .env
+      - ${AJENDA_MIGRATE_ENV_FILE:-.env}
     environment:
       # Colocated vector plane: ephemeral_memory_chunks on the primary Postgres instance.
       AJENDA_VECTOR_DB_ENABLED: "true"

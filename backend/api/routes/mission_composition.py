@@ -29,7 +29,7 @@ from backend.services.mission_composition.service import (
     MissionCompositionError,
     MissionCompositionService,
 )
-from backend.services.mission_composition.shadow_preview import build_shadow_preview
+from backend.services.mission_composition.shadow_preview import try_build_shadow_preview
 
 router = APIRouter(prefix="/missions", tags=["mission-composition"])
 
@@ -198,7 +198,7 @@ def read_shadow_preview(
     record = get_proposal(tenant_id=str(tenant_id), proposal_id=proposal_id, db=db)
     if record is None:
         raise HTTPException(status_code=404, detail="proposal not found for tenant")
-    preview = build_shadow_preview(
+    preview = try_build_shadow_preview(
         proposal_id=record.proposal_id,
         preview_id=f"{record.proposal_id}:shadow",
         task_graph=record.task_graph_preview,
@@ -206,6 +206,8 @@ def read_shadow_preview(
         coverage_assessment=record.coverage_assessment,
         epistemic_context=record.epistemic_context,
     )
+    if preview is None:
+        raise HTTPException(status_code=503, detail="Shadow preview unavailable")
     checks = [
         {
             "check": "server_owned_composition",

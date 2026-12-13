@@ -27,6 +27,7 @@ from backend.repositories.knowledge_change_proposal_repository import KnowledgeC
 from backend.repositories.lineage_record_repository import LineageRecordRepository
 from backend.repositories.mission_repository import MissionRepository
 from backend.repositories.outcome_review_repository import OutcomeReviewRepository
+from backend.repositories.runtime_queue_dispatch_repository import RuntimeQueueDispatchRepository
 from backend.services.document_artifacts import read_artifact
 from backend.services.knowledge.knowledge_change_proposals import (
     KnowledgeChangeProposalSet,
@@ -411,7 +412,7 @@ def read_mission_runtime_evidence(
 
     tenant_scope = str(tenant_id)
     require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
-    mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_scope)
+    mission = MissionRepository(db).read_for_tenant(mission_id=mission_id, tenant_id=tenant_scope)
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
     tasks = ExecutionTaskRepository(db).list_for_mission_for_tenant(mission_id=mission_id, tenant_id=tenant_scope)
@@ -444,4 +445,7 @@ def read_mission_runtime_evidence(
         lineage=lineage,
         evidence=evidence,
         audit_events=audit_events,
+        queue_publications=RuntimeQueueDispatchRepository(db).observe_mission_publication(
+            tenant_id=tenant_scope, mission_id=mission_id
+        ),
     )

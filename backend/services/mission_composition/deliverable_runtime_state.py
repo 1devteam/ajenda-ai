@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.services.mission_composition.contracts import (
     CoverageAssessment,
@@ -26,7 +26,11 @@ from backend.services.mission_composition.deliverable_projection import (
     DeliverableProjection,
     project_deliverable_request,
 )
-from backend.services.mission_composition.shadow_preview import RuntimeReconciliation, ShadowPreview
+from backend.services.mission_composition.shadow_preview import (
+    RuntimeReconciliation,
+    ShadowPreview,
+    shadow_graft_enabled,
+)
 from backend.services.mission_composition.vertical_know_how import (
     REVOPS_V1_KNOW_HOW,
     VerticalKnowHowContract,
@@ -108,8 +112,19 @@ class DeliverableRuntimeState(BaseModel):
     completion: dict[str, object] | None = None
     shadow_preview: ShadowPreview | None = None
     runtime_reconciliation: RuntimeReconciliation | None = None
+    shadow_observation_status: Literal["recorded", "disabled", "unavailable"] | None = None
     lifecycle: DeliverableArtifactLifecycle = Field(default_factory=DeliverableArtifactLifecycle)
     grants_execution_authority: Literal[False] = False
+
+    def current_runtime_reconciliation(self) -> RuntimeReconciliation | None:
+        """Do not present a skipped or failed observation as fresh evidence."""
+        try:
+            if shadow_graft_enabled() and self.shadow_observation_status not in {"disabled", "unavailable"}:
+                return self.runtime_reconciliation
+        except Exception:
+            # Availability of optional observation cannot invalidate other consumers.
+            return None
+        return None
 
 
 def build_deliverable_runtime_state(
@@ -172,4 +187,21 @@ def load_deliverable_runtime_state(raw: object) -> DeliverableRuntimeState | Non
 
     if raw is None:
         return None
-    return DeliverableRuntimeState.model_validate(raw)
+    try:
+        return DeliverableRuntimeState.model_validate(raw)
+    except ValidationError as exc:
+        # Optional observer payloads are not acceptance inputs. Preserve strict
+        # validation of all canonical fields, while refusing malformed observations.
+        optional_fields = {"shadow_preview", "runtime_reconciliation", "shadow_observation_status"}
+        errors = exc.errors(include_url=False, include_context=False, include_input=False)
+        invalid_fields = {error["loc"][0] for error in errors if error["loc"]}
+        if (
+            not isinstance(raw, dict)
+            or not invalid_fields
+            or any(not error["loc"] for error in errors)
+            or not invalid_fields.issubset(optional_fields)
+        ):
+            raise
+        canonical = {key: value for key, value in raw.items() if key not in invalid_fields}
+        canonical["shadow_observation_status"] = "unavailable"
+        return DeliverableRuntimeState.model_validate(canonical)

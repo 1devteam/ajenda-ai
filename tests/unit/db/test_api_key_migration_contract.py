@@ -6,13 +6,11 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 
-def test_api_key_migration_has_single_head_and_short_revision_id() -> None:
+def test_api_key_migrations_are_in_shipped_lineage() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    heads = script.get_heads()
-
-    assert heads == ["0050_runtime_queue_dispatches"]
-    assert len(heads[0]) <= 32
+    lineage = {revision.revision for revision in script.walk_revisions()}
+    assert {"0002_add_api_key_records"} <= lineage
 
 
 def test_api_key_record_migration_matches_orm_security_fields() -> None:

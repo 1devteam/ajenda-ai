@@ -7,13 +7,17 @@ The middleware stack is wired identically to production.
 from __future__ import annotations
 
 import uuid
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.api.routes.api_keys import router
 from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
+from backend.auth.principal import MachinePrincipal, PrincipalType
+from backend.domain.tenant import Tenant
 from backend.middleware.auth_context import AuthContextMiddleware
 from backend.middleware.request_context import RequestContextMiddleware
 from backend.middleware.tenant_context import TenantContextMiddleware
@@ -65,51 +69,91 @@ def test_api_key_routes_missing_auth_returns_401() -> None:
     assert resp.status_code == 401
 
 
-def test_api_key_routes_dependency_override_reaches_handler() -> None:
-    """POST /api-keys with overridden dependencies reaches the handler (not blocked by middleware)."""
+@pytest.mark.parametrize(
+    ("path", "permission", "body"),
+    [
+        ("/api-keys", "api_keys:create", {"scopes": []}),
+        ("/api-keys/key-1/revoke", "api_keys:revoke", None),
+    ],
+)
+@pytest.mark.parametrize("allowed", [False, True])
+def test_api_key_route_authority(
+    path: str, permission: str, body: dict[str, list[str]] | None, allowed: bool
+) -> None:
+    """Exercise real RBAC and HTTP mapping; mock only credential lookup and storage."""
     app, client = _build_app_with_overrides()
+    session = MagicMock()
 
-    # Patch ApiKeyService so the handler doesn't blow up with a MagicMock session
-    from unittest.mock import patch
+    def override_session():
+        yield session
 
-    mock_record = MagicMock()
-    mock_record.key_id = "key-1"
-    mock_record.tenant_id = TENANT_A
-    mock_record.scopes_json = ["execution:queue"]
-
-    with patch("backend.api.routes.api_keys.ApiKeyService") as mock_svc_cls:
-        mock_svc = MagicMock()
-        mock_svc.count_active_keys.return_value = 0
-        mock_svc.create_key.return_value = ("plaintext-secret", mock_record)
-        mock_svc_cls.return_value = mock_svc
-
-        with patch("backend.api.routes.api_keys.AuthorizationService") as mock_auth_cls:
-            mock_auth = MagicMock()
-            mock_auth.require.return_value = None
-            mock_auth_cls.return_value = mock_auth
-
-            with patch("backend.api.routes.api_keys.QuotaEnforcementService") as mock_quota_cls:
-                mock_quota = MagicMock()
-                mock_quota.check_api_key_limit.return_value = None
-                mock_quota_cls.return_value = mock_quota
-
-                # Set principal on request state via a middleware-like startup event
-                # We need to inject a principal — use a simple override
-                from backend.auth.principal import Principal
-
-                @app.middleware("http")
-                async def inject_principal(request, call_next):
-                    p = MagicMock(spec=Principal)
-                    p.tenant_id = TENANT_A
-                    p.roles = {"tenant_admin"}
-                    request.state.principal = p
-                    return await call_next(request)
-
-                resp = client.post(
-                    "/api-keys",
-                    headers={"X-Tenant-Id": TENANT_A},
-                    json={"scopes": ["execution:queue"]},
-                )
-
-    # Handler was reached — quota and service were called
-    assert resp.status_code in (200, 401, 403, 500)  # not 400 (tenant) or 422 (validation)
+    app.dependency_overrides[get_tenant_db_session] = override_session
+    # Keep the real tenant lifecycle middleware active. Only its SQL lookup
+    # is mocked; lifecycle decisions must use a real, explicitly active row.
+    tenant = Tenant(
+        id=uuid.UUID(TENANT_A), name="Synthetic tenant", slug="synthetic-tenant",
+        status="active", plan="free", deleted_at=None,
+    )
+    tenant_lookup = MagicMock()
+    tenant_lookup.get.return_value = tenant
+    runtime = MagicMock()
+    runtime.session_factory.return_value = tenant_lookup
+    auth_session = MagicMock()
+    runtime.tenant_session_context.return_value.__enter__.return_value = auth_session
+    app.state.database_runtime = runtime
+    principal = MachinePrincipal(
+        subject_id="machine-1",
+        tenant_id=TENANT_A,
+        principal_type=PrincipalType.MACHINE,
+        roles=("tenant_operator",) if allowed else ("signup_bootstrap",),
+        key_id="machine-1",
+    )
+    record = SimpleNamespace(key_id="key-1", tenant_id=TENANT_A, scopes_json=[])
+    with (
+        patch("backend.middleware.auth_context.ApiKeyService") as authentication,
+        patch(
+            "backend.api.routes._authorization.get_settings",
+            return_value=SimpleNamespace(authz_policy_mode="rbac"),
+        ),
+        patch("backend.api.routes.api_keys.ApiKeyService") as lifecycle,
+        patch("backend.api.routes.api_keys.QuotaEnforcementService") as quota,
+    ):
+        authentication.return_value.authenticate_machine.return_value = principal
+        lifecycle.return_value.create_key.return_value = ("synthetic-secret", record)
+        response = client.post(
+            path, headers={"X-Tenant-Id": TENANT_A, "X-Api-Key": "machine-1.synthetic"}, json=body
+        )
+        tenant_lookup.get.assert_called_once_with(Tenant, uuid.UUID(TENANT_A))
+        tenant_lookup.close.assert_called_once_with()
+        runtime.tenant_session_context.assert_called_once_with(TENANT_A)
+        authentication.assert_called_once_with(session=auth_session)
+        authentication.return_value.authenticate_machine.assert_called_once_with(
+            tenant_id=TENANT_A, key_id="machine-1", plaintext="synthetic"
+        )
+        if not allowed:
+            assert response.status_code == 403
+            assert response.json() == {"detail": f"missing permission: {permission}"}
+            lifecycle.assert_not_called()
+            quota.assert_not_called()
+            session.add.assert_called_once()
+            event = session.add.call_args.args[0]
+            assert event.category == "authz"
+            assert event.action == "denied"
+            assert event.payload_json == {"permission": permission, "policy_source": "rbac"}
+        elif permission == "api_keys:create":
+            assert response.status_code == 200
+            assert response.json() == {
+                "key_id": "key-1",
+                "tenant_id": TENANT_A,
+                "scopes": [],
+                "plaintext_key": "key-1.synthetic-secret",
+            }
+            quota.return_value.reserve_api_key_capacity.assert_called_once_with(uuid.UUID(TENANT_A))
+            lifecycle.return_value.create_key.assert_called_once_with(tenant_id=TENANT_A, scopes=())
+            lifecycle.return_value.revoke_key.assert_not_called()
+        else:
+            assert response.status_code == 200
+            assert response.json() == {"key_id": "key-1", "status": "revoked"}
+            lifecycle.return_value.revoke_key.assert_called_once_with(key_id="key-1")
+            lifecycle.return_value.create_key.assert_not_called()
+            quota.assert_not_called()

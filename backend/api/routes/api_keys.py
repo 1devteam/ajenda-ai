@@ -6,13 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from backend.api.errors import authentication_required_http, quota_exceeded_http
-from backend.app.config import get_settings
+from backend.api.errors import quota_exceeded_http
+from backend.api.routes._authorization import require_route_permission
 from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
 from backend.auth.permissions import Permission
-from backend.repositories.audit_event_repository import AuditEventRepository
 from backend.services.api_key_service import ApiKeyService
-from backend.services.authorization_service import AuthorizationService
 from backend.services.quota_enforcement import (
     QuotaConfigurationError,
     QuotaEnforcementService,
@@ -33,17 +31,11 @@ def create_api_key(
     tenant_id: _uuid.UUID = Depends(get_request_tenant_id),
     db: Session = Depends(get_tenant_db_session),
 ) -> dict[str, object]:
-    principal = getattr(request.state, "principal", None)
-    if principal is None:
-        raise authentication_required_http()
-    settings = get_settings()
-    AuthorizationService.from_settings(
-        settings,
-        audit_repository=AuditEventRepository(db),
-    ).require(
-        principal=principal,
+    require_route_permission(
+        request=request,
+        db=db,
         permission=Permission.API_KEYS_CREATE,
-        tenant_id=str(tenant_id),
+        tenant_id=tenant_id,
     )
 
     # The quota service holds the tenant-row reservation lock until this
@@ -72,17 +64,11 @@ def revoke_api_key(
     tenant_id: _uuid.UUID = Depends(get_request_tenant_id),
     db: Session = Depends(get_tenant_db_session),
 ) -> dict[str, str]:
-    principal = getattr(request.state, "principal", None)
-    if principal is None:
-        raise authentication_required_http()
-    settings = get_settings()
-    AuthorizationService.from_settings(
-        settings,
-        audit_repository=AuditEventRepository(db),
-    ).require(
-        principal=principal,
+    require_route_permission(
+        request=request,
+        db=db,
         permission=Permission.API_KEYS_REVOKE,
-        tenant_id=str(tenant_id),
+        tenant_id=tenant_id,
     )
     try:
         ApiKeyService(db).revoke_key(key_id=key_id)

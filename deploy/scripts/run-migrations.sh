@@ -3,6 +3,8 @@ set -euo pipefail
 
 export AJENDA_MIGRATION_CONTEXT=1
 
+python -m deploy.scripts.apply_database_privileges --preflight
+
 alembic upgrade head
 
 python - <<'PY'
@@ -17,3 +19,5 @@ if settings.vector_db_enabled and settings.resolved_vector_database_url:
     finally:
         runtime.dispose()
 PY
+
+python -m deploy.scripts.apply_database_privileges

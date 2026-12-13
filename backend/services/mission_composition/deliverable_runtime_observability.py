@@ -221,5 +221,5 @@ def build_deliverable_runtime_state_read(metadata: object) -> DeliverableRuntime
         graph_lineage=state.lifecycle.graph_lineage,
         epistemic_context=epistemic,
         shadow_preview=state.shadow_preview,
-        runtime_reconciliation=state.runtime_reconciliation,
+        runtime_reconciliation=state.current_runtime_reconciliation(),
     )

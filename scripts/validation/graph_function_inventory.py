@@ -1,9 +1,8 @@
-"""Selective function-level graph inventory for Ajenda intelligence-critical code.
+"""Selective responsibility-level graph inventory for Ajenda.
 
-The canonical graph remains module-first. This inventory adds function nodes only
-for explicitly selected subsystems where decision ownership matters enough to
-justify finer granularity. It intentionally does not expand every Python module
-into a function graph.
+The canonical graph remains module-first. Statically resolved function, method,
+route, handler and test relationships are supplemental source observations, not
+proof of execution, dispatch reachability or authority.
 """
 
 from __future__ import annotations
@@ -13,6 +12,29 @@ from dataclasses import dataclass
 from pathlib import Path
 
 MISSION_COMPOSITION_ROOT = Path("backend/services/mission_composition")
+# PR584 responsibility surfaces, extended to the current recovery owners.
+SELECTED_FILES = tuple(
+    Path(path)
+    for path in (
+        "backend/services/worker_runtime_service.py",
+        "backend/api/routes/mission.py",
+        "backend/api/routes/ability_runtime.py",
+        "backend/services/tools/web_actions.py",
+        "backend/services/tools/sales_actions.py",
+        "backend/services/tools/gtm_actions.py",
+        "backend/services/execution_coordinator.py",
+        "backend/services/runtime_queue_dispatcher.py",
+        "backend/services/runtime_maintainer.py",
+        "backend/services/tools/runtime_authority.py",
+        "backend/services/mission_runtime_evidence_projection.py",
+        "backend/services/continuous_assurance.py",
+        "backend/api/routes/evidence.py",
+        "backend/db/migration_authority.py",
+    )
+)
+HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "options", "head"})
+Function = ast.FunctionDef | ast.AsyncFunctionDef
+FUNCTION_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef)
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,203 +103,306 @@ def _decision_role(module: str, name: str) -> str | None:
 
 def _selected_python_files(repo_root: Path) -> list[Path]:
     root = repo_root / MISSION_COMPOSITION_ROOT
-    if not root.exists():
-        return []
-    return sorted(path for path in root.rglob("*.py") if "__pycache__" not in path.parts)
+    files = {path for path in root.rglob("*.py") if "__pycache__" not in path.parts}
+    files.update(repo_root / path for path in SELECTED_FILES if (repo_root / path).is_file())
+    return sorted(files)
 
 
-def _parse(path: Path) -> ast.Module | None:
+def _parse(path: Path, *, strict: bool = True) -> ast.Module | None:
     try:
         return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (OSError, SyntaxError):
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        if strict:
+            raise ValueError(f"Cannot observe Python symbols in {path}: {type(exc).__name__}: {exc}") from exc
         return None
 
 
-def _top_level_functions(
-    tree: ast.Module,
-) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    return [item for item in tree.body if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))]
+@dataclass(frozen=True, slots=True)
+class Symbol:
+    node: Function
+    qualified_name: str
+    enclosing_function: str | None = None
+    owner_class: str | None = None
 
 
-def _imported_function_aliases(
-    tree: ast.Module,
-    known_functions: dict[tuple[str, str], str],
-) -> tuple[dict[str, str], dict[str, str]]:
-    direct: dict[str, str] = {}
+def _symbols(tree: ast.Module) -> dict[str, Symbol]:
+    """Collect top-level functions, class methods and lexical nested handlers."""
+    result: dict[str, Symbol] = {}
+
+    def add(node: Function, qualified: str, parent: str | None = None, owner: str | None = None) -> None:
+        if qualified in result:
+            raise ValueError(f"Ambiguous selected symbol: {qualified}")
+        result[qualified] = Symbol(node, qualified, parent, owner)
+        # PR584 observes directly declared nested handlers. Do not claim that
+        # conditional or dynamically constructed bindings have been resolved.
+        for child in node.body:
+            if isinstance(child, FUNCTION_TYPES):
+                add(child, f"{qualified}.{child.name}", parent=qualified)
+
+    for item in tree.body:
+        if isinstance(item, FUNCTION_TYPES):
+            add(item, item.name)
+        elif isinstance(item, ast.ClassDef):
+            for child in item.body:
+                if isinstance(child, FUNCTION_TYPES):
+                    add(child, f"{item.name}.{child.name}", owner=item.name)
+    return result
+
+
+def _scope_nodes(body: list[ast.stmt]) -> list[ast.AST]:
+    """Visit one lexical body without attributing nested bodies to its parent."""
+    nodes: list[ast.AST] = []
+    pending: list[ast.AST] = list(reversed(body))
+    while pending:
+        node = pending.pop()
+        nodes.append(node)
+        if not isinstance(node, (*FUNCTION_TYPES, ast.ClassDef, ast.Lambda)):
+            pending.extend(reversed(list(ast.iter_child_nodes(node))))
+    return nodes
+
+
+def _aliases(tree: ast.Module) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
+    direct: dict[str, tuple[str, str]] = {}
     modules: dict[str, str] = {}
     for item in tree.body:
         if isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
             for alias in item.names:
-                target = known_functions.get((item.module, alias.name))
-                if target:
-                    direct[alias.asname or alias.name] = target
+                direct[alias.asname or alias.name] = (item.module, alias.name)
         elif isinstance(item, ast.Import):
             for alias in item.names:
-                modules[alias.asname or alias.name.split(".")[0]] = alias.name
+                modules[alias.asname or alias.name.split(".")[0]] = (
+                    alias.name if alias.asname else alias.name.split(".")[0]
+                )
     return direct, modules
 
 
-def _called_function_ids(
-    function: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    module: str,
-    local_functions: dict[str, str],
-    direct_imports: dict[str, str],
-    module_aliases: dict[str, str],
-    known_functions: dict[tuple[str, str], str],
-) -> set[str]:
-    targets: set[str] = set()
-    for item in ast.walk(function):
-        if not isinstance(item, ast.Call):
-            continue
-        callee = item.func
-        if isinstance(callee, ast.Name):
-            if callee.id in local_functions:
-                targets.add(local_functions[callee.id])
-            elif callee.id in direct_imports:
-                targets.add(direct_imports[callee.id])
-        elif isinstance(callee, ast.Attribute) and isinstance(callee.value, ast.Name):
-            imported_module = module_aliases.get(callee.value.id)
-            if imported_module:
-                target = known_functions.get((imported_module, callee.attr))
-                if target:
-                    targets.add(target)
-    return targets
+def _attribute_path(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        parent = _attribute_path(node.value)
+        return f"{parent}.{node.attr}" if parent else None
+    return None
 
 
-def collect_function_graph(
-    repo_root: Path,
-) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
-    """Return selective function nodes and call/ownership edges."""
+def _resolve_name(name: str, scope: Symbol | None, symbols: dict[str, Symbol]) -> str | None:
+    """Resolve a named local handler only through its actual enclosing scopes."""
+    current = scope
+    while current is not None:
+        candidate = f"{current.qualified_name}.{name}"
+        if candidate in symbols:
+            return candidate
+        current = symbols.get(current.enclosing_function or "")
+    return name if name in symbols else None
 
-    parsed: dict[Path, ast.Module] = {}
-    module_by_path: dict[Path, str] = {}
-    known_functions: dict[tuple[str, str], str] = {}
 
+def _literal_string(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
+def _keyword(call: ast.Call, name: str) -> ast.AST | None:
+    return next((keyword.value for keyword in call.keywords if keyword.arg == name), None)
+
+
+def _render_edges(edges: set[FunctionEdge]) -> list[dict[str, str]]:
+    return [
+        {"from": edge.source, "to": edge.target, "type": edge.type, "evidence": edge.evidence}
+        for edge in sorted(edges, key=lambda item: (item.source, item.target, item.type, item.evidence))
+    ]
+
+
+def collect_function_graph(repo_root: Path) -> tuple[list[dict[str, object]], list[dict[str, str]]]:
+    """Return selected source symbols, route contracts and static relationships."""
+    parsed: dict[str, tuple[str, ast.Module, dict[str, Symbol]]] = {}
     for path in _selected_python_files(repo_root):
         tree = _parse(path)
-        if tree is None:
-            continue
+        assert tree is not None  # strict parser either returns a tree or raises
         module = _module_for_path(repo_root, path)
-        parsed[path] = tree
-        module_by_path[path] = module
-        for function in _top_level_functions(tree):
-            known_functions[(module, function.name)] = _function_id(module, function.name)
+        parsed[module] = (path.relative_to(repo_root).as_posix(), tree, _symbols(tree))
 
+    known = {
+        (module, name): _function_id(module, name) for module, (_, _, symbols) in parsed.items() for name in symbols
+    }
     nodes: list[dict[str, object]] = []
     edges: set[FunctionEdge] = set()
-
-    for path, tree in parsed.items():
-        module = module_by_path[path]
-        source = str(path.relative_to(repo_root)).replace("\\", "/")
-        local_functions = {
-            function.name: known_functions[(module, function.name)] for function in _top_level_functions(tree)
-        }
-        direct_imports, module_aliases = _imported_function_aliases(tree, known_functions)
-
-        for function in _top_level_functions(tree):
-            node_id = known_functions[(module, function.name)]
-            role = _decision_role(module, function.name)
+    for module, (source, tree, symbols) in parsed.items():
+        direct, imports = _aliases(tree)
+        for name, symbol in symbols.items():
+            node_id = known[module, name]
             node: dict[str, object] = {
                 "id": node_id,
-                "type": "python_function",
+                "type": "python_method" if symbol.owner_class else "python_function",
                 "source": source,
                 "module": module,
-                "name": function.name,
+                "name": symbol.node.name,
+                "qualified_name": name,
             }
-            if role:
+            if symbol.owner_class:
+                node["owner_class"] = symbol.owner_class
+            if symbol.enclosing_function:
+                node["enclosing_function"] = symbol.enclosing_function
+            if role := _decision_role(module, symbol.node.name):
                 node["decision_role"] = role
             nodes.append(node)
-            edges.add(
-                FunctionEdge(
-                    source=node_id,
-                    target=f"py:{module}",
-                    type="defined_in",
-                    evidence=source,
-                )
-            )
-            for target in _called_function_ids(
-                function,
-                module=module,
-                local_functions=local_functions,
-                direct_imports=direct_imports,
-                module_aliases=module_aliases,
-                known_functions=known_functions,
+            edges.add(FunctionEdge(node_id, f"py:{module}", "defined_in", source))
+            for call in _scope_nodes(symbol.node.body):
+                if not isinstance(call, ast.Call):
+                    continue
+                callee = call.func
+                target = None
+                if isinstance(callee, ast.Name):
+                    local = _resolve_name(callee.id, symbol, symbols)
+                    target = known.get((module, local)) if local else known.get(direct.get(callee.id, ("", "")))
+                elif isinstance(callee, ast.Attribute):
+                    path = _attribute_path(callee)
+                    if path:
+                        head, _, tail = path.partition(".")
+                        if head in {"self", "cls"} and symbol.owner_class:
+                            target = known.get((module, f"{symbol.owner_class}.{tail}"))
+                        elif head in imports:
+                            owner, _, member = f"{imports[head]}.{tail}".rpartition(".")
+                            target = known.get((owner, member))
+                        elif head in direct:
+                            owner, member = direct[head]
+                            target = known.get((owner, f"{member}.{tail}")) or known.get((f"{owner}.{member}", tail))
+                        elif head in {item.owner_class for item in symbols.values()}:
+                            target = known.get((module, path))
+                if target and target != node_id:
+                    edges.add(FunctionEdge(node_id, target, "calls_function", source))
+
+        # Observe the literal router prefix and handler decorators, as in PR584.
+        prefix = ""
+        for item in tree.body:
+            if (
+                isinstance(item, ast.Assign)
+                and isinstance(item.value, ast.Call)
+                and any(isinstance(target, ast.Name) and target.id == "router" for target in item.targets)
             ):
-                if target != node_id:
-                    edges.add(
-                        FunctionEdge(
-                            source=node_id,
-                            target=target,
-                            type="calls_function",
-                            evidence=source,
-                        )
-                    )
+                prefix = _literal_string(_keyword(item.value, "prefix")) or ""
+        for item in tree.body:
+            if not isinstance(item, FUNCTION_TYPES):
+                continue
+            for decorator in item.decorator_list:
+                if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+                    continue
+                if not isinstance(decorator.func.value, ast.Name) or decorator.func.value.id != "router":
+                    continue
+                if decorator.func.attr not in HTTP_METHODS:
+                    continue
+                relative = _literal_string(decorator.args[0] if decorator.args else _keyword(decorator, "path"))
+                if relative is None:
+                    continue
+                method = decorator.func.attr.upper()
+                path = f"{prefix}{relative}" or "/"
+                route_id = f"route:{module}:{method}:{path}"
+                nodes.append(
+                    {
+                        "id": route_id,
+                        "type": "http_route",
+                        "source": source,
+                        "module": module,
+                        "method": method,
+                        "path": path,
+                        "handler": item.name,
+                    }
+                )
+                edges.add(FunctionEdge(route_id, known[module, item.name], "handled_by", source))
+                edges.add(FunctionEdge(route_id, f"py:{module}", "declared_in", source))
 
-    rendered_edges = [
-        {
-            "from": edge.source,
-            "to": edge.target,
-            "type": edge.type,
-            "evidence": edge.evidence,
-        }
-        for edge in sorted(
-            edges,
-            key=lambda item: (item.source, item.target, item.type, item.evidence),
-        )
-    ]
-    return sorted(nodes, key=lambda node: str(node["id"])), rendered_edges
+        # Bind ActionDefinition handlers in their lexical scope, not by suffix
+        # matching across unrelated registration functions.
+        for scope, body in [(None, tree.body), *((symbol, symbol.node.body) for symbol in symbols.values())]:
+            for item in _scope_nodes(body):
+                if not isinstance(item, ast.Call):
+                    continue
+                constructor = _attribute_path(item.func)
+                if not constructor or constructor.rsplit(".", 1)[-1] != "ActionDefinition":
+                    continue
+                action = _literal_string(_keyword(item, "name"))
+                handler = _keyword(item, "handler")
+                if not action or not isinstance(handler, ast.Name):
+                    continue
+                local = _resolve_name(handler.id, scope, symbols)
+                target = known.get((module, local)) if local else known.get(direct.get(handler.id, ("", "")))
+                if target:
+                    edges.add(FunctionEdge(f"action:{action}", target, "implemented_by", source))
+
+    return sorted(nodes, key=lambda node: str(node["id"])), _render_edges(edges)
 
 
-def collect_function_test_edges(
-    repo_root: Path,
-    function_nodes: list[dict[str, object]],
-) -> list[dict[str, str]]:
-    """Map direct named test imports to selective function nodes.
+def collect_function_test_edges(repo_root: Path, function_nodes: list[dict[str, object]]) -> list[dict[str, str]]:
+    """Preserve imported-function edges and add directly resolved method references.
 
-    Module-level ``tests`` edges remain canonical. These supplemental edges let
-    impact analysis identify tests that directly exercise a specific function.
+    Instance names are local to each test function; ambiguous rebindings are
+    omitted rather than guessed. These are proof-selection hints, not results.
     """
-
-    function_ids = {
+    top_level = {
         (str(node["module"]), str(node["name"])): str(node["id"])
         for node in function_nodes
-        if node.get("module") and node.get("name")
+        if node.get("type") == "python_function" and "." not in str(node.get("qualified_name", node["name"]))
     }
-    tests_root = repo_root / "tests"
-    if not tests_root.exists():
-        return []
+    classes: dict[tuple[str, str], dict[str, str]] = {}
+    for node in function_nodes:
+        if node.get("type") == "python_method":
+            classes.setdefault((str(node["module"]), str(node["owner_class"])), {})[str(node["name"])] = str(node["id"])
 
     edges: set[FunctionEdge] = set()
-    for path in sorted(path for path in tests_root.rglob("*.py") if "__pycache__" not in path.parts):
-        tree = _parse(path)
+    for path in sorted((repo_root / "tests").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        tree = _parse(path, strict=False)
         if tree is None:
             continue
-        source = str(path.relative_to(repo_root)).replace("\\", "/")
+        source = path.relative_to(repo_root).as_posix()
         test_id = f"test:{source}"
+        global_classes: dict[str, dict[str, str]] = {}
+        for item in tree.body:
+            if isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+                for alias in item.names:
+                    if methods := classes.get((item.module, alias.name)):
+                        global_classes[alias.asname or alias.name] = methods
         for item in ast.walk(tree):
-            if not isinstance(item, ast.ImportFrom) or item.level != 0 or not item.module:
-                continue
-            for alias in item.names:
-                target = function_ids.get((item.module, alias.name))
-                if target:
-                    edges.add(
-                        FunctionEdge(
-                            source=test_id,
-                            target=target,
-                            type="tests_function",
-                            evidence=source,
-                        )
-                    )
-    return [
-        {
-            "from": edge.source,
-            "to": edge.target,
-            "type": edge.type,
-            "evidence": edge.evidence,
-        }
-        for edge in sorted(
-            edges,
-            key=lambda item: (item.source, item.target, item.type, item.evidence),
-        )
-    ]
+            if isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+                for alias in item.names:
+                    if target := top_level.get((item.module, alias.name)):
+                        edges.add(FunctionEdge(test_id, target, "tests_function", source))
+        scopes = [tree.body, *(item.body for item in ast.walk(tree) if isinstance(item, FUNCTION_TYPES))]
+        for body in scopes:
+            local_classes = dict(global_classes)
+            items = _scope_nodes(body)
+            for item in items:
+                if isinstance(item, ast.ImportFrom) and item.level == 0 and item.module:
+                    for alias in item.names:
+                        if methods := classes.get((item.module, alias.name)):
+                            local_classes[alias.asname or alias.name] = methods
+            bindings: dict[str, list[dict[str, str] | None]] = {}
+            for item in items:
+                if not isinstance(item, (ast.Assign, ast.AnnAssign)):
+                    continue
+                value = item.value
+                methods = (
+                    local_classes.get(value.func.id)
+                    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+                    else None
+                )
+                targets = item.targets if isinstance(item, ast.Assign) else [item.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        bindings.setdefault(target.id, []).append(methods)
+            for item in items:
+                if not isinstance(item, ast.Attribute):
+                    continue
+                receiver = item.value
+                methods = None
+                if isinstance(receiver, ast.Name):
+                    candidates = bindings.get(receiver.id)
+                    if candidates is not None:
+                        if candidates and all(candidate == candidates[0] for candidate in candidates):
+                            methods = candidates[0]
+                    else:
+                        methods = local_classes.get(receiver.id)
+                elif isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Name):
+                    methods = local_classes.get(receiver.func.id)
+                if methods and (target := methods.get(item.attr)):
+                    edges.add(FunctionEdge(test_id, target, "tests_function", source))
+    return _render_edges(edges)

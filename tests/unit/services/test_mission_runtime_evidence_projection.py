@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
@@ -7,6 +8,7 @@ from uuid import uuid4
 from backend.services.mission_runtime_evidence_projection import (
     build_mission_runtime_evidence_projection,
 )
+from backend.services.tools.mission_input_binding import apply_input_bindings
 
 
 def _task(*, mission_id, tenant_id, status, metadata=None):
@@ -411,3 +413,156 @@ def test_projection_preserves_dict_artifact_shape_and_digest() -> None:
     report_flow = next(item for item in projection.record_flows if item["artifact_key"] == "research_report")
     assert report_flow["value_shape"] == "dict"
     assert report_flow["output_summary"]["sha256"].startswith("sha256:")
+
+
+def test_projection_prefers_canonical_node_identity_to_legacy_alias() -> None:
+    mission_id = uuid4()
+    tenant_id = str(uuid4())
+    task = _task(
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        status="planned",
+        metadata={"graph_node_key": "canonical-node", "node_key": "legacy-node"},
+    )
+    projection = build_mission_runtime_evidence_projection(
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        mission_metadata={},
+        tasks=[task],
+        leases=[],
+        lineage=[],
+        evidence=[],
+    )
+    assert projection.task_flows[0]["node_key"] == "canonical-node"
+    assert projection.task_flows[0]["binding_observation"] == {"status": "unavailable"}
+
+
+def _binding_fixture():
+    mission_id = uuid4()
+    tenant_id = str(uuid4())
+    upstream = _task(
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        status="completed",
+        metadata={
+            "graph_node_key": "research",
+            "handler_result": {"output": {"prospect_candidates": [{"company": "Fixture company"}]}},
+        },
+    )
+    task = _task(
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        status="completed",
+        metadata={
+            "graph_node_key": "report",
+            "dependency_keys": ["research"],
+            "tool_invocation": {"action": "research.synthesize_report"},
+            "input_bindings": [
+                {
+                    "from_step": "research",
+                    "output_path": "$.prospect_candidates",
+                    "input_path": "$.input.prospects",
+                }
+            ],
+        },
+    )
+    _, audit = apply_input_bindings(
+        tool_input={"prospects": [], "binding_required": True},
+        task=task,
+        mission_tasks=[upstream, task],
+    )
+    audit["primary_prospect"] = {"private_field": "not-for-observer"}
+    lease = SimpleNamespace(id=uuid4(), tenant_id=tenant_id, task_id=task.id, status="released", holder_identity="test")
+    task.metadata_json["handler_result"] = {
+        "handler": "tool.invoke",
+        "schema_version": 1,
+        "input_binding_audit": audit,
+        "runtime_context": {
+            "tenant_id": tenant_id,
+            "mission_id": str(mission_id),
+            "task_id": str(task.id),
+            "lease_id": str(lease.id),
+        },
+        "output": {"research_report": {"summary": "fixture"}},
+    }
+    return task, upstream, lease
+
+
+def _project_binding(task, upstream, leases):
+    projection = build_mission_runtime_evidence_projection(
+        mission_id=task.mission_id,
+        tenant_id=task.tenant_id,
+        mission_metadata={},
+        tasks=[upstream, task],
+        leases=leases,
+        lineage=[],
+        evidence=[],
+    )
+    return next(flow["binding_observation"] for flow in projection.task_flows if flow["task_id"] == str(task.id))
+
+
+def test_projection_reads_actual_binder_receipt_without_exporting_bound_values() -> None:
+    task, upstream, lease = _binding_fixture()
+    original = deepcopy(task.metadata_json)
+    observation = _project_binding(task, upstream, [lease])
+    assert observation["status"] == "recorded"
+    assert observation["scope"] == "recorded_invocation"
+    assert observation["lease_reference_status"] == "matched"
+    assert observation["lease_id"] == str(lease.id)
+    assert observation["bindings_applied"] == original["handler_result"]["input_binding_audit"]["bindings_applied"]
+    assert observation["prospect_count"] == 1
+    assert "primary_prospect" not in observation
+    assert "not-for-observer" not in str(observation)
+    assert task.metadata_json == original
+
+
+def test_projection_does_not_treat_missing_or_skipped_receipt_as_empty_success() -> None:
+    task, upstream, lease = _binding_fixture()
+    result = task.metadata_json["handler_result"]
+    task.metadata_json["input_binding_audit"] = result.pop("input_binding_audit")
+    assert _project_binding(task, upstream, [lease]) == {"status": "unavailable"}
+    result["input_binding_audit"] = {"bindings_applied": [], "skipped": "no_dependencies"}
+    observation = _project_binding(task, upstream, [lease])
+    assert observation["status"] == "skipped"
+    assert observation["reason_code"] == "no_dependencies"
+
+
+def test_projection_rejects_mismatched_receipt_scope_and_malformed_count() -> None:
+    for key in ("tenant_id", "mission_id", "task_id"):
+        task, upstream, lease = _binding_fixture()
+        task.metadata_json["handler_result"]["runtime_context"][key] = str(uuid4())
+        assert _project_binding(task, upstream, [lease]) == {"status": "invalid"}
+    task, upstream, lease = _binding_fixture()
+    task.metadata_json["handler_result"]["input_binding_audit"]["bindings_applied"][0]["count"] = True
+    assert _project_binding(task, upstream, [lease]) == {"status": "invalid"}
+
+
+def test_projection_does_not_attribute_receipt_to_unrelated_lease_or_source_task() -> None:
+    task, upstream, lease = _binding_fixture()
+    foreign_id = str(uuid4())
+    audit = task.metadata_json["handler_result"]["input_binding_audit"]
+    audit["valid_empty_upstream"] = [
+        {
+            "classification": "valid_empty",
+            "source_task_id": str(upstream.id),
+            "source_action": "web.research",
+            "reason": "fixture reason",
+            "evidence_coverage": "incomplete",
+        },
+        {
+            "classification": "valid_empty",
+            "source_task_id": foreign_id,
+            "source_action": "web.research",
+            "reason": "unscoped reason",
+        },
+    ]
+    lease.tenant_id = str(uuid4())
+    observation = _project_binding(task, upstream, [lease])
+    assert observation["lease_reference_status"] == "unresolved"
+    assert "lease_id" not in observation
+    matched, unresolved = observation["valid_empty_upstream"]
+    assert matched["source_task_id"] == str(upstream.id)
+    assert matched["evidence_coverage"] == "incomplete"
+    assert unresolved["source_reference_status"] == "unresolved"
+    assert "source_task_id" not in unresolved
+    assert foreign_id not in str(observation)

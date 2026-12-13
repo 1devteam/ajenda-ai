@@ -19,8 +19,9 @@ from backend.domain.evidence import EvidenceRecord
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.lineage_record import LineageRecord
 from backend.domain.worker_lease import WorkerLease
+from backend.repositories.runtime_queue_dispatch_repository import QueuePublicationObservation
 from backend.services.mission_composition.deliverable_runtime_artifacts import declared_artifact_key
-from backend.services.tools.mission_input_binding import handler_output_for_task
+from backend.services.tools.mission_input_binding import graph_node_key_for_task, handler_output_for_task
 
 
 class RuntimeEvidenceNode(BaseModel):
@@ -91,8 +92,12 @@ def _task_artifact_ids(task: ExecutionTask) -> list[str]:
     return [str(item.get("artifact_id")) for item in raw if isinstance(item, dict) and item.get("artifact_id")]
 
 
-def _task_node_key(metadata: dict[str, Any]) -> str | None:
-    """Read the canonical materialized node identity from task metadata."""
+def _task_node_key(task: ExecutionTask, metadata: dict[str, Any]) -> str | None:
+    """Use the binder's canonical identity before historical projection aliases."""
+
+    canonical = graph_node_key_for_task(task)
+    if canonical is not None:
+        return canonical
 
     for key in ("node_key", "step_key", "job_key"):
         value = metadata.get(key)
@@ -106,6 +111,113 @@ def _task_node_key(metadata: dict[str, Any]) -> str | None:
         if isinstance(value, str) and value:
             return value
     return None
+
+
+def _binding_observation(
+    task: ExecutionTask,
+    *,
+    metadata: dict[str, Any],
+    scoped_task_ids: set[str],
+    scoped_lease_ids: set[str],
+) -> dict[str, Any]:
+    """Expose the persisted handler receipt, not declared or recomputed bindings.
+
+    The result describes the recorded invocation only; a later retry may have
+    a different lease or delivery generation. Missing receipts are not evidence
+    of an empty binding. Never export bound values or the primary prospect.
+    """
+
+    result = metadata.get("handler_result")
+    if not isinstance(result, dict) or "input_binding_audit" not in result:
+        return {"status": "unavailable"}
+    invalid = {"status": "invalid"}
+    audit = result["input_binding_audit"]
+    context = result.get("runtime_context")
+    if (
+        result.get("handler") != "tool.invoke"
+        or result.get("schema_version") != 1
+        or not isinstance(audit, dict)
+        or not isinstance(context, dict)
+        or context.get("tenant_id") != task.tenant_id
+        or context.get("task_id") != str(task.id)
+        or context.get("mission_id") != (str(task.mission_id) if task.mission_id is not None else None)
+    ):
+        return invalid
+    lease_id = context.get("lease_id")
+    if not isinstance(lease_id, str) or not lease_id:
+        return invalid
+    observed: dict[str, Any] = {
+        "source": "handler_result.input_binding_audit",
+        "scope": "recorded_invocation",
+        "lease_reference_status": "matched" if lease_id in scoped_lease_ids else "unresolved",
+    }
+    if lease_id in scoped_lease_ids:
+        observed["lease_id"] = lease_id
+
+    applied = audit.get("bindings_applied")
+    if not isinstance(applied, list):
+        return invalid
+    if "skipped" in audit:
+        skipped = audit["skipped"]
+        if applied or skipped not in ("no_dependencies", "missing_tool_invocation"):
+            return invalid
+        return {**observed, "status": "skipped", "reason_code": skipped, "bindings_applied": []}
+
+    fields = ("from_step", "output_path", "input_path", "value_kind")
+    rows: list[dict[str, Any]] = []
+    for entry in applied:
+        if not isinstance(entry, dict) or any(
+            not isinstance(entry.get(field), str) or not entry[field].strip() for field in fields
+        ):
+            return invalid
+        count = entry.get("count")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            return invalid
+        rows.append({**{field: entry[field] for field in fields}, "count": count})
+
+    required = audit.get("binding_required")
+    prospect_count = audit.get("prospect_count")
+    if (
+        not isinstance(required, bool)
+        or not isinstance(prospect_count, int)
+        or isinstance(prospect_count, bool)
+        or prospect_count < 0
+    ):
+        return invalid
+    empty_sources = audit.get("valid_empty_upstream", [])
+    if not isinstance(empty_sources, list):
+        return invalid
+    empty_rows: list[dict[str, Any]] = []
+    for entry in empty_sources:
+        if (
+            not isinstance(entry, dict)
+            or entry.get("classification") != "valid_empty"
+            or not isinstance(entry.get("source_task_id"), str)
+            or entry.get("source_action")
+            not in ("web.research", "research.verify_public_candidates", "research.observe_contacts")
+        ):
+            return invalid
+        source_id = entry["source_task_id"]
+        matched = source_id in scoped_task_ids
+        empty_row: dict[str, Any] = {
+            "classification": "valid_empty",
+            "source_action": entry["source_action"],
+            "source_reference_status": "matched" if matched else "unresolved",
+        }
+        if matched:
+            empty_row["source_task_id"] = source_id
+        if entry.get("evidence_coverage") == "incomplete":
+            empty_row["evidence_coverage"] = "incomplete"
+        empty_rows.append(empty_row)
+
+    return {
+        **observed,
+        "status": "recorded",
+        "bindings_applied": rows,
+        "binding_required": required,
+        "prospect_count": prospect_count,
+        "valid_empty_upstream": empty_rows,
+    }
 
 
 def _output_summary(value: Any) -> dict[str, Any]:
@@ -143,6 +255,27 @@ def _output_summary(value: Any) -> dict[str, Any]:
     }
 
 
+def _queue_publication_observation(rows: list[QueuePublicationObservation], *, available: bool) -> dict[str, Any]:
+    """Describe only the latest committed dispatch generation, not queue residency or history."""
+    if not available:
+        return {"status": "unavailable"}
+    if not rows:
+        return {"status": "no_dispatch_record"}
+    if len(rows) != 1:
+        return {"status": "invalid"}
+    row = rows[0]
+    return {
+        "status": "recorded",
+        "dispatch_id": str(row.id),
+        "dispatch_status": row.status,
+        "attempt_count": row.attempt_count,
+        "published_at": row.published_at.isoformat() if row.published_at is not None else None,
+        "cancelled_at": row.cancelled_at.isoformat() if row.cancelled_at is not None else None,
+        "updated_at": row.updated_at.isoformat() if row.updated_at is not None else None,
+        "scope": "latest_dispatch_row",
+    }
+
+
 def build_mission_runtime_evidence_projection(
     *,
     mission_id: UUID,
@@ -154,6 +287,7 @@ def build_mission_runtime_evidence_projection(
     evidence: list[EvidenceRecord],
     audit_events: list[AuditEvent] | None = None,
     mission_status: str | None = None,
+    queue_publications: list[QueuePublicationObservation] | None = None,
 ) -> MissionRuntimeEvidenceProjection:
     """Join persisted mission/runtime facts into a diagnostic GRAFT artifact."""
 
@@ -199,6 +333,12 @@ def build_mission_runtime_evidence_projection(
     )
 
     task_by_id = {str(task.id): task for task in tasks if task.tenant_id == tenant_id and task.mission_id == mission_id}
+    scoped_task_ids = set(task_by_id)
+    publications: dict[str, list[QueuePublicationObservation]] = {}
+    for publication in queue_publications or []:
+        task_id = str(publication.task_id)
+        if publication.tenant_id == tenant_id and publication.mission_id == mission_id and task_id in scoped_task_ids:
+            publications.setdefault(task_id, []).append(publication)
     leases_by_task: dict[str, list[WorkerLease]] = {}
     for lease in leases:
         if lease.tenant_id == tenant_id:
@@ -473,16 +613,25 @@ def build_mission_runtime_evidence_projection(
         task_flows.append(
             {
                 "task_id": task_id,
-                "node_key": _task_node_key(metadata),
+                "node_key": _task_node_key(task, metadata),
                 "task_type": metadata.get("task_type"),
                 "status": task.status,
                 "input_bindings": [dict(item) for item in input_bindings if isinstance(item, dict)]
                 if isinstance(input_bindings, list)
                 else [],
+                "binding_observation": _binding_observation(
+                    task,
+                    metadata=metadata,
+                    scoped_task_ids=scoped_task_ids,
+                    scoped_lease_ids={str(item.id) for item in task_leases},
+                ),
                 "declared_output_contract": dict(declared_contract),
                 "observed_output_keys": observed_output_keys,
                 "output_summaries": output_summaries,
                 "failure": failure,
+                "queue_publication": _queue_publication_observation(
+                    publications.get(task_id, []), available=queue_publications is not None
+                ),
                 "queue_admitted": task_id in admitted_ids
                 or task.status
                 in {

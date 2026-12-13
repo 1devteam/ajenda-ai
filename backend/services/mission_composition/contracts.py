@@ -20,7 +20,8 @@ from backend.services.ontology.algorithms import AlgorithmResult, validate_compo
 
 COMPOSITION_SCHEMA_VERSION = 8
 JOB_CATALOG_VERSION = "12"
-INTERPRETER_VERSION = "14"
+INTERPRETER_VERSION = "15"
+_UNATTRIBUTED_INTERPRETER_VERSION = "unattributed"
 CAPABILITY_RESOLVER_VERSION = "11"
 
 
@@ -279,7 +280,7 @@ class InterpretationEvidence(BaseModel):
     normalized_value: str | None = Field(default=None, max_length=1000)
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
     rule_id: str | None = Field(default=None, max_length=120)
-    interpreter_version: str = Field(default=INTERPRETER_VERSION, max_length=40)
+    interpreter_version: str = Field(default=_UNATTRIBUTED_INTERPRETER_VERSION, max_length=40)
     components_active: list[str] = Field(default_factory=lambda: ["regex_core"], max_length=20)
 
 
@@ -564,7 +565,7 @@ class MissionIntent(BaseModel):
     components_contributing: list[str] = Field(default_factory=list, max_length=30)
     # Legacy alias of components_executed for older readers.
     components_active: list[str] = Field(default_factory=lambda: ["regex_core"], max_length=30)
-    interpreter_version: str = Field(default=INTERPRETER_VERSION, max_length=40)
+    interpreter_version: str = Field(default=_UNATTRIBUTED_INTERPRETER_VERSION, max_length=40)
 
     @field_validator("requested_outcomes", mode="before")
     @classmethod
@@ -826,7 +827,7 @@ class GraphLineage(BaseModel):
 class CompositionProvenance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    interpreter_version: str = Field(default=INTERPRETER_VERSION, max_length=40)
+    interpreter_version: str = Field(default=_UNATTRIBUTED_INTERPRETER_VERSION, max_length=40)
     job_catalog_version: str = Field(default=JOB_CATALOG_VERSION, max_length=40)
     resolver_version: str = Field(default=CAPABILITY_RESOLVER_VERSION, max_length=40)
     composition_schema_version: int = Field(default=COMPOSITION_SCHEMA_VERSION, ge=1)
@@ -881,6 +882,22 @@ class MissionCompositionRecord(BaseModel):
     clarifications: list[Clarification] = Field(default_factory=list, max_length=20)
     ready_to_start: bool = False
     composition_provenance: CompositionProvenance = Field(default_factory=CompositionProvenance)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _attribute_new_composition_interpreter(cls, value: Any) -> Any:
+        """Copy attribution from live typed intent; leave historical JSON as recorded."""
+        if not isinstance(value, dict) or not isinstance(intent := value.get("intent"), MissionIntent):
+            return value
+        provenance = value.get("composition_provenance", CompositionProvenance())
+        if isinstance(provenance, CompositionProvenance) and "interpreter_version" not in provenance.model_fields_set:
+            return {
+                **value,
+                "composition_provenance": provenance.model_copy(
+                    update={"interpreter_version": intent.interpreter_version}
+                ),
+            }
+        return value
 
     @model_validator(mode="after")
     def _selected_actions_subset(self) -> MissionCompositionRecord:

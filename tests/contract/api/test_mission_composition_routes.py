@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from unittest.mock import MagicMock, patch
 
+import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -188,7 +189,15 @@ def test_counterfactual_plans_are_read_only_comparisons() -> None:
     assert all("uncalibrated" in plan["calibration_reference"] for plan in plans)
 
 
-def test_confirm_creates_mission_plan_graph_not_queue() -> None:
+@pytest.mark.parametrize("shadow_mode", ["enabled", "disabled", "failing"])
+def test_confirm_creates_mission_plan_graph_not_queue(monkeypatch, shadow_mode: str) -> None:
+    from backend.services.mission_composition import shadow_preview as shadow_module
+
+    monkeypatch.setattr(shadow_module, "shadow_graft_enabled", lambda: shadow_mode != "disabled")
+    if shadow_mode == "failing":
+        monkeypatch.setattr(
+            shadow_module, "build_shadow_preview", MagicMock(side_effect=RuntimeError("observer failed"))
+        )
     tenant_id = uuid.UUID("11111111-1111-1111-1111-111111111111")
     mission_id = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
     plan_id = uuid.UUID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")

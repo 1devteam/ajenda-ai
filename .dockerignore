@@ -12,6 +12,8 @@
 # Local secrets and env (never bake credentials into images)
 .env
 .env.*
+**/.env
+**/.env.*
 !**/.env.example
 !**/.env.prod.example
 !**/.env.staging.example

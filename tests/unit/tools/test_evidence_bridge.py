@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 import uuid
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.orm import Session
 
+from backend.domain.evidence import EvidenceRecord
 from backend.domain.execution_task import ExecutionTask
 from backend.domain.lineage_record import LineageRecord
 from backend.domain.worker_lease import WorkerLease
-from backend.services.tools.evidence_bridge import build_tool_action_evidence_records
+from backend.services.mission_runtime_projection import build_execution_task_payload
+from backend.services.tools.evidence_bridge import (
+    CanonicalToolEvidenceError,
+    build_tool_action_evidence_records,
+    require_canonical_source_observation_evidence,
+    require_canonical_tool_action_evidence,
+)
 from backend.services.tools.schemas import SideEffectClass
 
 
@@ -312,3 +321,146 @@ def test_runtime_bridge_does_not_call_evidence_api_route() -> None:
     bridge_source = Path("backend/services/tools/evidence_bridge.py").read_text()
 
     assert "backend.api.routes.evidence" not in bridge_source
+
+
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"graph_node_key": " canonical "}, "canonical"),
+        ({"materialization_selection_reference": {"node_key": "selected"}}, "selected"),
+        ({"graph_node_key": "canonical", "task_graph_node_key": "old"}, "canonical"),
+        ({"graph_node_key": None, "task_graph_node_key": "old"}, "old"),
+        ({"graph_node_key": {"bad": True}, "task_graph_node_key": 3}, None),
+        ({"graph_node_key": "x" * 161}, None),
+        ({"task_graph_node_key": "x" * 161}, None),
+        ({}, None),
+    ],
+)
+def test_bridge_projects_optional_existing_node_identity(metadata: dict[str, object], expected: str | None) -> None:
+    task = _task()
+    task.metadata_json = metadata
+    lease = _lease(task=task)
+    record = build_tool_action_evidence_records(
+        task=task,
+        lease=lease,
+        task_output=_tool_output(task=task, lease=lease),
+        lineage_record=_lineage(task=task, lease=lease),
+    )[0]
+    assert record.task_graph_node_key == expected
+    assert record.materialization_reference is not None
+    assert record.materialization_reference["schema_version"] == 2
+    assert record.schema_version == 1
+
+
+def _canonical_fixture() -> tuple[ExecutionTask, WorkerLease, LineageRecord, EvidenceRecord, Mock]:
+    task = _task()
+    task.metadata_json = build_execution_task_payload(
+        {
+            "graph_node_key": "research-node",
+            "payload_preview": {
+                "runtime_task_type": "tool.invoke",
+                "input_contract": {"tool_invocation": {"action": "record.search"}},
+            },
+        }
+    )
+    lease = _lease(task=task)
+    lineage = _lineage(task=task, lease=lease)
+    output = _tool_output(task=task, lease=lease)
+    task.metadata_json["handler_result"] = output
+    lineage.metadata_json = output
+    task.status = "completed"
+    lease.status = "released"
+    record = build_tool_action_evidence_records(
+        task=task,
+        lease=lease,
+        task_output=output,
+        lineage_record=lineage,
+    )[0]
+    session = Mock(spec=Session)
+    session.get.side_effect = lambda model, identity: {
+        (ExecutionTask, task.id): task,
+        (WorkerLease, lease.id): lease,
+        (LineageRecord, lineage.id): lineage,
+    }.get((model, identity))
+    session.scalars.return_value.all.return_value = [record]
+    return task, lease, lineage, record, session
+
+
+def _validate_canonical(record: EvidenceRecord, session: Mock) -> None:
+    item = require_canonical_tool_action_evidence(
+        session=session,
+        record=record,
+        expected_action="record.search",
+        expected_role=None,
+    )
+    assert item.action_name == "record.search"
+    session.add.assert_not_called()
+    session.flush.assert_not_called()
+    session.commit.assert_not_called()
+
+
+def test_materialized_node_identity_reaches_durable_canonical_evidence() -> None:
+    task, _, _, record, session = _canonical_fixture()
+    assert "task_graph_node_key" not in task.metadata_json
+    assert record.task_graph_node_key == "research-node"
+    _validate_canonical(record, session)
+    item = require_canonical_source_observation_evidence(session=session, record=record)
+    assert item.action_name == "record.search"
+
+
+@pytest.mark.parametrize("legacy_key", [None, "historical-node"])
+def test_historical_bridge_projection_remains_exact(legacy_key: str | None) -> None:
+    task, _, _, record, session = _canonical_fixture()
+    if legacy_key is not None:
+        task.metadata_json["task_graph_node_key"] = legacy_key
+    # Recreate the original persisted v1 projection, independent of the new key resolver.
+    assert record.materialization_reference is not None
+    record.materialization_reference["schema_version"] = 1
+    record.task_graph_node_key = legacy_key
+    _validate_canonical(record, session)
+    record.task_graph_node_key = "research-node"
+    with pytest.raises(CanonicalToolEvidenceError, match="not the canonical runtime bridge projection"):
+        _validate_canonical(record, session)
+
+
+@pytest.mark.parametrize("version", [None, True, 2.0, "2", 3])
+def test_canonical_evidence_rejects_unsupported_reference_version(version: object) -> None:
+    _, _, _, record, session = _canonical_fixture()
+    assert record.materialization_reference is not None
+    record.materialization_reference["schema_version"] = version
+    with pytest.raises(CanonicalToolEvidenceError, match="reference version is unsupported"):
+        _validate_canonical(record, session)
+
+
+def test_new_reference_rejects_forged_identity_and_payload() -> None:
+    _, _, _, record, session = _canonical_fixture()
+    record.task_graph_node_key = "forged-node"
+    with pytest.raises(CanonicalToolEvidenceError, match="not the canonical runtime bridge projection"):
+        _validate_canonical(record, session)
+    record.task_graph_node_key = "research-node"
+    record.structured_payload = {"count": 999}
+    with pytest.raises(CanonicalToolEvidenceError, match="not the canonical runtime bridge projection"):
+        _validate_canonical(record, session)
+
+
+def test_canonical_reference_versions_do_not_bypass_unique_projection_check() -> None:
+    task, lease, lineage, record, session = _canonical_fixture()
+    duplicate = build_tool_action_evidence_records(
+        task=task,
+        lease=lease,
+        task_output=lineage.metadata_json,
+        lineage_record=lineage,
+    )[0]
+    assert duplicate.materialization_reference is not None
+    duplicate.materialization_reference["schema_version"] = 1
+    duplicate.task_graph_node_key = None
+    session.scalars.return_value.all.return_value = [record, duplicate]
+    with pytest.raises(CanonicalToolEvidenceError, match="projection is not unique"):
+        _validate_canonical(record, session)
+
+
+def test_canonical_reference_keeps_relational_scope_check() -> None:
+    _, lease, _, record, session = _canonical_fixture()
+    lease.tenant_id = "other-tenant"
+    with pytest.raises(CanonicalToolEvidenceError, match="runtime scope disagrees"):
+        _validate_canonical(record, session)

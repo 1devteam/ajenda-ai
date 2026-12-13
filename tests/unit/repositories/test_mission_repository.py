@@ -121,3 +121,23 @@ def test_mission_aggregate_counts_are_tenant_scoped_and_status_specific() -> Non
     assert tenant_id in count_sql
     assert tenant_id in completed_sql
     assert "completed" in completed_sql
+
+
+def test_read_for_tenant_does_not_reconcile_review_holds() -> None:
+    tenant_id = str(uuid.uuid4())
+    mission = Mission(
+        id=uuid.uuid4(), tenant_id=tenant_id, objective="Review-held mission", status="running", metadata_json={}
+    )
+    session = MagicMock()
+    session.scalar.return_value = mission
+    result = MissionRepository(session).read_for_tenant(mission_id=mission.id, tenant_id=tenant_id)
+    assert result is mission
+    assert mission.status == "running"
+    assert mission.metadata_json == {}
+    session.execute.assert_not_called()
+    session.add.assert_not_called()
+    session.flush.assert_not_called()
+    session.commit.assert_not_called()
+    statement = session.scalar.call_args.args[0]
+    compiled = str(statement.compile(compile_kwargs={"literal_binds": True}))
+    assert "missions.id" in compiled and tenant_id in compiled

@@ -232,3 +232,21 @@ def test_display_path_accepts_repository_and_external_outputs(tmp_path: Path) ->
 
     assert MODULE._display_path(repository_output) == "artifacts/graph.json"
     assert MODULE._display_path(external_output) == str(external_output.resolve())
+
+
+def test_canonical_graph_preserves_selective_responsibility_resolution() -> None:
+    graph = MODULE.build_graph()
+    edges = {(edge["from"], edge["to"], edge["type"]) for edge in graph["edges"]}
+    worker = "fn:backend.services.worker_runtime_service:WorkerRuntimeService."
+    assert (worker + "complete", worker + "_refresh_deliverable_completion_read_model", "calls_function") in edges
+    assert (
+        "route:backend.api.routes.mission:POST:/missions/{mission_id}/materialize-graph",
+        "fn:backend.api.routes.mission:materialize_mission_graph",
+        "handled_by",
+    ) in edges
+    assert (
+        "action:gtm.crm_upsert",
+        "fn:backend.services.tools.gtm_actions:register_gtm_actions.crm_upsert_handler",
+        "implemented_by",
+    ) in edges
+    assert any(edge[2] == "tests_function" and edge[1].startswith(worker) for edge in edges)

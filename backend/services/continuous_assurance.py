@@ -22,6 +22,7 @@ from backend.domain.lineage_record import LineageRecord
 from backend.domain.mission import Mission
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.assurance_snapshot_repository import AssuranceSnapshotRepository
+from backend.repositories.runtime_queue_dispatch_repository import RuntimeQueueDispatchRepository
 from backend.services import mission_runtime_evidence_projection
 from backend.services.mission_composition import deliverable_runtime_observability
 
@@ -114,6 +115,9 @@ class ContinuousAssuranceService:
             lineage=lineage,
             evidence=evidence,
             audit_events=audits,
+            queue_publications=RuntimeQueueDispatchRepository(self._session).observe_mission_publication(
+                tenant_id=tenant_id, mission_id=mission.id
+            ),
         )
         runtime_state_error: str | None = None
         try:
@@ -181,6 +185,14 @@ class ContinuousAssuranceService:
                 "missing_evidence_count": len(runtime.missing_evidence),
                 "task_flow_count": len(runtime.task_flows),
                 "record_flow_count": len(runtime.record_flows),
+                "queue_publications": sorted(
+                    (
+                        {"task_id": str(flow["task_id"]), "observation": flow["queue_publication"]}
+                        for flow in runtime.task_flows
+                        if "task_id" in flow and "queue_publication" in flow
+                    ),
+                    key=lambda item: item["task_id"],
+                ),
             },
             "reconciliation_summary": {
                 "runtime_reconciliation": reconciliation_status,

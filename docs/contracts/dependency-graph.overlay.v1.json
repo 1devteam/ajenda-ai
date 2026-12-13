@@ -110,7 +110,6 @@
   "rls_exempt_tables": [
     {"table":"audit_events","reason":"Documented cross-tenant audit log / admin surface."},
     {"table":"tenant_members","reason":"Migration 0028 explicitly classifies the membership registry as cross-tenant and NO RLS."},
-    {"table":"stripe_webhook_events","reason":"Migration 0027 explicitly classifies this as a system-wide Stripe event ledger."},
     {"table":"customer_auth_sessions","reason":"Authentication control-plane table requires pre-tenant lookup by globally unique session credentials before principal and tenant binding; ordinary tenant RLS would prevent authentication bootstrap."}
   ],
   "rls_nonblocking_tables": [],

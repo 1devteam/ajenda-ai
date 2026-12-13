@@ -103,6 +103,10 @@ LEGACY_UNSUPPORTED_APP_ENV = frozenset(
 
 NON_SETTINGS_DEPLOYMENT_ENV = frozenset(
     {
+        "AJENDA_API_ENV_FILE",
+        "AJENDA_WORKER_ENV_FILE",
+        "AJENDA_ASSURANCE_ENV_FILE",
+        "AJENDA_MIGRATE_ENV_FILE",
         "AJENDA_OPERATOR_MISSION_PROOF",
         "AJENDA_OPERATOR_PROOF_EXPECTED_PROSPECT_COUNT",
         "AJENDA_OPERATOR_PROOF_INSTRUCTION",
@@ -239,22 +243,19 @@ def test_k8s_config_and_secret_partition_canonical_env_names() -> None:
     assert not ((config_names | secret_names) - supported)
 
 
-def test_live_runtime_proof_workflow_writes_canonical_compose_env_file() -> None:
-    workflow = _read(Path(".github/workflows/live-runtime-proof.yml"))
-    names = _env_names(workflow)
-
-    assert "AJENDA_PROOF_COMPOSE_ENV_FILE: deploy/compose/.env.prod" in workflow
-    assert 'env_path = Path("deploy/compose/.env.prod")' in workflow
-    assert LIVE_PROOF_REQUIRED_APP_ENV <= names
-    assert "AJENDA_ENV=staging" in workflow
-    assert '"AJENDA_WORKER_TENANT_MODE=multi"' in workflow
-    assert "AJENDA_WEBHOOK_SECRET_ENCRYPTION_KEY" not in workflow
-    assert not (names - _settings_env_aliases() - NON_SETTINGS_DEPLOYMENT_ENV)
-    for workflow_path in (
-        Path(".github/workflows/ci.yml"),
-        Path(".github/workflows/premerge-live-runtime-proof.yml"),
-    ):
-        assert '"AJENDA_WORKER_TENANT_MODE=multi"' in _read(workflow_path)
+def test_live_runtime_proof_workflows_use_shared_credential_preparation() -> None:
+    preparation = _read(Path("deploy/scripts/prepare-live-proof.py"))
+    assert LIVE_PROOF_REQUIRED_APP_ENV <= _env_names(preparation)
+    assert '"AJENDA_ENV": "staging"' in preparation
+    assert '"AJENDA_WORKER_TENANT_MODE": "multi"' in preparation
+    for name in ("ci", "live-runtime-proof", "premerge-live-runtime-proof"):
+        workflow = _read(Path(f".github/workflows/{name}.yml"))
+        assert "AJENDA_PROOF_COMPOSE_ENV_FILE: deploy/compose/.env.prod" in workflow
+        assert "AJENDA_PROOF_COMPOSE_PROJECT_NAME: ajenda-ci-" in workflow
+        assert "python deploy/scripts/prepare-live-proof.py" in workflow
+        assert "postgresql+psycopg://ajenda:" not in workflow
+        assert "AJENDA_WEBHOOK_SECRET_ENCRYPTION_KEY" not in workflow
+        assert not (_env_names(workflow) - _settings_env_aliases() - NON_SETTINGS_DEPLOYMENT_ENV)
 
 
 def test_compose_and_live_proof_use_same_env_file_for_config_up_exec_down() -> None:

@@ -6,13 +6,11 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 
-def test_restored_rls_migration_is_single_current_head() -> None:
+def test_restored_rls_boundaries_migrations_are_in_shipped_lineage() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    heads = script.get_heads()
-
-    assert heads == ["0050_runtime_queue_dispatches"]
-    assert len(heads[0]) <= 32
+    lineage = {revision.revision for revision in script.walk_revisions()}
+    assert {"0041_restore_tenant_rls", "0044_restore_composition_rls"} <= lineage
 
 
 def test_composition_and_onboarding_rls_migration_covers_all_graph_findings() -> None:

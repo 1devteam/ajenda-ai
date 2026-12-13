@@ -10,6 +10,8 @@ on:
       - "alembic/versions/**"
       - "docs/contracts/dependency-graph.overlay.v1.json"
       - "scripts/validation/build_dependency_graph.py"
+      - "scripts/validation/graph_function_inventory.py"
+      - "scripts/validation/graft_plus_gate.py"
       - "scripts/validation/graph_semantic_inventory.py"
       - "scripts/validation/graph_runtime_contract_inventory.py"
       - "scripts/validation/graph_runtime_action_selection_inventory.py"
@@ -23,6 +25,8 @@ on:
       - "scripts/validation/graft_capability_registry.py"
       - "scripts/validation/pr_invariant_classifier.py"
       - "tests/unit/validation/test_build_dependency_graph.py"
+      - "tests/unit/validation/test_graph_function_inventory.py"
+      - "tests/unit/validation/test_graft_plus_gate_diagnostics.py"
       - "tests/unit/validation/test_graph_semantic_hardening.py"
       - "tests/unit/validation/test_graph_runtime_contract_inventory.py"
       - "tests/unit/validation/test_graph_runtime_action_selection_inventory.py"
@@ -45,6 +49,8 @@ on:
       - "alembic/versions/**"
       - "docs/contracts/dependency-graph.overlay.v1.json"
       - "scripts/validation/build_dependency_graph.py"
+      - "scripts/validation/graph_function_inventory.py"
+      - "scripts/validation/graft_plus_gate.py"
       - "scripts/validation/graph_semantic_inventory.py"
       - "scripts/validation/graph_runtime_contract_inventory.py"
       - "scripts/validation/graph_runtime_action_selection_inventory.py"
@@ -58,6 +64,8 @@ on:
       - "scripts/validation/graft_capability_registry.py"
       - "scripts/validation/pr_invariant_classifier.py"
       - "tests/unit/validation/test_build_dependency_graph.py"
+      - "tests/unit/validation/test_graph_function_inventory.py"
+      - "tests/unit/validation/test_graft_plus_gate_diagnostics.py"
       - "tests/unit/validation/test_graph_semantic_hardening.py"
       - "tests/unit/validation/test_graph_runtime_contract_inventory.py"
       - "tests/unit/validation/test_graph_runtime_action_selection_inventory.py"
@@ -116,6 +124,8 @@ jobs:
         run: >-
           python -m pytest -q
           tests/unit/validation/test_build_dependency_graph.py
+          tests/unit/validation/test_graph_function_inventory.py
+          tests/unit/validation/test_graft_plus_gate_diagnostics.py
           tests/unit/validation/test_graph_semantic_hardening.py
           tests/unit/validation/test_graph_runtime_contract_inventory.py
           tests/unit/validation/test_graph_runtime_action_selection_inventory.py

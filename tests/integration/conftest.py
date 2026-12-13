@@ -2,13 +2,14 @@
 
 Schema is created via Alembic migrations, not SQLAlchemy metadata, so
 integration tests exercise the same database contract that CI validates in the
-migration round-trip job.
+migration safety job.
 """
 
 from __future__ import annotations
 
 import os
 from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -16,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from alembic.config import Config as AlembicConfig
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command as alembic_command
@@ -98,8 +100,8 @@ def _restore_env(previous: dict[str, str | None]) -> None:
     get_settings.cache_clear()
 
 
-@pytest.fixture(scope="session")
-def postgres_container() -> Generator[Any, None, None]:
+@contextmanager
+def _postgres_cluster() -> Generator[Any, None, None]:
     postgres_container_cls, _ = _testcontainer_classes()
     with postgres_container_cls(
         image="postgres:16-alpine",
@@ -107,6 +109,12 @@ def postgres_container() -> Generator[Any, None, None]:
         password="ajenda_test",
         dbname="ajenda_test",
     ) as pg:
+        yield pg
+
+
+@pytest.fixture(scope="session")
+def postgres_container() -> Generator[Any, None, None]:
+    with _postgres_cluster() as pg:
         yield pg
 
 
@@ -177,6 +185,26 @@ def pg_engine(pg_url: str, integration_env: None):
 
     yield engine
     engine.dispose()
+
+
+@pytest.fixture()
+def isolated_migration_db(monkeypatch: pytest.MonkeyPatch) -> Generator[tuple[AlembicConfig, Engine], None, None]:
+    """Historical migration tests own a disposable cluster, never the shared current-head DB."""
+    with _postgres_cluster() as pg:
+        url = pg.get_connection_url().replace("psycopg2", "psycopg")
+        with monkeypatch.context() as env:
+            env.setenv("AJENDA_DATABASE_URL", url)
+            env.delenv("AJENDA_PG_OPTIONS", raising=False)
+            config = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
+            config.set_main_option("script_location", str(PROJECT_ROOT / "alembic"))
+            config.set_main_option("sqlalchemy.url", url)
+            engine = create_engine(url, pool_pre_ping=True)
+            get_settings.cache_clear()
+            try:
+                yield config, engine
+            finally:
+                engine.dispose()
+                get_settings.cache_clear()
 
 
 @pytest.fixture()

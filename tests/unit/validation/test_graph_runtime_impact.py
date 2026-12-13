@@ -58,7 +58,7 @@ def test_join_names_missing_snapshots_as_unknown_without_adjudicating() -> None:
     assert report["facts"]["runtime_observed_nodes"] == []
 
 
-def test_join_exposes_explicit_artifact_identity_gap_and_admission_contradiction() -> None:
+def test_join_exposes_artifact_identity_gap_without_treating_historical_text_as_contradiction() -> None:
     report = MODULE.build_runtime_impact_artifact(
         impact_report={"graph_sha256": "graph-hash"},
         runtime_projection={
@@ -85,7 +85,7 @@ def test_join_exposes_explicit_artifact_identity_gap_and_admission_contradiction
     assert report["facts"]["artifact_linkage_gaps"] == [
         "task:task-1:output_without_artifact_identity:document_artifact"
     ]
-    assert report["facts"]["contradictions"] == ["runtime_admission_summary_conflicts_with_observed_queue_execution"]
+    assert report["facts"]["contradictions"] == []
 
 
 def test_join_does_not_require_document_ids_for_typed_whole_artifacts() -> None:
@@ -107,3 +107,28 @@ def test_join_does_not_require_document_ids_for_typed_whole_artifacts() -> None:
 
     assert report["facts"]["artifact_linkage_gaps"] == []
     assert report["facts"]["contradictions"] == []
+
+
+def test_join_preserves_publication_and_binding_observations_without_adjudication() -> None:
+    publication = {"status": "recorded", "dispatch_status": "pending", "published_at": None}
+    binding = {"status": "recorded", "bindings_applied": []}
+    report = MODULE.build_runtime_impact_artifact(
+        impact_report={},
+        runtime_projection={
+            "task_flows": [
+                {
+                    "task_id": "task-1",
+                    "node_key": "node-1",
+                    "status": "queued",
+                    "queue_admitted": True,
+                    "queue_publication": publication,
+                    "binding_observation": binding,
+                }
+            ]
+        },
+    )
+    observed = report["runtime"]["task_observations"][0]
+    assert observed["queue_publication"] == publication
+    assert observed["binding_observation"] == binding
+    assert observed["task_status"] == "queued"
+    assert report["grants_execution_authority"] is False

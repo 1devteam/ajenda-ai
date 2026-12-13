@@ -71,7 +71,7 @@ def test_runtime_services_load_prod_env_file() -> None:
     for service_name in ENV_FILE_SERVICES:
         block = _service_block(compose, service_name)
         assert "env_file:" in block
-        assert "- .env.prod" in block
+        assert f"- ${{AJENDA_{service_name.upper()}_ENV_FILE:-.env.prod}}" in block
 
 
 def test_api_service_waits_for_required_dependencies() -> None:

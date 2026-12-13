@@ -73,7 +73,7 @@ integration is intentionally tested.
 
 ## Required environment
 
-The script expects the prod-like Compose configuration and required production-style secrets to be available before execution.
+The script expects the prod-like Compose configuration and already provisioned, process-specific database identities before execution. For fresh CI projects, `deploy/scripts/prepare-live-proof.py` generates owner-only staging credential files, validates the rendered service environment, and invokes `deploy/scripts/provision-database-roles.py` through a disposable migration-image container. The preparation step refuses an existing project or interpolation file. It is not an operational credential rotation path.
 
 Configurable inputs:
 
@@ -147,9 +147,9 @@ The primary release gate runs automatically in `.github/workflows/ci.yml` after 
 | Step | Behavior |
 |---|---|
 | Checkout | uses merged `main` commit |
-| Write prod-like Compose environment | generates `deploy/compose/.env.prod` with staging-mode settings and a fresh worker tenant UUID (not committed) |
+| Prepare restricted prod-like Compose environment | generates `deploy/compose/.env.prod` for interpolation only and four separate private staging process env files; invokes the existing provisioner on a fresh `ajenda-ci-*` project |
 | Run live runtime proof | executes `deploy/scripts/live-runtime-proof.sh` |
-| Stop compose stack | `docker compose -p ajenda-ai down --remove-orphans` (always, even on failure; volumes are preserved) |
+| Stop compose stack | `docker compose -p "$AJENDA_PROOF_COMPOSE_PROJECT_NAME" down --remove-orphans` (always, even on failure; volumes are preserved) |
 
 This job is promotion-blocking for `main`. PR branches do not run the full Compose proof unless an operator dispatches the manual workflow below.
 
@@ -168,7 +168,7 @@ It is triggered by `workflow_dispatch` and has two modes:
 | `run_live_proof=false` | run static shell syntax validation only |
 | `run_live_proof=true` | run static shell syntax validation, write a generated prod-like Compose environment, execute the full live proof, capture diagnostics, and tear down the stack |
 
-The full workflow run writes `deploy/compose/.env.prod` inside the temporary GitHub Actions workspace with staging-mode runtime settings and a generated worker tenant UUID. It does not commit that file.
+The full workflow run creates `deploy/compose/.env.prod` inside the temporary GitHub Actions workspace for Compose interpolation only. Four independent staging process files are generated outside the checkout, with a fresh worker tenant UUID and owner-only permissions. The workflow does not commit or upload those files. The pre-merge workflow uses the same preparation step.
 
 The workflow uploads diagnostics on success or failure:
 
@@ -421,3 +421,24 @@ When `.github/workflows/live-runtime-proof.yml` changes, update this document if
 Do not document checks here unless the script or workflow actually performs them.
 
 Do not mark new proof responsibilities as release-gating until the script or matrix runner provides evidence for them.
+
+### Standalone echo diagnostics under restricted database identities
+
+`staging-runtime-proof.sh` (one task) and `staging-scale-proof.sh` (25 tasks by
+ default) share a diagnostic consumer, `staging-echo-proof.py`. Use only an
+ already provisioned, dedicated proof Compose deployment. Set
+ `AJENDA_PROOF_DISPOSABLE=1`, an explicit `AJENDA_PROOF_COMPOSE_PROJECT_NAME`
+ (`ajenda-ci-*`, `ajenda-proof-*`, or retained `ajenda-h052-*`), and the
+ matching Compose and interpolation files. No default operational target is
+ permitted. The proof retains synthetic records. The worker's actual settings
+ select a fresh tenant in multi-tenant mode or its unused configured pin in
+ single-tenant mode; existing tenants are refused. API and worker connected
+ identities and database/queue routing are checked before seeding. The API
+ uses existing quota, tenant-session and admission owners; the real worker
+ executes the tasks. The API reads back exact outputs, durable dispatches,
+ released leases and drained queues. No provider actions are invoked.
+
+These diagnostics do not replace the operator mission release gate or establish
+ provider readiness. The older opt-in plugin, experience and capstone direct
+ execution diagnostics require separate API/worker consumer reconciliation;
+ do not claim restricted-role compatibility merely from the echo proof.

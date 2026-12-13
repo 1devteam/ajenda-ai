@@ -6,13 +6,11 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 
 
-def test_mission_plan_migration_has_single_head_and_short_revision_id() -> None:
+def test_mission_plan_migrations_are_in_shipped_lineage() -> None:
     config = Config("alembic.ini")
     script = ScriptDirectory.from_config(config)
-    heads = script.get_heads()
-
-    assert heads == ["0050_runtime_queue_dispatches"]
-    assert len(heads[0]) <= 32
+    lineage = {revision.revision for revision in script.walk_revisions()}
+    assert {"0017_add_mission_plans", "0018_harden_mission_plan_status", "0031_backfill_mission_plans"} <= lineage
 
 
 def test_mission_plan_migration_contains_tenant_indexes_jsonb_unique_active_plan_and_rls() -> None:

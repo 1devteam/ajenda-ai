@@ -21,7 +21,7 @@ if str(VALIDATION_DIR) not in sys.path:
 # ruff: noqa: E402
 
 from graph_deployment_inventory import collect_deployment_inventory
-from graph_function_inventory import collect_function_graph, collect_function_test_edges
+from graph_function_inventory import SELECTED_FILES, collect_function_graph, collect_function_test_edges
 from graph_runtime_action_selection_inventory import (
     RESOLVER_PATH as ACTION_RESOLVER_PATH,
 )
@@ -94,8 +94,8 @@ def _best_python_target(imported: str, modules: set[str]) -> str | None:
 def _python_imports(path: Path, module: str, modules: set[str]) -> set[str]:
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (OSError, SyntaxError):
-        return set()
+    except (OSError, SyntaxError, UnicodeError) as exc:
+        raise ValueError(f"Cannot observe Python imports in {path}: {type(exc).__name__}: {exc}") from exc
     imported_modules: set[str] = set()
     is_package = path.name == "__init__.py"
     for item in ast.walk(tree):
@@ -428,7 +428,15 @@ def build_graph() -> dict[str, Any]:
                 "tests/**/*.py",
                 "alembic/versions/*.py",
             ],
-            "selective_function_layer": ["backend/services/mission_composition/**/*.py"],
+            "selective_function_layer": [
+                "backend/services/mission_composition/**/*.py",
+                *(path.as_posix() for path in SELECTED_FILES),
+            ],
+            "selective_contract_projection": [
+                "FastAPI router decorators -> selected route handlers",
+                "ActionDefinition name/handler -> selected runtime action handlers",
+                "selected class methods -> direct method-call and test edges",
+            ],
             "runtime_contract_catalog": str(JOB_CATALOG_PATH),
             "runtime_action_resolver": str(ACTION_RESOLVER_PATH),
             "runtime_action_implementations": "backend/services/tools/**/*.py",

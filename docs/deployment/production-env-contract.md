@@ -6,8 +6,8 @@ Ajenda AI production deployments must not rely on development defaults.
 
 | Variable | Required | Secret | Purpose |
 |---|---:|---:|---|
-| `POSTGRES_PASSWORD` | yes | yes | Database password. |
-| `AJENDA_DATABASE_URL` | yes | yes | SQLAlchemy database URL. |
+| `POSTGRES_PASSWORD` | Compose bootstrap only | yes | Database bootstrap password; never a runtime service credential. |
+| `AJENDA_DATABASE_URL` | yes | yes | SQLAlchemy URL for the specific process identity. |
 | `AJENDA_ENV=production` | yes | no | Enables production runtime validation. |
 | `AJENDA_QUEUE_ADAPTER=redis` | yes | no | Production queue backend. |
 | `AJENDA_QUEUE_URL` | yes | maybe | Redis URL. Secret if it includes a password. |
@@ -40,6 +40,8 @@ Ajenda AI production deployments must not rely on development defaults.
 | `AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN` | yes | no | Must be `false` in production. |
 | `AJENDA_SIGNUP_REQUIRE_IDEMPOTENCY_KEY` | no | no | Defaults to true in production when unset. |
 | `AJENDA_CORS_ALLOWED_ORIGINS` | yes | no | Comma-separated origins when customer frontend is deployed. |
+
+For staging and production, follow [restricted Compose database credentials](restricted-compose-database.md). The API, worker, Assurance and migration services require separate process identities. The existing provisioner and migration entrypoint remain the only database provisioning and schema owners.
 
 ## Stripe and onboarding
 
@@ -107,10 +109,10 @@ Non-application deployment variables are limited to deployment tooling or platfo
 
 | Target | Env contract | Runtime command contract | Probe / metrics contract |
 |---|---|---|---|
-| Docker Compose prod | `deploy/compose/docker-compose.prod.yml` loads `deploy/compose/.env.prod` for `api`, `worker`, and `migrate`; `.env.prod.example` documents required values. | API uses `deploy/scripts/start-api.sh`; worker uses `deploy/scripts/start-worker.sh`; migrations use `deploy/scripts/run-migrations.sh`. | API healthcheck uses `/health`; Prometheus scrapes `/v1/observability/metrics`. |
-| Live runtime proof | `.github/workflows/live-runtime-proof.yml` writes `deploy/compose/.env.prod`; `deploy/scripts/live-runtime-proof.sh` runs Compose with `--env-file "$COMPOSE_ENV_FILE"` for `config`, `up`, `exec`, and related commands. | Starts `db redis migrate api worker prometheus otel-collector` and verifies worker completion through the supported worker image entrypoint. | Verifies `/health`, `/readiness`, `/v1/system/health`, `/v1/system/readiness`, Prometheus target health, live metrics, and Redis lease cleanup. |
-| Kubernetes | `deploy/k8s/configmap.yaml` contains non-secret `AJENDA_*` values; `deploy/k8s/secret.example.yaml` contains secret placeholders for database URL, database password, and webhook encryption keys. | API, worker, and migration workloads rely on their image entrypoints. Worker images must use `deploy/scripts/start-worker.sh`, which starts `backend.workers.worker_loop.WorkerLoop`. | API probes use `/health` and `/readiness`; worker probes use `/tmp/worker-alive`; ServiceMonitor uses `/v1/observability/metrics`. |
-| Terraform/ECS | No Terraform/ECS deployment files are present in this repository snapshot. | Not present. Add F3-B static env/command/secret tests before adding ECS task definitions. | Not present. |
+| Docker Compose prod | Separate `AJENDA_API_ENV_FILE`, `AJENDA_WORKER_ENV_FILE`, `AJENDA_ASSURANCE_ENV_FILE`, `AJENDA_MIGRATE_ENV_FILE`; interpolation file contains selectors and bootstrap password only. | API uses `deploy/scripts/start-api.sh`; worker uses `deploy/scripts/start-worker.sh`; migrations use `deploy/scripts/run-migrations.sh`. | API healthcheck uses `/readiness`; Prometheus scrapes `/v1/observability/metrics`. |
+| Live runtime proof | CI, manual and pre-merge workflows invoke `deploy/scripts/prepare-live-proof.py` with a fresh `ajenda-ci-*` project. It generates separate staging process environments and invokes the existing provisioner using an isolated invocation of the migration image. | `deploy/scripts/live-runtime-proof.sh` uses the generated interpolation file and starts `db redis migrate api worker assurance frontend prometheus otel-collector`. | Verifies health, readiness, actual operator mission execution and observability. |
+| Kubernetes | Existing manifests still share `ajenda-secrets` for API, worker and migrate. They do not yet satisfy process-role isolation. | Existing image entrypoints remain authoritative. | **Not qualified for restricted staging/production deployment.** |
+| Terraform/ECS | Existing `infra/` modules still inject legacy `DB_*` and shared secret authority into workloads. | Existing task definitions do not provide the complete restricted migration/Assurance lifecycle. | **Not qualified for restricted staging/production deployment.** |
 
 ## Worker runtime entrypoint
 

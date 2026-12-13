@@ -6,8 +6,9 @@ state, approvals, credentials, queue state, or external-effect authority.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
@@ -26,7 +27,9 @@ from backend.services.mission_composition.deliverable_runtime_state import (
     DeliverableLifecycleState,
     load_deliverable_runtime_state,
 )
-from backend.services.mission_composition.shadow_preview import reconcile_shadow_preview
+from backend.services.mission_composition.shadow_preview import reconcile_shadow_preview, shadow_graft_enabled
+
+logger = logging.getLogger(__name__)
 
 
 def refresh_deliverable_completion_metadata(
@@ -111,26 +114,42 @@ def refresh_deliverable_completion_metadata(
         **completion.model_dump(mode="json"),
         "complete": completion.complete,
     }
-    runtime_reconciliation = (
-        reconcile_shadow_preview(
-            state.shadow_preview,
-            tasks=tasks,
-            artifacts=artifacts,
-            completion=completion,
-            contradiction_codes=contradiction_codes,
-        )
-        if state.shadow_preview is not None
-        else state.runtime_reconciliation
-    )
+    # Completion is independently owned; a missing or failed observer must not
+    # suppress its freshly evaluated result. Keep the prior observation as history.
+    runtime_reconciliation = state.runtime_reconciliation
+    observation_status: Literal["recorded", "disabled", "unavailable"] = "unavailable"
+    try:
+        if not shadow_graft_enabled():
+            observation_status = "disabled"
+        elif state.shadow_preview is not None:
+            runtime_reconciliation = reconcile_shadow_preview(
+                state.shadow_preview,
+                tasks=tasks,
+                artifacts=artifacts,
+                completion=completion,
+                contradiction_codes=contradiction_codes,
+            )
+            observation_status = "recorded"
+    except Exception as exc:
+        logger.warning("shadow_reconciliation_unavailable", extra={"error_type": type(exc).__name__})
     refreshed_state = state.model_copy(
         update={
             "completion": completion_payload,
             "lifecycle": lifecycle,
             "runtime_reconciliation": runtime_reconciliation,
+            "shadow_observation_status": observation_status,
         }
     )
 
-    composition[DELIVERABLE_RUNTIME_STATE_METADATA_KEY] = refreshed_state.model_dump(mode="json")
+    serialized = refreshed_state.model_dump(mode="json")
+    # A corrupt historical observation is not current evidence. If no replacement
+    # was obtained, retain the original bytes-in-JSON for later diagnosis rather
+    # than silently dropping them during an operational completion refresh.
+    if isinstance(raw_state, dict):
+        for key in ("shadow_preview", "runtime_reconciliation"):
+            if serialized.get(key) is None and raw_state.get(key) is not None:
+                serialized[key] = raw_state[key]
+    composition[DELIVERABLE_RUNTIME_STATE_METADATA_KEY] = serialized
     context["composition"] = composition
     intake["context"] = context
     updated["mission_intake"] = intake

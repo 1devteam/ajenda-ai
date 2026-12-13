@@ -1,5 +1,6 @@
 from unittest.mock import Mock
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -55,6 +56,7 @@ def test_system_readiness_sanitizes_dependency_exception() -> None:
     }
 
 
+@pytest.mark.usefixtures("pg_engine")
 def test_metrics_exposes_readiness_dependency_status_after_readiness_check() -> None:
     app = create_app()
     db = Mock()

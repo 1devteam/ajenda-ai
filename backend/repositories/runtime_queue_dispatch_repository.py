@@ -1,12 +1,32 @@
 from __future__ import annotations
 
+import logging
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from backend.domain.runtime_queue_dispatch import RuntimeQueueDispatch
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class QueuePublicationObservation:
+    """Safe fields from the latest durable dispatch row, not current Redis state."""
+
+    id: uuid.UUID
+    tenant_id: str
+    mission_id: uuid.UUID
+    task_id: uuid.UUID
+    status: str
+    attempt_count: int
+    published_at: datetime | None
+    cancelled_at: datetime | None
+    updated_at: datetime | None
 
 
 class RuntimeQueueDispatchRepository:
@@ -19,6 +39,52 @@ class RuntimeQueueDispatchRepository:
             RuntimeQueueDispatch.task_id == task_id,
         )
         return self._session.scalar(stmt)
+
+    def observe_mission_publication(
+        self, *, tenant_id: str, mission_id: uuid.UUID
+    ) -> list[QueuePublicationObservation] | None:
+        """Read committed dispatch facts if the existing role may see every safe field.
+
+        None means observation unavailable, not absence of queue publication.
+        Do not select payload_json or last_error, acquire locks, or expand ACLs.
+        """
+        columns = (
+            RuntimeQueueDispatch.id,
+            RuntimeQueueDispatch.tenant_id,
+            RuntimeQueueDispatch.mission_id,
+            RuntimeQueueDispatch.task_id,
+            RuntimeQueueDispatch.status,
+            RuntimeQueueDispatch.attempt_count,
+            RuntimeQueueDispatch.published_at,
+            RuntimeQueueDispatch.cancelled_at,
+            RuntimeQueueDispatch.updated_at,
+        )
+        # These consumers use PostgreSQL with a tenant-bound session. Optional
+        # observer reads must not poison their enclosing read/assurance transaction.
+        try:
+            connection = self._session.connection()
+            # A connection savepoint avoids Session.begin_nested()'s unconditional ORM flush.
+            with connection.begin_nested():
+                allowed = connection.scalar(
+                    select(
+                        and_(
+                            *(
+                                func.has_column_privilege("public.runtime_queue_dispatches", column.key, "SELECT")
+                                for column in columns
+                            )
+                        )
+                    )
+                )
+                if allowed is not True:
+                    return None
+                statement = select(*columns).where(
+                    RuntimeQueueDispatch.tenant_id == tenant_id,
+                    RuntimeQueueDispatch.mission_id == mission_id,
+                )
+                return [QueuePublicationObservation(*row) for row in connection.execute(statement).tuples()]
+        except SQLAlchemyError as exc:
+            logger.warning("queue_publication_observation_unavailable", extra={"error_type": type(exc).__name__})
+            return None
 
     def add(self, dispatch: RuntimeQueueDispatch) -> RuntimeQueueDispatch:
         self._session.add(dispatch)

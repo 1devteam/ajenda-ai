@@ -40,6 +40,7 @@ COPY backend /app/backend
 COPY alembic.ini /app/
 COPY alembic /app/alembic
 COPY deploy/scripts /app/deploy/scripts
+COPY deploy/sql /app/deploy/sql
 
 RUN chown -R ajenda:ajenda /app /home/ajenda
 

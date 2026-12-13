@@ -7,12 +7,14 @@ interpreter's source-derived contracts. Providers are supplied explicitly.
 
 from __future__ import annotations
 
+import re
 from typing import Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.services.mission_composition.contracts import CANONICAL_OUTCOMES, MissionIntent
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
+from backend.services.mission_composition.semantic_lattice.tenant_overlays import resolve_tenant_aliases
 
 
 class FeedbackContext(BaseModel):
@@ -53,6 +55,10 @@ class FeedbackContractError(ValueError):
     """A provider breached its declared versioned input/output contract."""
 
 
+def _contains_phrase(text: str, phrase: str) -> bool:
+    return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text) is not None
+
+
 def validated_hints(
     proposal: FeedbackProposal,
     *,
@@ -66,7 +72,8 @@ def validated_hints(
         return frozenset()
     if not proposal.source_text or not proposal.evidence_concept_id:
         raise FeedbackContractError("feedback_missing_provenance")
-    if normalize_concept_text(proposal.source_text) not in normalize_concept_text(context.instruction):
+    source = normalize_concept_text(proposal.source_text)
+    if not source or not _contains_phrase(normalize_concept_text(context.instruction), source):
         raise FeedbackContractError("feedback_source_not_in_instruction")
     if proposal.evidence_concept_id not in context.semantic_selection.concepts:
         raise FeedbackContractError("feedback_concept_not_grounded")
@@ -75,4 +82,18 @@ def validated_hints(
     for hint in proposal.outcome_hints:
         if hint not in CANONICAL_OUTCOMES:
             raise FeedbackContractError("feedback_unknown_canonical_outcome")
+    if any(hint != "qualify_prospects" for hint in proposal.outcome_hints):
+        raise FeedbackContractError("feedback_unsupported_target")
+    if proposal.evidence_concept_id != "qualification":
+        raise FeedbackContractError("feedback_concept_target_mismatch")
+    selection = context.semantic_selection
+    concept = next((item for item in selection.concept_provenance if item.concept_id == "qualification"), None)
+    if concept is None:
+        raise FeedbackContractError("feedback_concept_not_grounded")
+    aliases = {normalize_concept_text(term) for term in (concept.concept_id, concept.display_name, *concept.aliases)}
+    if selection.tenant_overrides:
+        _, tenant_aliases, _ = resolve_tenant_aliases(selection.tenant_overrides)
+        aliases.update(alias for alias, concept_id in tenant_aliases.items() if concept_id == concept.concept_id)
+    if not any(term and _contains_phrase(source, term) for term in aliases.intersection(selection.matched_terms)):
+        raise FeedbackContractError("feedback_source_not_grounded_in_selection")
     return frozenset(proposal.outcome_hints)
