@@ -9,7 +9,7 @@ DEPENDABOT = Path(".github/dependabot.yml")
 SECURITY_WORKFLOW = Path(".github/workflows/security.yml")
 FRONTEND_COHERENCE_WORKFLOW = Path(".github/workflows/frontend-coherence-audit.yml")
 DESIGN_NOTE = Path("docs/validation/frontend-supply-chain-gate.md")
-SUPPORTED_NODE_VERSION = 'node-version: "22.22.0"'
+SUPPORTED_NODE_VERSION = 'node-version: "22.24.0"'
 
 
 def test_dependabot_scans_frontend_npm_dependency_graph() -> None:
