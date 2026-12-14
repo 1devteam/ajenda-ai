@@ -31,7 +31,7 @@ jobs:
       AJENDA_RATE_LIMIT_WINDOW_SECONDS: "60"
     steps:
       - name: Checkout pinned PR revision
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
