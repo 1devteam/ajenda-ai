@@ -1,0 +1,32 @@
+name: TGSE offline dependencies
+on:
+  push:
+    branches:
+      - tgse/collective-intelligence
+    paths:
+      - '.github/workflows/tgse-offline-dependencies.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  wheelhouse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Download missing simulation dependencies
+        run: |
+          mkdir wheelhouse
+          python -m pip download --only-binary=:all: --dest wheelhouse \
+            'python-jose[cryptography]==3.5.0' 'psycopg[binary]==3.3.10' \
+            'redis==8.2.1' 'stripe==16.1.0' 'ddgs==9.16.1' \
+            'freezegun==1.5.5' 'opentelemetry-instrumentation-fastapi==0.67b1' \
+            'pytest-timeout==2.4.0'
+          (cd wheelhouse && sha256sum *.whl > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tgse-offline-wheelhouse-py313
+          path: wheelhouse/
+          if-no-files-found: error
