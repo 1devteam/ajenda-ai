@@ -85,6 +85,7 @@ def manifest_requires_human_approval(
         return False
     return manifest.approval_required
 
+
 class AbilityAuthorizationV1(BaseModel):
     """A tenant-, task-, policy-, and invocation-bound human-review grant."""
 
