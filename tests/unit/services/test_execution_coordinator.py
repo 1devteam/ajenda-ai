@@ -686,3 +686,24 @@ def test_local_fixture_read_queues_without_external_read_approval() -> None:
     assert task.status == ExecutionTaskState.QUEUED.value
     assert "execution_constraints" not in task.metadata_json
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+
+
+
+def test_internal_web_research_requires_manifest_review() -> None:
+    tenant_id = str(uuid.uuid4())
+    task = _task(tenant_id=tenant_id)
+    task.metadata_json = {
+        "task_type": "tool.invoke",
+        "tool_invocation": {
+            "action": "web.research",
+            "input": {"query": "Acme competitors", "include_public_search": False},
+        },
+    }
+    coordinator = _coordinator_with_task(task=task)
+
+    result = coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
+
+    assert not result.ok
+    assert result.state == ExecutionTaskState.PENDING_REVIEW.value
+    assert result.reason == "ability manifest requires independent human approval"
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
