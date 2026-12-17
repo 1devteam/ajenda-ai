@@ -15,14 +15,50 @@ from backend.services.mission_composition.deliverable_contract import (
     DeliverableRequest,
     extract_deliverable_request,
 )
-from backend.services.mission_composition.semantic_vocabulary import SemanticSelection
+from backend.services.mission_composition.semantic_vocabulary import SemanticSelection, TenantSemanticOverride
 from backend.services.ontology.algorithms import AlgorithmResult, validate_composition_algorithm_results
 
 COMPOSITION_SCHEMA_VERSION = 8
 JOB_CATALOG_VERSION = "12"
-INTERPRETER_VERSION = "15"
+INTERPRETER_VERSION = "44"
+MODERN_DELIVERABLE_INTERPRETER_VERSIONS = frozenset(
+    {
+        "16",
+        "17",
+        "18",
+        "19",
+        "20",
+        "21",
+        "22",
+        "23",
+        "24",
+        "25",
+        "26",
+        "27",
+        "28",
+        "29",
+        "30",
+        "31",
+        "32",
+        "33",
+        "35",
+        "36",
+        "38",
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+    }
+)
 _UNATTRIBUTED_INTERPRETER_VERSION = "unattributed"
 CAPABILITY_RESOLVER_VERSION = "11"
+# Experimental observation capacity, NOT a work/quantity/authorization bound.
+# Evaluate against the existing 8000-character instruction contract.
+MAX_INTERPRETATION_EVIDENCE = 1024
+MAX_INTERPRETATION_OBSERVATIONS = 512
+MAX_INTERPRETATION_OBJECTIVE = 8016
 
 
 def is_ranking_only_instruction(objective: str) -> bool:
@@ -520,7 +556,7 @@ class MissionIntent(BaseModel):
     raw_instruction: str = Field(default="", max_length=8000)
     normalized_instruction: str = Field(default="", max_length=8000)
     # Display only — not authoritative for execution inputs.
-    objective: str = Field(min_length=1, max_length=5000)
+    objective: str = Field(min_length=1, max_length=MAX_INTERPRETATION_OBJECTIVE)
     # Canonical outcome IDs only (legacy phrases normalized on validate).
     requested_outcomes: list[str] = Field(default_factory=list, max_length=30)
     unsupported_outcomes: list[str] = Field(default_factory=list, max_length=20)
@@ -546,13 +582,24 @@ class MissionIntent(BaseModel):
     approval_preference: str = Field(default="review_before_external_action", max_length=80)
     budget_limits: BudgetLimits | None = None
     context_requirements: list[str] = Field(default_factory=list, max_length=20)
-    ambiguity: list[Clarification] = Field(default_factory=list, max_length=20)
-    interpreted_clauses: list[InterpretedClause] = Field(default_factory=list, max_length=40)
-    unmatched_material_clauses: list[InterpretedClause] = Field(default_factory=list, max_length=20)
-    semantic_units: list[SemanticUnit] = Field(default_factory=list, max_length=60)
-    unmatched_material_units: list[SemanticUnit] = Field(default_factory=list, max_length=30)
+    ambiguity: list[Clarification] = Field(default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS)
+    interpreted_clauses: list[InterpretedClause] = Field(
+        default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS
+    )
+    unmatched_material_clauses: list[InterpretedClause] = Field(
+        default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS
+    )
+    semantic_units: list[SemanticUnit] = Field(default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS)
+    unmatched_material_units: list[SemanticUnit] = Field(
+        default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS
+    )
     contradictions: list[Contradiction] = Field(default_factory=list, max_length=20)
-    interpretation_evidence: list[InterpretationEvidence] = Field(default_factory=list, max_length=50)
+    interpretation_evidence: list[InterpretationEvidence] = Field(
+        default_factory=list, max_length=MAX_INTERPRETATION_EVIDENCE
+    )
+    # Exact previously selected private source records for learned event replay.
+    # This is interpretation provenance, never an approval or action grant.
+    temporal_source_overrides: tuple[TenantSemanticOverride, ...] = Field(default=(), max_length=30)
     interpretation_passes: list[InterpretationPassTrace] = Field(default_factory=list, max_length=3)
     interpretation_stop_reason: Literal["converged", "cycle", "rejected", "pass_limit"] | None = None
     semantic_evidence_omitted_count: int = Field(default=0, ge=0)
@@ -606,12 +653,244 @@ class MissionIntent(BaseModel):
 
     @model_validator(mode="after")
     def _deliverable_request_matches_raw_instruction(self) -> MissionIntent:
-        derived = extract_deliverable_request(self.raw_instruction) if self.raw_instruction.strip() else None
+        # A historical record is validated against the extraction semantics
+        # available before this candidate, not silently reinterpreted. Legacy
+        # versions are not asserted to be mutually identical; their exact
+        # archived-source validation remains a separate evidence obligation.
+        derived = (
+            extract_deliverable_request(
+                self.raw_instruction,
+                legacy=self.interpreter_version not in MODERN_DELIVERABLE_INTERPRETER_VERSIONS,
+                expanded=self.interpreter_version
+                in {
+                    "18",
+                    "19",
+                    "20",
+                    "21",
+                    "22",
+                    "23",
+                    "24",
+                    "25",
+                    "26",
+                    "27",
+                    "28",
+                    "29",
+                    "30",
+                    "31",
+                    "32",
+                    "33",
+                    "35",
+                    "36",
+                    "38",
+                    "39",
+                    "40",
+                    "41",
+                    "42",
+                    "43",
+                    "44",
+                },
+                refined=self.interpreter_version
+                in {
+                    "19",
+                    "20",
+                    "21",
+                    "22",
+                    "23",
+                    "24",
+                    "25",
+                    "26",
+                    "27",
+                    "28",
+                    "29",
+                    "30",
+                    "31",
+                    "32",
+                    "33",
+                    "35",
+                    "36",
+                    "38",
+                    "39",
+                    "40",
+                    "41",
+                    "42",
+                    "43",
+                    "44",
+                },
+                bounded=self.interpreter_version == "44",
+                strict=self.interpreter_version
+                in {
+                    "20",
+                    "21",
+                    "22",
+                    "23",
+                    "24",
+                    "25",
+                    "26",
+                    "27",
+                    "28",
+                    "29",
+                    "30",
+                    "31",
+                    "32",
+                    "33",
+                    "35",
+                    "36",
+                    "38",
+                    "39",
+                    "40",
+                    "41",
+                    "42",
+                    "43",
+                    "44",
+                },
+            )
+            if self.raw_instruction.strip()
+            else None
+        )
         if self.deliverable_request is None:
             self.deliverable_request = derived
             return self
         if derived is None or self.deliverable_request != derived:
             raise ValueError("deliverable_request must be derived from raw_instruction")
+        return self
+
+    @model_validator(mode="after")
+    def validate_relationship_source_evidence(self) -> MissionIntent:
+        return self.check_relationship_source_evidence()
+
+    def check_relationship_source_evidence(self) -> MissionIntent:
+        """Validate source evidence at both deserialization and compilation boundaries."""
+        if self.interpreter_version not in {
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "35",
+            "36",
+            "38",
+            "39",
+            "40",
+            "41",
+            "42",
+            "43",
+            "44",
+        }:
+            if self.temporal_source_overrides:
+                raise ValueError("learned temporal source records require the supported interpretation contract")
+            return self
+        if self.temporal_source_overrides and self.interpreter_version not in {"43", "44"}:
+            raise ValueError("learned temporal source records require the supported interpretation contract")
+        entries = [
+            entry
+            for entry in self.interpretation_evidence
+            if entry.field_path.startswith(("temporal_relations.", "temporal_span."))
+            or entry.rule_id == "lexical.temporal_relation"
+        ]
+        scoped = "temporal_operation_scope" in self.context_requirements
+        # Use the original lexical owner to validate the record, not a second
+        # compiler-side parser. Revalidate on deserialization before binding.
+        from backend.services.mission_composition.interpretation.lexical import (
+            resolved_temporal_source_terms,
+            temporal_evidence_values,
+        )
+
+        terms = resolved_temporal_source_terms(
+            self.raw_instruction, self.normalized_instruction, self.temporal_source_overrides
+        )
+        expected = temporal_evidence_values(
+            self.normalized_instruction,
+            extended=self.interpreter_version
+            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
+            identities=self.interpreter_version
+            in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
+            ordinal_bindable=self.interpreter_version in {"33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
+            grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44"},
+            constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44"},
+            scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44"},
+            learned_terms=terms,
+        )
+        quote_entries = (
+            [
+                entry
+                for entry in self.interpretation_evidence
+                if entry.field_path.startswith("quoted_relations.") or entry.rule_id == "lexical.quoted_literal"
+            ]
+            if self.interpreter_version
+            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}
+            else []
+        )
+        quote_expected = {}
+        if self.interpreter_version in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+            from backend.services.mission_composition.interpretation.lexical import quoted_evidence_values
+
+            quote_expected = quoted_evidence_values(self.normalized_instruction)
+            if ("quotation_unresolved" in self.context_requirements) != any(
+                path.endswith(".closed") and value[0] == "false" for path, value in quote_expected.items()
+            ):
+                raise ValueError("quotation uncertainty must match source evidence")
+        if self.interpreter_version in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+            from backend.services.mission_composition.interpretation.lexical import event_graph_evidence
+
+            graph = [
+                e
+                for e in self.interpretation_evidence
+                if e.field_path.startswith(("semantic_events.", "semantic_edges."))
+                or e.rule_id == "lexical.semantic_event"
+            ]
+            observed = {e.field_path: (e.normalized_value, e.source_text) for e in graph}
+            if (
+                len(graph) != len(observed)
+                or observed
+                != event_graph_evidence(
+                    self.normalized_instruction,
+                    grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44"},
+                    constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44"},
+                    scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44"},
+                    learned_terms=terms,
+                )
+                or any(
+                    e.rule_id != "lexical.semantic_event"
+                    or e.interpreter_version != self.interpreter_version
+                    or e.source != ("explicit" if e.source_text is not None else "inferred_deterministic")
+                    for e in graph
+                )
+            ):
+                raise ValueError("semantic event identity must match source")
+        if not expected and not entries and not scoped and not quote_entries and not quote_expected:
+            return self
+        from backend.services.mission_composition.interpretation.normalize import normalize_instruction_text
+
+        if self.normalized_instruction not in {
+            normalize_instruction_text(self.raw_instruction, spelling_enabled=enabled).normalized
+            for enabled in (False, True)
+        }:
+            raise ValueError("temporal evidence normalization does not match raw instruction")
+        actual = {entry.field_path: (entry.normalized_value, entry.source_text) for entry in entries}
+        if (
+            len(actual) != len(entries)
+            or actual != expected
+            or scoped != bool(expected)
+            or any(
+                entry.rule_id != "lexical.temporal_relation"
+                or entry.interpreter_version != self.interpreter_version
+                or entry.source != ("explicit" if entry.source_text is not None else "inferred_deterministic")
+                for entry in entries
+            )
+        ):
+            raise ValueError("temporal evidence must match canonical source relationships")
+        actual_quotes = {entry.field_path: (entry.normalized_value, entry.source_text) for entry in quote_entries}
+        if (
+            len(actual_quotes) != len(quote_entries)
+            or actual_quotes != quote_expected
+            or any(
+                entry.rule_id != "lexical.quoted_literal"
+                or entry.interpreter_version != self.interpreter_version
+                or entry.source != ("explicit" if entry.source_text is not None else "inferred_deterministic")
+                for entry in quote_entries
+            )
+        ):
+            raise ValueError("quotation evidence must match canonical source relationships")
         return self
 
     def effective_forbidden_actions(self) -> list[str]:
@@ -762,19 +1041,19 @@ class IntelligenceEnvelope(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=160)
     instruction_sha256: str = Field(min_length=64, max_length=64)
     normalized_instruction_sha256: str = Field(min_length=64, max_length=64)
-    objective: str = Field(min_length=1, max_length=5000)
+    objective: str = Field(min_length=1, max_length=MAX_INTERPRETATION_OBJECTIVE)
     requested_outcomes: tuple[str, ...] = Field(default=(), max_length=30)
-    material_clause_ids: tuple[str, ...] = Field(default=(), max_length=60)
+    material_clause_ids: tuple[str, ...] = Field(default=(), max_length=MAX_INTERPRETATION_OBSERVATIONS)
     context_requirements: tuple[str, ...] = Field(default=(), max_length=20)
     forbidden_actions: tuple[str, ...] = Field(default=(), max_length=40)
     expected_outputs: tuple[str, ...] = Field(default=(), max_length=60)
     named_job_keys: tuple[str, ...] = Field(default=(), max_length=40)
     planned_step_keys: tuple[str, ...] = Field(default=(), max_length=40)
     input_bindings: tuple[dict[str, str], ...] = Field(default=(), max_length=80)
-    interpretation_evidence: tuple[dict[str, Any], ...] = Field(default=(), max_length=50)
-    unresolved_fields: tuple[str, ...] = Field(default=(), max_length=40)
+    interpretation_evidence: tuple[dict[str, Any], ...] = Field(default=(), max_length=MAX_INTERPRETATION_EVIDENCE)
+    unresolved_fields: tuple[str, ...] = Field(default=(), max_length=MAX_INTERPRETATION_OBSERVATIONS)
     assumptions: tuple[str, ...] = Field(default=(), max_length=30)
-    layer_gaps: tuple[LayerGap, ...] = Field(default=(), max_length=80)
+    layer_gaps: tuple[LayerGap, ...] = Field(default=(), max_length=MAX_INTERPRETATION_OBSERVATIONS)
     algorithm_results: tuple[AlgorithmResult, ...] = Field(default=(), max_length=20)
     authority_class: Literal["declarative", "read_model"] = "read_model"
 
@@ -879,7 +1158,7 @@ class MissionCompositionRecord(BaseModel):
     task_graph_preview: dict[str, Any] = Field(default_factory=dict)
     planner_proposal: dict[str, Any] | None = None
     planner_provenance: dict[str, Any] | None = None
-    clarifications: list[Clarification] = Field(default_factory=list, max_length=20)
+    clarifications: list[Clarification] = Field(default_factory=list, max_length=MAX_INTERPRETATION_OBSERVATIONS)
     ready_to_start: bool = False
     composition_provenance: CompositionProvenance = Field(default_factory=CompositionProvenance)
 
@@ -901,6 +1180,16 @@ class MissionCompositionRecord(BaseModel):
 
     @model_validator(mode="after")
     def _selected_actions_subset(self) -> MissionCompositionRecord:
+        if self.intent.temporal_source_overrides:
+            from backend.services.mission_composition.interpretation.lexical import temporal_source_overrides
+
+            selection = self.composition_provenance.semantic_selection
+            if (
+                selection is None
+                or temporal_source_overrides(self.intent.normalized_instruction, selection)
+                != self.intent.temporal_source_overrides
+            ):
+                raise ValueError("temporal source records must match composition semantic provenance")
         runtime_selected = sorted(
             {
                 item.action_name

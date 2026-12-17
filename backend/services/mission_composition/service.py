@@ -462,7 +462,7 @@ class MissionCompositionService:
                 planned_steps = compile_planned_steps(selections, intent=None)
             except ValueError:
                 planned_steps = []
-        job_assignments = compile_job_assignments(selections)
+        job_assignments = compile_job_assignments(selections, intent=intent)
         task_graph_preview = compile_task_graph_preview(
             planned_steps,
             selections=selections,

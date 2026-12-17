@@ -169,3 +169,428 @@ def optional_objective_interpretation_snapshot(
             type(exc).__name__,
         )
         return None
+
+
+def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> str | None:
+    """Experimental, non-authoritative reproduction of bounded canonical meaning.
+
+    Render a bounded prospect request, ordered-read chain or shared-metric comparison, using
+    canonical observations and source-local text. No original prompt echo,
+    inferred restrictions, execution grant, confirmation, or persistence.
+    Abstain if the representation cannot account for the full request.
+    """
+    import re
+
+    from backend.services.mission_composition.interpretation.lexical import (
+        canonical_ordered_read_span,
+        comparison_observations,
+        resolved_temporal_source_terms,
+        temporal_observations,
+    )
+
+    if intent.interpreter_version not in {"32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+        return None
+    try:
+        # Revalidate nested evidence even for mutated typed objects.
+        intent = MissionIntent.model_validate(intent.model_dump(mode="python"))
+    except ValueError:
+        return None
+    if intent.interpreter_version in {"43", "44"} and "research_prospects" in intent.requested_outcomes:
+        return _reproduce_prospect_understanding(intent, profile=profile)
+    ordered = set(intent.context_requirements) == {"temporal_operation_scope"}
+    verify_order = ordered and bool(intent.temporal_source_overrides or intent.target_entities)
+    terms: tuple[tuple[str, str, str], ...] = ()
+    if intent.temporal_source_overrides and (not ordered or profile is None):
+        return None
+    if verify_order:
+        if (
+            not intent.interpretation_ready
+            or intent.unmatched_material_clauses
+            or intent.unmatched_material_units
+            or intent.timing_constraints
+            or intent.semantic_evidence_omitted_count
+        ):
+            return None
+        original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+        if original != intent:
+            return None
+        terms = resolved_temporal_source_terms(
+            intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+        )
+    if profile is not None and not ordered:
+        learned = _reproduce_learned_source_understanding(intent, profile=profile)
+        if learned is not None:
+            return learned
+    if (
+        intent.ambiguity
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.constraints
+        or intent.effective_forbidden_actions()
+        or (intent.target_entities and not verify_order)
+        or intent.requested_quantity is not None
+        or intent.qualification_quantity is not None
+        or intent.deliverable_request is not None
+        or intent.budget_limits is not None
+        or any(
+            getattr(intent, k).mode != "unknown"
+            for k in ("send_policy", "contact_policy", "publish_policy", "write_policy")
+        )
+    ):
+        return None
+    groups: dict[str, dict[str, dict[str, str]]] = {
+        k: {} for k in ("semantic_events", "semantic_edges", "comparison_relations")
+    }
+    for evidence in intent.interpretation_evidence:
+        parts = evidence.field_path.split(".")
+        if len(parts) == 3 and parts[0] in groups and evidence.normalized_value is not None:
+            groups[parts[0]].setdefault(parts[1], {})[parts[2]] = evidence.normalized_value
+    nodes, edges, comparisons = (groups[k] for k in ("semantic_events", "semantic_edges", "comparison_relations"))
+    source = intent.normalized_instruction
+    if set(intent.context_requirements) == {"temporal_operation_scope"} and edges and nodes and not comparisons:
+        if any(set(edge) != {"before", "after"} for edge in edges.values()):
+            return None
+        successor = {}
+        incoming = set()
+        for edge in edges.values():
+            a, b = edge["before"], edge["after"]
+            if a not in nodes or b not in nodes or a in successor or b in incoming:
+                return None
+            successor[a] = b
+            incoming.add(b)
+        roots = set(nodes) - incoming
+        if len(roots) != 1:
+            return None
+        chain = []
+        key = next(iter(roots))
+        while key not in chain:
+            chain.append(key)
+            if key not in successor:
+                break
+            key = successor[key]
+        if len(chain) != len(nodes) or len(edges) != len(nodes) - 1:
+            return None
+        # All remaining text must be connective syntax. This is stricter than
+        # merely checking the recognized outcomes; omitted clauses are not lost.
+        remainder = list(source)
+        outcome_map = {
+            "mail": "read_email",
+            "calendar": "read_calendar",
+            "profile": "read_business_profile",
+            "revenue": "read_revenue",
+            "github": "read_github",
+            "salesforce": "query_salesforce",
+            "contacts": "read_contacts",
+        }
+        if {outcome_map.get(n["source"]) for n in nodes.values()} != set(intent.requested_outcomes):
+            return None
+        for key, n in nodes.items():
+            match = re.fullmatch(r"e(\d+)_(\d+)", key)
+            if not match:
+                return None
+            left, right = map(int, match.groups())
+            if source[left:right] != n["span"]:
+                return None
+            remainder[left:right] = " " * (right - left)
+        if re.sub(
+            r"\b(?:first|then|next|subsequently|afterwards|after|before)\b|[\s,.;!?]",
+            "",
+            "".join(remainder),
+            flags=re.I,
+        ):
+            return None
+        # Entity extraction records an explicit sender as a recipient-shaped
+        # target. Only a literal from-address on a mail event is covered here;
+        # no recipient is inferred and no send operation is introduced.
+        if intent.target_entities and any(
+            entity.type != "recipient"
+            or not entity.email
+            or entity.provenance != "explicit"
+            or not any(
+                n["source"] == "mail" and re.search(r"\bfrom\s+" + re.escape(entity.email) + r"\b", n["span"], re.I)
+                for n in nodes.values()
+            )
+            for entity in intent.target_entities
+        ):
+            return None
+        pieces = []
+        expected = []
+        for key in chain:
+            span = canonical_ordered_read_span(nodes[key]["span"], terms)
+            verb = re.match(
+                r"^(?:please\s+)?(?:read(?:ing)?|check(?:ing)?|inspect(?:ing)?|review(?:ing)?|list(?:ing)?|query(?:ing)?|retriev(?:e|ing)|fetch(?:ing)?)\b\s*",
+                span,
+                re.I,
+            )
+            tail = span[verb.end() :] if verb else span
+            # Preserve query data exactly. Only the read verb and connective
+            # are paraphrased; ellipsis receives an explicit read verb.
+            synonym = "inspect" if verb and verb.group().strip().lower().startswith("read") else "read"
+            pieces.append(synonym + " " + tail)
+            expected.append((nodes[key]["source"], pieces[-1]))
+        rendered = "First " + pieces[0] + "; then " + "; then ".join(pieces[1:]) + "."
+        if verify_order:
+            other, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+            observed = temporal_observations(other.normalized_instruction)
+            if len(observed) != len(expected) - 1 or not observed:
+                return None
+            if (
+                [(observed[0].before_source, observed[0].before)] + [(r.after_source, r.after) for r in observed]
+            ) != expected:
+                return None
+            excluded = {
+                "raw_instruction",
+                "normalized_instruction",
+                "objective",
+                "interpreted_clauses",
+                "semantic_units",
+                "interpretation_evidence",
+                "temporal_source_overrides",
+                "minimum_field_confidence",
+                "interpretation_passes",
+                "interpretation_stop_reason",
+                "components_available",
+                "components_executed",
+                "components_contributing",
+                "components_active",
+            }
+            if other.model_dump(mode="python", exclude=excluded) != intent.model_dump(mode="python", exclude=excluded):
+                return None
+        return rendered
+    if set(intent.context_requirements) == {"comparison_scope"} and not nodes and len(comparisons) == 1:
+        data = next(iter(comparisons.values()))
+        metric = data.get("metric")
+        operands = [data.get("left"), data.get("right")] + [
+            v for k, v in data.items() if k.startswith("additional_operand")
+        ]
+        if (
+            not metric
+            or not all(operands)
+            or set(intent.requested_outcomes) != {"read_revenue"}
+            or metric.casefold() != "revenue"
+        ):
+            return None
+        # Independent full-request coverage check plus the original relation
+        # owner's evidence check. Do not reproduce arbitrary trailing work.
+        match = re.fullmatch(r"\s*(?:compare|contrast)\s+revenue\s+(?:for|across)\s+([^.?!;]+)[.?!]?\s*", source, re.I)
+        relations = comparison_observations(source)
+        if not match or len(relations) != 1:
+            return None
+        comparison = relations[0]
+        if comparison.metric != metric or [comparison.left, comparison.right, *comparison.additional] != operands:
+            return None
+        concrete_operands = [operand for operand in operands if operand is not None]
+        return "Contrast revenue across " + (", ".join(concrete_operands[:-1]) + " and " + concrete_operands[-1]) + "."
+    return None
+
+
+def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = None) -> str | None:
+    """Render a complete simple prospect request from final typed meaning.
+
+    The lexical owner supplies exclusion observations. Match the entire source
+    to this renderer's deliberately limited output capacity; never infer or
+    silently discard another operation. Canonical re-interpretation validates
+    original and generated meaning without selecting actions or granting authority.
+    """
+    import re
+
+    from backend.services.mission_composition.interpretation.feedback_contract import (
+        qualification_concept_terms,
+        qualification_terms_for_selection,
+    )
+    from backend.services.mission_composition.interpretation.lexical import (
+        affirmative_evaluation_terms,
+        qualification_prohibition_observations,
+    )
+
+    outcomes = set(intent.requested_outcomes)
+    qualified = outcomes == {"research_prospects", "qualify_prospects"}
+    excluded = intent.forbidden_canonical_outcomes == ["qualify_prospects"]
+    if (
+        outcomes not in ({"research_prospects"}, {"research_prospects", "qualify_prospects"})
+        or qualified == excluded
+        or not intent.interpretation_ready
+        or intent.ambiguity
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.unmatched_material_clauses
+        or intent.unmatched_material_units
+        or intent.semantic_evidence_omitted_count
+        or intent.context_requirements
+        or intent.timing_constraints
+        or intent.budget_limits is not None
+        or intent.deliverable_request is not None
+        or intent.qualification_quantity is not None
+        or intent.requested_quantity is None
+        or intent.quantity_provenance != "explicit"
+        or len(intent.target_entities) != 1
+        or any(getattr(intent, k).mode != "unknown" for k in ("contact_policy", "publish_policy", "write_policy"))
+    ):
+        return None
+    target = intent.target_entities[0]
+    if (
+        target.type != "company"
+        or target.provenance != "explicit"
+        or not target.industry
+        or not target.location
+        or target.name
+        or target.radius_km is not None
+        or target.domain
+        or target.url
+        or target.email
+        or target.attributes
+    ):
+        return None
+    no_send = intent.send_policy.mode == "forbid"
+    if intent.send_policy.mode not in {"unknown", "forbid"}:
+        return None
+    expected_constraints = (["Do not qualify prospects"] if excluded else []) + (
+        ["Do not send messages"] if no_send else []
+    )
+    if intent.constraints != expected_constraints:
+        return None
+
+    # Surface coverage is a renderer boundary, not another meaning extractor.
+    # The only input values used to build the output are the canonical slots.
+    subject = f"{intent.requested_quantity} {target.industry} companies in {target.location}"
+    source = intent.normalized_instruction
+    parts = [part.strip() for part in source.removesuffix(".").split(";")]
+    if len(parts) != 2 + int(no_send) or not re.fullmatch(
+        r"(?:please\s+)?(?:find|research|identify|discover|locate|search for)\s+" + re.escape(subject), parts[0], re.I
+    ):
+        return None
+    overrides, conflicts = _tenant_semantic_overrides(profile)
+    selection = build_semantic_selection(
+        instruction=source,
+        requested_outcomes=(),
+        selected_job_keys=(),
+        tenant_overrides=overrides,
+        tenant_override_conflicts=conflicts,
+        validate_job_bindings=False,
+    )
+    spans, unresolved = qualification_prohibition_observations(source, qualification_concept_terms(selection))
+    if excluded:
+        if unresolved or spans != (parts[1],):
+            return None
+    elif spans or unresolved:
+        return None
+    elif parts[1].casefold() != "qualify prospects":
+        # Require the existing semantic and lexical owners to account for
+        # the entire source clause. Do not introduce renderer-only aliases.
+        terms = qualification_terms_for_selection(source, selection)
+        if not affirmative_evaluation_terms(parts[1], terms, complete=True):
+            return None
+    if no_send and parts[2].casefold() != "do not send messages":
+        return None
+
+    # Exclude only wording and diagnostic provenance; compare all remaining
+    # fields, including policies, restrictions, targets, quantities and criteria.
+    def meaning(value: MissionIntent) -> dict[str, Any]:
+        return value.model_dump(
+            mode="python",
+            exclude={
+                "raw_instruction",
+                "normalized_instruction",
+                "objective",
+                "interpreted_clauses",
+                "semantic_units",
+                "interpretation_evidence",
+                "interpretation_passes",
+                "interpretation_stop_reason",
+                "components_available",
+                "components_executed",
+                "components_contributing",
+                "components_active",
+            },
+        )
+
+    original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+    if (
+        original.normalized_instruction != source
+        or original.interpreted_clauses != intent.interpreted_clauses
+        or original.semantic_units != intent.semantic_units
+        or meaning(original) != meaning(intent)
+    ):
+        return None
+    # Alternate the expression instead of replaying the prompt. Qualification
+    # and send restrictions come only from the final corrected contract.
+    verb = "Find" if re.match(r"research\b", parts[0], re.I) else "Research"
+    rendered = f"{verb} {subject}; {'do not qualify prospects' if excluded else 'qualify prospects'}"
+    if no_send:
+        rendered += "; do not send messages"
+    rendered += "."
+    reproduced, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+    if meaning(reproduced) != meaning(intent):
+        return None
+    return rendered
+
+
+def _reproduce_learned_source_understanding(intent: MissionIntent, *, profile: Any) -> str | None:
+    """Express complete direct learned-source operations via the same relation."""
+
+    from backend.services.mission_composition.interpretation.lexical import (
+        learned_source_terms,
+        source_read_observations,
+    )
+
+    if (
+        not intent.interpretation_ready
+        or intent.unmatched_material_clauses
+        or intent.unmatched_material_units
+        or intent.ambiguity
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.semantic_evidence_omitted_count
+    ):
+        return None
+    source = intent.normalized_instruction
+    overrides, conflicts = _tenant_semantic_overrides(profile)
+    selection = build_semantic_selection(
+        instruction=source,
+        requested_outcomes=(),
+        selected_job_keys=(),
+        tenant_overrides=overrides,
+        tenant_override_conflicts=conflicts,
+        validate_job_bindings=False,
+    )
+    observations = source_read_observations(source, learned_terms=learned_source_terms(selection))
+    parts = [part.strip() for part in source.removesuffix(".").split(";")]
+    if not observations or len(parts) != len(observations) or not any(o.canonical_span for o in observations):
+        return None
+    if any(part != row.span for part, row in zip(parts, observations, strict=True)):
+        return None
+    # Only the source names are rendered; original query/date scope is retained.
+    rendered = "; ".join(row.canonical_span or row.span for row in observations) + "."
+
+    def material(value: MissionIntent) -> dict[str, Any]:
+        # Evidence confidence is a diagnostic of the path taken, not the
+        # semantic operation. Actual interpreter readiness remains compared.
+        return value.model_dump(
+            mode="python",
+            exclude={
+                "raw_instruction",
+                "normalized_instruction",
+                "objective",
+                "interpreted_clauses",
+                "semantic_units",
+                "minimum_field_confidence",
+                "interpretation_evidence",
+                "interpretation_passes",
+                "interpretation_stop_reason",
+                "components_available",
+                "components_executed",
+                "components_contributing",
+                "components_active",
+            },
+        )
+
+    original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+    if (
+        original.normalized_instruction != source
+        or original.interpreted_clauses != intent.interpreted_clauses
+        or original.semantic_units != intent.semantic_units
+        or material(original) != material(intent)
+    ):
+        return None
+    result, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+    return rendered if material(result) == material(intent) else None

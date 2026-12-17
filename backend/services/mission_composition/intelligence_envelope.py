@@ -17,6 +17,7 @@ from backend.services.mission_composition.contracts import (
     PlannedStepPreview,
 )
 from backend.services.mission_composition.job_catalog import BUSINESS_JOB_CATALOG, BUSINESS_JOBS_BY_KEY
+from backend.services.mission_composition.plan_compiler import temporal_read_dependency
 from backend.services.ontology.algorithms import evaluate_composition_algorithms
 
 _ARTIFACT_KEYS = {output for job in BUSINESS_JOB_CATALOG for output in job.produced_outputs}
@@ -66,6 +67,28 @@ def collect_layer_gaps(
                 ),
             )
         )
+    if intent.deliverable_request is not None:
+        # These new meaning fields are not yet guaranteed by a declared artifact
+        # contract. Do not silently assert a complete executable proposal.
+        for requirement in intent.deliverable_request.fields:
+            if requirement.field_key in {"business_information", "services"}:
+                gaps.append(
+                    _gap(
+                        layer="planner",
+                        code="deliverable_field_unsupported",
+                        field=requirement.field_key,
+                        message=f"The requested output '{requirement.field_key}' is understood; its delivery contract is not qualified.",
+                    )
+                )
+        for unresolved_item in intent.deliverable_request.unresolved_items:
+            gaps.append(
+                _gap(
+                    layer="planner",
+                    code="deliverable_requirement_unresolved",
+                    field="deliverable_request",
+                    message=f"Requested output cannot yet be fully represented: {unresolved_item}",
+                )
+            )
     for item in intent.ambiguity:
         gaps.append(
             _gap(
@@ -239,6 +262,102 @@ def collect_layer_gaps(
             )
         )
 
+    mixed_sources = "mixed_source_scope" in intent.context_requirements
+    unresolved_research = "unresolved_research_source" in intent.context_requirements
+    repeated_sources = "repeated_source_scope" in intent.context_requirements
+    quantity_unsupported = "quantity_scope_unsupported" in intent.context_requirements
+    if "reference_language_scope" in intent.context_requirements:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="reference_language_unsupported",
+                field="planned_steps",
+                message="A reference-language operation is understood, but has no current executable delivery contract.",
+            )
+        )
+    if "temporal_operation_scope" in intent.context_requirements:
+        order = temporal_read_dependency(intent)
+        if order is None:
+            gaps.append(
+                _gap(
+                    layer="planner",
+                    code="temporal_plan_unsupported",
+                    field="planned_steps",
+                    message="The requested order is understood; this sequence has no complete compilation contract.",
+                )
+            )
+        elif not {step.job_key for step in planned_steps}.issuperset(order):
+            gaps.append(
+                _gap(
+                    layer="planner",
+                    code="temporal_plan_incomplete",
+                    field="planned_steps",
+                    message="The ordered read pair requires both connected read capabilities.",
+                )
+            )
+    if "inbox_draft_scope" in intent.context_requirements:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="inbox_draft_unsupported",
+                field="planned_steps",
+                message="Inbox retrieval and reply preparation are understood; a prospect pitch draft is not an inbox reply contract.",
+            )
+        )
+    if "comparison_scope" in intent.context_requirements:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="comparison_plan_unsupported",
+                field="planned_steps",
+                message="The comparison operands are understood; the current compiler cannot bind both operands and a comparison result.",
+            )
+        )
+    if "conditional_operation_scope" in intent.context_requirements:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="conditional_plan_unsupported",
+                field="planned_steps",
+                message="The conditional relationship is understood; the existing compiler cannot yet bind its predicate and conditional branches.",
+            )
+        )
+    if quantity_unsupported:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="quantity_plan_unsupported",
+                field="requested_quantity",
+                message="The explicit quantity expression is preserved in interpretation evidence; the current compiler supports exact positive counts up to 50, not signed, fractional or modified ranges.",
+            )
+        )
+    if repeated_sources:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="repeated_source_plan_unsupported",
+                field="planned_steps",
+                message="Multiple independent source operations were recognized. The current planner cannot bind each population to a separate quantity and artifact.",
+            )
+        )
+    if mixed_sources:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="mixed_source_plan_unsupported",
+                field="planned_steps",
+                message="Both the internal CRM retrieval and public research were understood. The current planner cannot bind their independent source scopes, quantities and artifacts into one complete plan.",
+            )
+        )
+    if unresolved_research:
+        gaps.append(
+            _gap(
+                layer="planner",
+                code="research_source_unresolved",
+                field="planned_steps",
+                message="The independent research source must be clarified before a complete plan can be constructed.",
+            )
+        )
     if planner_compile_error:
         gaps.append(
             _gap(
@@ -268,7 +387,11 @@ def collect_layer_gaps(
         item.job_key for item in selections if item.selection_status == "selected" and item.readiness == "ready"
     }
     planned_job_keys = {step.job_key for step in planned_steps}
-    for job_key in sorted(ready_job_keys - planned_job_keys):
+    for job_key in (
+        sorted(ready_job_keys - planned_job_keys)
+        if not (mixed_sources or unresolved_research or repeated_sources or quantity_unsupported)
+        else ()
+    ):
         gaps.append(
             _gap(
                 layer="planner",
@@ -280,7 +403,7 @@ def collect_layer_gaps(
                 ),
             )
         )
-    if not planned_steps:
+    if not planned_steps and not (mixed_sources or unresolved_research or repeated_sources or quantity_unsupported):
         gaps.append(
             _gap(
                 layer="planner",
@@ -364,7 +487,20 @@ def clarifications_from_layer_gaps(
     for gap in gaps:
         if gap.layer == "interpreter":
             continue
-        if gap.code == "connection_required":
+        if gap.code in {
+            "connection_required",
+            "mixed_source_plan_unsupported",
+            "research_source_unresolved",
+            "repeated_source_plan_unsupported",
+            "quantity_plan_unsupported",
+            "conditional_plan_unsupported",
+            "comparison_plan_unsupported",
+            "temporal_plan_unsupported",
+            "temporal_plan_incomplete",
+            "inbox_draft_unsupported",
+            "reference_language_unsupported",
+            "deliverable_field_unsupported",
+        }:
             continue
         field = f"{gap.layer}.{gap.code}"
         question = gap.message

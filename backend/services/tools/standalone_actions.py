@@ -730,7 +730,69 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
     payload = ResearchReportInput.model_validate(invocation.input)
     rows: list[dict[str, Any]] = []
     source_urls: list[str] = []
+    crm_gaps: list[str] = []
+
+    def stored_text(record: dict[str, Any], *keys: str) -> str | None:
+        """Select the first nonempty scalar field without stringifying other data."""
+        for key in keys:
+            value = record.get(key)
+            if isinstance(value, str) and value.strip():
+                return value
+        return None
+
     for item in payload.prospects:
+        if payload.source_kind == "internal_crm":
+            record_id = item.get("id")
+            source = item.get("source")
+            if (
+                not isinstance(record_id, str)
+                or not record_id.strip()
+                or not isinstance(source, str)
+                or not source.strip()
+            ):
+                raise ValueError("Internal CRM report requires stored record identity and source")
+            website = item.get("website")
+            if not isinstance(website, str) or not website.strip():
+                website = None
+                crm_gaps.append(f"Stored CRM record {record_id} has no website value.")
+            # Allowlist business fields rather than exposing the complete CRM
+            # row (contacts, private metadata, or credentials are not requested).
+            business_information = {
+                key: item[key]
+                for key in (
+                    "description",
+                    "industry",
+                    "services",
+                    "products_services",
+                    "product_description",
+                    "research_summary",
+                )
+                if key in item
+                and (
+                    isinstance(item[key], str)
+                    or (isinstance(item[key], list) and all(isinstance(value, str) for value in item[key]))
+                )
+            }
+            # Use only validated text for scalar display fields too. Arbitrary
+            # dictionaries must not be stringified into the report or evidence.
+            company = stored_text(item, "company", "name")
+            if company is None:
+                crm_gaps.append(f"Stored CRM record {record_id} has no company name value.")
+            rows.append(
+                {
+                    "company": company or "Stored record without company name",
+                    "website": website,
+                    "summary": stored_text(item, "description", "research_summary") or "No stored summary available.",
+                    "product_description": stored_text(item, "product_description") or "",
+                    "identity_status": "stored_record",
+                    "sources": [],
+                    "source_kind": "internal_crm",
+                    "source": source,
+                    "crm_record_id": record_id,
+                    "stored_business_information": business_information,
+                }
+            )
+            continue
         sources = [str(value) for value in item.get("sources", []) if value]
         source_urls.extend(sources)
         rows.append(
@@ -751,7 +813,9 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
     limitations = (
         [] if rows else valid_empty_reasons or ["No upstream research candidates were available for synthesis."]
     )
-    if any(row["identity_status"] != "verified" for row in rows):
+    if payload.source_kind == "internal_crm":
+        limitations.extend(crm_gaps)
+    elif any(row["identity_status"] != "verified" for row in rows):
         limitations.append("One or more result identities remain unverified search candidates.")
     report = {
         "objective": payload.objective,
