@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import time
 import urllib.error
 import urllib.request
@@ -81,17 +82,18 @@ def require_string(payload: dict[str, Any], key: str, context: str) -> str:
     return value.strip()
 
 
-def create_tenant_session(*, org_name: str) -> tuple[str, str]:
-    """Create one isolated proof tenant through the public onboarding boundary."""
+def create_tenant_session(*, org_name: str) -> tuple[str, str, dict[str, str]]:
+    """Create an isolated proof tenant and its authenticated human owner session."""
 
     email = f"operator-proof-{uuid.uuid4().hex[:10]}@example.com"
+    password = secrets.token_urlsafe(32)
     signup = request(
         "POST",
         API_BASE,
         "/v1/onboarding/signup",
-        body={"org_name": org_name, "email": email},
+        body={"org_name": org_name, "email": email, "password": password},
         headers={"Idempotency-Key": str(uuid.uuid4())},
-        expected=201,
+        expected=202,
     )
     if not signup.get("verification_code"):
         raise ProofFailure(
@@ -115,7 +117,15 @@ def create_tenant_session(*, org_name: str) -> tuple[str, str]:
         headers={**auth(tenant_id, bootstrap_key), "Idempotency-Key": str(uuid.uuid4())},
     )
     api_key = require_string(promoted, "api_key", "bootstrap promotion")
-    return tenant_id, api_key
+    session = request(
+        "POST",
+        API_BASE,
+        "/v1/auth/password",
+        body={"email": email, "password": password, "tenant_id": tenant_id},
+    )
+    access_token = require_string(session, "access_token", "owner password login")
+    reviewer_headers = {"X-Tenant-Id": tenant_id, "Authorization": f"Bearer {access_token}"}
+    return tenant_id, api_key, reviewer_headers
 
 
 def assert_blocked_composition(
@@ -207,7 +217,7 @@ def main() -> int:
     if 'id="root"' not in frontend:
         raise ProofFailure("frontend root page did not contain the SPA mount point")
 
-    tenant_id, api_key = create_tenant_session(org_name="Ajenda Operator Proof")
+    tenant_id, api_key, reviewer_headers = create_tenant_session(org_name="Ajenda Operator Proof")
     headers = auth(tenant_id, api_key)
 
     assert_blocked_composition(
@@ -264,7 +274,7 @@ def main() -> int:
     if not isinstance(pending_review_ids, list):
         raise ProofFailure("launch returned invalid pending_review_task_ids")
     if pending_review_ids:
-        review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=headers)
+        review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=reviewer_headers)
         review_rows = review_queue.get("items") or []
         reviewable = {
             str(item.get("task_id")): item
@@ -282,7 +292,7 @@ def main() -> int:
                 API_BASE,
                 f"/v1/review-queue/tasks/{task_id}/approve",
                 body={"approval_expires_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()},
-                headers=headers,
+                headers=reviewer_headers,
             )
             if approval.get("status") != "queued":
                 raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
@@ -392,7 +402,7 @@ def main() -> int:
             f"runtime evidence reported first divergence: {(runtime_evidence or {}).get('first_divergence')}"
         )
 
-    other_tenant_id, other_api_key = create_tenant_session(org_name="Ajenda Operator Proof Isolation")
+    other_tenant_id, other_api_key, _ = create_tenant_session(org_name="Ajenda Operator Proof Isolation")
     _ = request(
         "GET",
         API_BASE,
