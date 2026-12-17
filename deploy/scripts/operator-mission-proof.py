@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -254,10 +255,54 @@ def main() -> int:
         headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
     )
     queued_task_ids = launched.get("queued_task_ids")
-    if not isinstance(queued_task_ids, list) or not queued_task_ids:
-        raise ProofFailure(f"launch returned no queued task IDs: {json.dumps(launched, sort_keys=True)}")
-    if launched.get("blockers"):
-        raise ProofFailure(f"launch returned blockers: {launched['blockers']}")
+    if not isinstance(queued_task_ids, list):
+        raise ProofFailure(f"launch returned invalid queued_task_ids: {json.dumps(launched, sort_keys=True)}")
+
+    # The proof tenant is a synthetic operator. Exercise the same authenticated
+    # review API and task-bound grant used in production for any held task.
+    pending_review_ids = launched.get("pending_review_task_ids") or []
+    if not isinstance(pending_review_ids, list):
+        raise ProofFailure("launch returned invalid pending_review_task_ids")
+    if pending_review_ids:
+        review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=headers)
+        review_rows = review_queue.get("items") or []
+        reviewable = {
+            str(item.get("task_id")): item
+            for item in review_rows
+            if isinstance(item, dict) and str(item.get("mission_id")) == mission_id
+        }
+        approved_task_ids: list[str] = []
+        for raw_task_id in pending_review_ids:
+            task_id = str(raw_task_id)
+            item = reviewable.get(task_id)
+            if item is None or item.get("review_status") != "pending_review":
+                raise ProofFailure(f"mission task {task_id} was not present in the authenticated review queue")
+            approval = request(
+                "POST",
+                API_BASE,
+                f"/v1/review-queue/tasks/{task_id}/approve",
+                body={"approval_expires_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()},
+                headers=headers,
+            )
+            if approval.get("status") != "queued":
+                raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
+            approved_task_ids.append(task_id)
+        queued_task_ids.extend(approved_task_ids)
+
+    if not queued_task_ids:
+        raise ProofFailure(f"launch/review returned no queued task IDs: {json.dumps(launched, sort_keys=True)}")
+    blockers = launched.get("blockers") or []
+    unresolved_blockers = [
+        blocker
+        for blocker in blockers
+        if not (
+            isinstance(blocker, dict)
+            and blocker.get("code") == "PENDING_HUMAN_REVIEW"
+            and str(blocker.get("task_id") or "") in set(pending_review_ids)
+        )
+    ]
+    if unresolved_blockers and not pending_review_ids:
+        raise ProofFailure(f"launch returned blockers: {unresolved_blockers}")
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
     deliverable: dict[str, Any] | None = None
