@@ -65,26 +65,24 @@ def manifest_requires_human_approval(
     *,
     effective_side_effect_class: SideEffectClass,
 ) -> bool:
-    """Resolve approval from static policy and the validated invocation class.
+    """Resolve human review from the current manifest and validated action class.
 
-    ``approval_required`` remains the fail-closed declaration for the full
-    ability envelope. A resolver-backed ability may nevertheless execute an
-    invocation that is only an internal read. That bounded case requires no
-    human grant; every external access and every write/send/publish continues
-    to require one. Undeclared resolver output fails closed.
+    Resolver output outside the declared envelope fails closed. Static approval
+    remains required for internal reads unless the manifest explicitly permits
+    its narrowly scoped internal-read exception.
     """
 
-    if not manifest.approval_required:
+    if (
+        manifest.resolver_side_effect_classes
+        and effective_side_effect_class not in manifest.resolver_side_effect_classes
+    ):
+        return True
+    if (
+        effective_side_effect_class is SideEffectClass.INTERNAL_READ
+        and manifest.internal_read_approval_exempt
+    ):
         return False
-    if not manifest.resolver_side_effect_classes:
-        return True
-    if effective_side_effect_class not in manifest.resolver_side_effect_classes:
-        return True
-    return effective_side_effect_class not in {
-        SideEffectClass.NONE,
-        SideEffectClass.INTERNAL_READ,
-    }
-
+    return manifest.approval_required
 
 class AbilityAuthorizationV1(BaseModel):
     """A tenant-, task-, policy-, and invocation-bound human-review grant."""
