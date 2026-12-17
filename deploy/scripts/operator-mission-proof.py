@@ -157,58 +157,72 @@ def assert_blocked_composition(
         raise ProofFailure(f"blocked composition became ready to start: {json.dumps(proposal, sort_keys=True)}")
 
 
-def seed_internal_crm_fixture(*, api_base: str, headers: dict[str, str]) -> None:
-    """Create proof-owned CRM rows through the public CRM API.
+def seed_proof_crm_fixtures(*, api_base: str, headers: dict[str, str], instruction: str) -> None:
+    """Create only the synthetic records required by this proof via the public API.
 
-    The operator proof must exercise the same tenant-scoped write boundary as
-    a real operator. It must not insert rows directly into Postgres.
+    Fixture discovery reads tenant-owned rows. Seed those rows through the same
+    tenant-scoped write boundary as an operator; never insert them into Postgres
+    directly or rely on a read action to create its own input.
     """
 
-    for index in range(1, 4):
-        company = f"Operator Proof HVAC {index}"
-        request(
-            "PUT",
-            api_base,
-            f"/v1/crm/records/account/operator-proof-hvac-{index}",
-            body={
-                "data": {
-                    "name": company,
-                    "company": company,
-                    "website": f"https://operator-proof-hvac-{index}.example.com",
-                    "domain": f"operator-proof-hvac-{index}.example.com",
-                    "industry": "HVAC",
-                    "location": "Dallas",
-                    "description": "Commercial HVAC maintenance and installation",
-                    "automation_opportunity": "Automated lead intake and service follow-up",
-                    "intent": "Evaluating workflow automation",
-                }
-            },
-            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
-        )
+    normalized_instruction = instruction.casefold()
+    seeded_count = 0
 
-    # Seed the exact synthetic Austin software records through the tenant's
-    # public CRM write boundary. Runtime read actions must not seed or mutate
-    # fixture/profile data as a side effect of searching.
-    accounts = supplemental_demo_records().get("account", {})
-    fixture_accounts = [
-        record
-        for record in accounts.values()
-        if record.get("source") == "local_fixture"
-        and record.get("industry") == "software development"
-        and record.get("location") == "Austin"
-    ]
-    if len(fixture_accounts) < 5:
-        raise ProofFailure(f"operator proof requires five Austin software fixtures; found {len(fixture_accounts)}")
-    for record in fixture_accounts[:5]:
-        record_id = str(record.get("id") or "").strip()
-        if not record_id:
-            raise ProofFailure("Austin software fixture is missing its stable record id")
-        request(
-            "PUT",
-            api_base,
-            f"/v1/crm/records/account/{record_id}",
-            body={"data": record},
-            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+    if "hvac" in normalized_instruction and "dallas" in normalized_instruction:
+        for index in range(1, 4):
+            company = f"Operator Proof HVAC {index}"
+            request(
+                "PUT",
+                api_base,
+                f"/v1/crm/records/account/operator-proof-hvac-{index}",
+                body={
+                    "data": {
+                        "name": company,
+                        "company": company,
+                        "website": f"https://operator-proof-hvac-{index}.example.com",
+                        "domain": f"operator-proof-hvac-{index}.example.com",
+                        "industry": "HVAC",
+                        "location": "Dallas",
+                        "description": "Commercial HVAC maintenance and installation",
+                        "automation_opportunity": "Automated lead intake and service follow-up",
+                        "intent": "Evaluating workflow automation",
+                    }
+                },
+                headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            seeded_count += 1
+
+    if "software" in normalized_instruction and "austin" in normalized_instruction:
+        accounts = supplemental_demo_records().get("account", {})
+        fixture_accounts = [
+            record
+            for record in accounts.values()
+            if record.get("source") == "local_fixture"
+            and record.get("industry") == "software development"
+            and record.get("location") == "Austin"
+        ]
+        if len(fixture_accounts) < EXPECTED_PROSPECT_COUNT:
+            raise ProofFailure(
+                "operator proof requires "
+                f"{EXPECTED_PROSPECT_COUNT} Austin software fixtures; found {len(fixture_accounts)}"
+            )
+        for record in fixture_accounts[:EXPECTED_PROSPECT_COUNT]:
+            record_id = str(record.get("id") or "").strip()
+            if not record_id:
+                raise ProofFailure("Austin software fixture is missing its stable record id")
+            request(
+                "PUT",
+                api_base,
+                f"/v1/crm/records/account/{record_id}",
+                body={"data": record},
+                headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            seeded_count += 1
+
+    if seeded_count == 0:
+        raise ProofFailure(
+            "operator proof cannot seed a known local CRM fixture set for instruction: "
+            f"{instruction!r}"
         )
 
 
@@ -231,8 +245,8 @@ def main() -> int:
         expected_status="insufficient_capacity",
     )
 
-    if "internal crm" in INSTRUCTION.lower():
-        seed_internal_crm_fixture(api_base=API_BASE, headers=headers)
+    if "local fixture" in INSTRUCTION.lower() or "internal crm" in INSTRUCTION.lower():
+        seed_proof_crm_fixtures(api_base=API_BASE, headers=headers, instruction=INSTRUCTION)
 
     proposal = request(
         "POST",
