@@ -6,7 +6,6 @@ from fastapi.testclient import TestClient
 from backend.main import create_app
 from backend.metrics.prometheus_exporter import readiness_dependency_samples
 
-
 # The real application lifespan requires a migrated primary and vector schema.
 pytestmark = pytest.mark.usefixtures("pg_engine")
 

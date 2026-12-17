@@ -50,7 +50,7 @@ class MissionPlanRepository:
             .where(MissionPlan.mission_id == mission_id, MissionPlan.tenant_id == tenant_id)
             .order_by(MissionPlan.created_at.desc())
         )
-        return cast(MissionPlan | None, self._session.scalar(stmt))
+        return self._session.scalar(stmt)
 
     def create_or_get_active_for_mission(
         self,

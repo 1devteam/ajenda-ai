@@ -38,13 +38,16 @@ def test_colocated_vector_target() -> None:
 
 def test_independent_vector_target() -> None:
     assert [url for url, _ in acl.privilege_plan(settings(AJENDA_VECTOR_DATABASE_URL=VECTOR))] == [
-        PRIMARY, VECTOR, PRIMARY,
+        PRIMARY,
+        VECTOR,
+        PRIMARY,
     ]
 
 
 def test_disabled_vector_and_legacy_fixture() -> None:
     assert [path.name for _, path in acl.privilege_plan(settings(AJENDA_VECTOR_DB_ENABLED=False))] == [
-        "api-worker-privileges.sql", "assurance-privileges.sql",
+        "api-worker-privileges.sql",
+        "assurance-privileges.sql",
     ]
     assert acl.privilege_plan(settings(AJENDA_REQUIRE_PROCESS_DATABASE_ROLES=False)) == ()
 
@@ -66,7 +69,8 @@ def test_preflight_rejects_missing_or_empty_contract(tmp_path: Path, monkeypatch
 
 @pytest.mark.parametrize("name", ["api-worker-privileges.sql", "vector-privileges.sql", "assurance-privileges.sql"])
 def test_contract_uses_verified_connection_and_its_own_transaction(
-    name: str, monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     events = MagicMock()
     engine = events.engine
@@ -110,7 +114,9 @@ def test_sql_failure_rolls_back_and_propagates(monkeypatch: pytest.MonkeyPatch) 
 
 @pytest.mark.parametrize("failure", ["", "preflight", "alembic", "vector", "apply"])
 def test_existing_shell_entrypoint_stops_on_failure(
-    failure: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Substitute only commands to observe the actual shell's sequencing.
     log = tmp_path / "calls"
@@ -119,25 +125,26 @@ def test_existing_shell_entrypoint_stops_on_failure(
     monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     python = tmp_path / "python"
     python.write_text(
-        '#!/bin/sh\n'
+        "#!/bin/sh\n"
         'case "$*" in\n'
-        '  *--preflight*) stage=preflight;;\n'
-        '  -) stage=vector; cat >/dev/null;;\n'
-        '  *) stage=apply;;\n'
-        'esac\n'
+        "  *--preflight*) stage=preflight;;\n"
+        "  -) stage=vector; cat >/dev/null;;\n"
+        "  *) stage=apply;;\n"
+        "esac\n"
         'echo "$stage" >> "$ACL_PROOF_LOG"\n'
-        'test "$ACL_PROOF_FAILURE" != "$stage"\n', encoding="utf-8",
+        'test "$ACL_PROOF_FAILURE" != "$stage"\n',
+        encoding="utf-8",
     )
     alembic = tmp_path / "alembic"
     alembic.write_text(
-        '#!/bin/sh\necho alembic >> "$ACL_PROOF_LOG"\n'
-        'test "$ACL_PROOF_FAILURE" != alembic\n', encoding="utf-8",
+        '#!/bin/sh\necho alembic >> "$ACL_PROOF_LOG"\ntest "$ACL_PROOF_FAILURE" != alembic\n',
+        encoding="utf-8",
     )
     python.chmod(0o700)
     alembic.chmod(0o700)
     result = subprocess.run(["bash", "deploy/scripts/run-migrations.sh"], check=False)
     order = ["preflight", "alembic", "vector", "apply"]
-    assert log.read_text(encoding="utf-8").splitlines() == (order[:order.index(failure) + 1] if failure else order)
+    assert log.read_text(encoding="utf-8").splitlines() == (order[: order.index(failure) + 1] if failure else order)
     assert (result.returncode != 0) == bool(failure)
 
 

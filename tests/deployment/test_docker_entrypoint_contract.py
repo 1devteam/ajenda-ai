@@ -98,11 +98,11 @@ def test_frontend_image_builds_static_assets_with_nginx() -> None:
 
 
 def test_runtime_vector_startup_checks_schema_without_provisioning() -> None:
-    for path in (Path('backend/main.py'), START_WORKER_SCRIPT):
+    for path in (Path("backend/main.py"), START_WORKER_SCRIPT):
         source = _read(path)
-        assert 'vector_database_runtime.assert_schema_ready()' in source
-        assert 'vector_database_runtime.ensure_schema()' not in source
-    assert 'runtime.ensure_schema()' in _read(RUN_MIGRATIONS_SCRIPT)
+        assert "vector_database_runtime.assert_schema_ready()" in source
+        assert "vector_database_runtime.ensure_schema()" not in source
+    assert "runtime.ensure_schema()" in _read(RUN_MIGRATIONS_SCRIPT)
 
 
 def test_database_process_identities_are_selected_by_trusted_entrypoints() -> None:
@@ -112,8 +112,10 @@ def test_database_process_identities_are_selected_by_trusted_entrypoints() -> No
     assert 'VectorDatabaseRuntime(settings, process="worker")' in _read(START_WORKER_SCRIPT)
     assert 'DatabaseRuntime(settings, process="assurance")' in _read(Path("backend/workers/assurance_loop.py"))
     assert 'VectorDatabaseRuntime(settings, process="migrator")' in _read(RUN_MIGRATIONS_SCRIPT)
-    assert 'export AJENDA_MIGRATION_CONTEXT=1' in _read(RUN_MIGRATIONS_SCRIPT)
+    assert "export AJENDA_MIGRATION_CONTEXT=1" in _read(RUN_MIGRATIONS_SCRIPT)
     migration = _read(Path("alembic/env.py"))
     assert 'required_database_role("migrator", database_url)' in migration
-    assert 'assert_connected_database_role(connection, expected_role, migration=True)' in migration
-    assert migration.index('assert_connected_database_role(connection, expected_role, migration=True)') < migration.rindex('context.run_migrations()')
+    assert "assert_connected_database_role(connection, expected_role, migration=True)" in migration
+    assert migration.index(
+        "assert_connected_database_role(connection, expected_role, migration=True)"
+    ) < migration.rindex("context.run_migrations()")

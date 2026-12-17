@@ -1,4 +1,5 @@
 """Exercise actual login identity and catalog privileges on isolated PostgreSQL."""
+
 from __future__ import annotations
 
 import uuid
@@ -22,8 +23,12 @@ def test_connected_role_guard_rejects_elevation_membership_and_ddl(pg_url: str) 
     runtime = create_engine(make_url(pg_url).set(username=role, password=password))
     try:
         with admin.begin() as connection:
-            connection.execute(text(f"CREATE ROLE {role} LOGIN PASSWORD '{password}' "
-                                    "NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT"))
+            connection.execute(
+                text(
+                    f"CREATE ROLE {role} LOGIN PASSWORD '{password}' "
+                    "NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT"
+                )
+            )
             connection.execute(text(f"CREATE SCHEMA {schema}"))
         with runtime.connect() as connection:
             assert_connected_database_role(connection, role)

@@ -77,9 +77,7 @@ def test_api_key_routes_missing_auth_returns_401() -> None:
     ],
 )
 @pytest.mark.parametrize("allowed", [False, True])
-def test_api_key_route_authority(
-    path: str, permission: str, body: dict[str, list[str]] | None, allowed: bool
-) -> None:
+def test_api_key_route_authority(path: str, permission: str, body: dict[str, list[str]] | None, allowed: bool) -> None:
     """Exercise real RBAC and HTTP mapping; mock only credential lookup and storage."""
     app, client = _build_app_with_overrides()
     session = MagicMock()
@@ -91,8 +89,12 @@ def test_api_key_route_authority(
     # Keep the real tenant lifecycle middleware active. Only its SQL lookup
     # is mocked; lifecycle decisions must use a real, explicitly active row.
     tenant = Tenant(
-        id=uuid.UUID(TENANT_A), name="Synthetic tenant", slug="synthetic-tenant",
-        status="active", plan="free", deleted_at=None,
+        id=uuid.UUID(TENANT_A),
+        name="Synthetic tenant",
+        slug="synthetic-tenant",
+        status="active",
+        plan="free",
+        deleted_at=None,
     )
     tenant_lookup = MagicMock()
     tenant_lookup.get.return_value = tenant
@@ -120,9 +122,7 @@ def test_api_key_route_authority(
     ):
         authentication.return_value.authenticate_machine.return_value = principal
         lifecycle.return_value.create_key.return_value = ("synthetic-secret", record)
-        response = client.post(
-            path, headers={"X-Tenant-Id": TENANT_A, "X-Api-Key": "machine-1.synthetic"}, json=body
-        )
+        response = client.post(path, headers={"X-Tenant-Id": TENANT_A, "X-Api-Key": "machine-1.synthetic"}, json=body)
         tenant_lookup.get.assert_called_once_with(Tenant, uuid.UUID(TENANT_A))
         tenant_lookup.close.assert_called_once_with()
         runtime.tenant_session_context.assert_called_once_with(TENANT_A)

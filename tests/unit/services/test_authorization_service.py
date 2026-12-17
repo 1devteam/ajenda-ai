@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 
 from backend.app.config import Settings
@@ -65,5 +67,8 @@ def test_from_settings_shadow_opa_mode_creates_shadow_pdp() -> None:
         authz_opa_url="http://opa:8181",
         authz_opa_timeout_seconds=1.5,
     )
-    service = AuthorizationService.from_settings(settings)
+    with patch("backend.policy.opa_pdp.httpx.Client", autospec=True) as client:
+        service = AuthorizationService.from_settings(settings)
     assert isinstance(service._shadow_pdp, OpaPolicyDecisionPoint)  # type: ignore[attr-defined]
+    client.assert_called_once_with(timeout=1.5)
+    client.return_value.post.assert_not_called()

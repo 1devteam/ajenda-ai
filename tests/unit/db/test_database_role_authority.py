@@ -1,4 +1,5 @@
 """Process identity checks extend the existing database runtime boundary."""
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -62,10 +63,26 @@ def test_connected_role_checks_session_identity_privilege_flags_and_membership()
     role, ddl = connection.execute.call_args_list
     sql = str(role.args[0])
     assert role.args[1] == {"expected_role": "ajenda_api"}
-    for requirement in ("session_user", "current_user", "rolsuper", "rolbypassrls", "rolcreaterole",
-                        "rolcreatedb", "rolreplication", "rolinherit", "pg_auth_members"):
+    for requirement in (
+        "session_user",
+        "current_user",
+        "rolsuper",
+        "rolbypassrls",
+        "rolcreaterole",
+        "rolcreatedb",
+        "rolreplication",
+        "rolinherit",
+        "pg_auth_members",
+    ):
         assert requirement in sql
-    for requirement in ("has_database_privilege", "has_schema_privilege", "pg_database", "pg_class", "pg_proc", "pg_type"):
+    for requirement in (
+        "has_database_privilege",
+        "has_schema_privilege",
+        "pg_database",
+        "pg_class",
+        "pg_proc",
+        "pg_type",
+    ):
         assert requirement in str(ddl.args[0])
 
 
@@ -131,10 +148,16 @@ def test_wrong_url_rejected_before_engine_creation() -> None:
 
 def test_primary_and_vector_verify_existing_pool_before_session_creation() -> None:
     settings = _settings(database_url="postgresql://ajenda_worker:secret@db/ajenda")
-    with patch("backend.db.session.create_engine") as create, patch("backend.db.session.validate_database_authority") as verify:
+    with (
+        patch("backend.db.session.create_engine") as create,
+        patch("backend.db.session.validate_database_authority") as verify,
+    ):
         DatabaseRuntime(settings, process="worker")
         verify.assert_called_once_with(create.return_value, "ajenda_worker", primary=True)
-    with patch("backend.db.vector_session.create_engine") as create, patch("backend.db.vector_session.validate_database_authority") as verify:
+    with (
+        patch("backend.db.vector_session.create_engine") as create,
+        patch("backend.db.vector_session.validate_database_authority") as verify,
+    ):
         VectorDatabaseRuntime(settings, process="worker")
         verify.assert_called_once_with(create.return_value, "ajenda_worker", primary=False, migration=False)
 

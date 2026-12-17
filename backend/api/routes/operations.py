@@ -8,7 +8,12 @@ from sqlalchemy.orm import Session
 
 from backend.api.errors import authentication_required_http
 from backend.api.routes._authorization import require_platform_permission, require_route_permission
-from backend.app.dependencies.db import get_database_runtime, get_db_session, get_request_tenant_id, get_tenant_db_session
+from backend.app.dependencies.db import (
+    get_database_runtime,
+    get_db_session,
+    get_request_tenant_id,
+    get_tenant_db_session,
+)
 from backend.app.dependencies.services import get_queue_adapter
 from backend.auth.permissions import Permission
 from backend.db.tenant_session import bind_tenant_session
