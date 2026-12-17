@@ -28,10 +28,6 @@ def manifest_fingerprint(manifest: AbilityManifest) -> str:
     """Return a stable fingerprint of the complete static ability contract."""
 
     payload = manifest.model_dump(mode="json")
-    if not manifest.internal_read_approval_exempt:
-        # Preserve existing fingerprints for manifests that do not opt into
-        # the newly modeled exception.
-        payload.pop("internal_read_approval_exempt", None)
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
@@ -57,7 +53,6 @@ def manifest_governance_snapshot(manifest: AbilityManifest) -> dict[str, Any]:
         ),
         "risk_level": manifest.risk_level.value,
         "approval_required": manifest.approval_required,
-        "internal_read_approval_exempt": manifest.internal_read_approval_exempt,
         "evidence_required": manifest.evidence_required,
         "readback_required": manifest.readback_required,
         "manifest_fingerprint": manifest_fingerprint(manifest),
@@ -72,8 +67,7 @@ def manifest_requires_human_approval(
     """Resolve human review from the current manifest and validated action class.
 
     Resolver output outside the declared envelope fails closed. Static approval
-    remains required for internal reads unless the manifest explicitly permits
-    its narrowly scoped internal-read exception.
+    remains required for every resolver outcome when the manifest requires it.
     """
 
     if (
@@ -81,8 +75,6 @@ def manifest_requires_human_approval(
         and effective_side_effect_class not in manifest.resolver_side_effect_classes
     ):
         return True
-    if effective_side_effect_class is SideEffectClass.INTERNAL_READ and manifest.internal_read_approval_exempt:
-        return False
     return manifest.approval_required
 
 
