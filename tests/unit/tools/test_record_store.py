@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from backend.services.tools.record_store import DurableRecordStore, LocalRecordStoreAdapter, SessionScopedDurableRecordStore
+from backend.services.tools.record_store import (
+    DurableRecordStore,
+    LocalRecordStoreAdapter,
+    SessionScopedDurableRecordStore,
+)
 
 
 def test_session_scoped_store_closes_session_per_operation() -> None:
