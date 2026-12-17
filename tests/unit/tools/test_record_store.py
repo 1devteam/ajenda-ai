@@ -69,9 +69,6 @@ def test_durable_record_reads_do_not_seed_demo_data() -> None:
     store = DurableRecordStore(repository)
 
     assert store.search_records(tenant_id="tenant-a", record_type="account") == [{"id": "account-1"}]
-    assert (
-        store.read_record(tenant_id="tenant-a", record_type="account", record_id="account-1")
-        == {"id": "account-1"}
-    )
+    assert store.read_record(tenant_id="tenant-a", record_type="account", record_id="account-1") == {"id": "account-1"}
 
     repository.seed_defaults_if_empty.assert_not_called()
