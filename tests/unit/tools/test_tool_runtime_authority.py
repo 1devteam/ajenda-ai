@@ -361,7 +361,7 @@ def test_approved_read_only_ability_is_revalidated_at_final_tool_boundary(
         authority.authorize(task=task, context=_context())
 
 
-def test_local_fixture_read_needs_no_grant_but_external_tamper_fails_closed(
+def test_local_fixture_read_still_requires_manifest_approval_and_binds_payload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _allow_promotion(monkeypatch)
@@ -374,6 +374,28 @@ def test_local_fixture_read_needs_no_grant_but_external_tamper_fails_closed(
         },
     )
     authority = ToolRuntimeAuthority()
+    manifest = ABILITY_MANIFESTS_BY_ACTION["research.verify_public_candidates"]
+
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
+
+    now = datetime.now(UTC)
+    invocation = ToolInvocation.model_validate(task.metadata_json["tool_invocation"])
+    task.metadata_json["execution_constraints"] = {
+        "ability_authorization": AbilityAuthorizationV1(
+            grant_id=uuid.uuid4(),
+            tenant_id=task.tenant_id,
+            task_id=task.id,
+            ability_id=manifest.ability_id,
+            manifest_fingerprint=manifest_fingerprint(manifest),
+            allowed_action=manifest.action_name,
+            invocation_sha256=tool_invocation_sha256(invocation),
+            reason="reviewed local fixture read",
+            approved_by="operator",
+            approved_at=now,
+            expires_at=now + timedelta(hours=1),
+        ).model_dump(mode="json")
+    }
 
     _, action, side_effect = authority.authorize(task=task, context=_context())
 
