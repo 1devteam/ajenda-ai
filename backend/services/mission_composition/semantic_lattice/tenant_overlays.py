@@ -12,6 +12,7 @@ from backend.services.mission_composition.semantic_lattice.definitions import (
     ALL_SEMANTIC_CONCEPTS,
     SHARED_BUSINESS_CONCEPTS_BY_ID,
     TenantSemanticOverride,
+    SemanticSelection,
     normalize_concept_text,
 )
 
@@ -56,3 +57,19 @@ def resolve_tenant_aliases(
                 continue
             aliases[normalized] = override.concept_id
     return items, aliases, tuple(dict.fromkeys(conflicts))
+
+
+def matched_tenant_terms(selection: SemanticSelection, concept_id: str) -> tuple[str, ...]:
+    """Return exact conflict-free private terms recognized by the canonical resolver."""
+
+    if selection.conflicts or concept_id not in selection.concepts:
+        return ()
+    _, aliases, conflicts = resolve_tenant_aliases(selection.tenant_overrides)
+    if conflicts:
+        return ()
+    return tuple(
+        sorted(
+            alias for alias, concept in aliases.items()
+            if concept == concept_id and alias in selection.matched_terms
+        )
+    )
