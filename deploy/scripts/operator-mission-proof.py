@@ -299,9 +299,45 @@ def main() -> int:
                         headers=reviewer_headers,
                     )
                 except ProofFailure as exc:
-                    if "ability dependencies not complete" in str(exc):
-                        continue
-                    raise
+                    detail = str(exc)
+                    dependency_marker = "ability dependencies not complete:"
+                    if dependency_marker not in detail:
+                        raise
+
+                    dependency_text = detail.split(dependency_marker, 1)[1].split("}", 1)[0].strip().strip('"')
+                    dependency_keys = {key.strip() for key in dependency_text.split(",") if key.strip()}
+                    runtime_evidence = request(
+                        "GET",
+                        API_BASE,
+                        f"/v1/missions/{mission_id}/runtime-evidence",
+                        headers=headers,
+                    )
+                    task_flows = runtime_evidence.get("task_flows") or []
+                    failed_dependencies = [
+                        {
+                            "node_key": flow.get("node_key"),
+                            "task_id": flow.get("task_id"),
+                            "status": flow.get("status"),
+                            "failure": flow.get("failure"),
+                        }
+                        for flow in task_flows
+                        if isinstance(flow, dict)
+                        and flow.get("node_key") in dependency_keys
+                        and flow.get("status") in {"failed", "blocked", "cancelled", "dead_lettered"}
+                    ]
+                    if failed_dependencies:
+                        if RUNTIME_EVIDENCE_OUTPUT:
+                            output = Path(RUNTIME_EVIDENCE_OUTPUT)
+                            output.parent.mkdir(parents=True, exist_ok=True)
+                            output.write_text(
+                                json.dumps(runtime_evidence, indent=2, sort_keys=True) + "\\n",
+                                encoding="utf-8",
+                            )
+                        raise ProofFailure(
+                            "review prerequisite reached a terminal state: "
+                            f"{json.dumps(failed_dependencies, sort_keys=True)}"
+                        ) from exc
+                    continue
                 if approval.get("status") != "queued":
                     raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
                 approved_task_ids.append(task_id)
