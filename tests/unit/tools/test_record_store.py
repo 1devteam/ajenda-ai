@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from backend.services.tools.record_store import LocalRecordStoreAdapter, SessionScopedDurableRecordStore
+from backend.services.tools.record_store import DurableRecordStore, LocalRecordStoreAdapter, SessionScopedDurableRecordStore
 
 
 def test_session_scoped_store_closes_session_per_operation() -> None:
@@ -56,3 +56,17 @@ def test_resolve_record_store_uses_in_memory_without_session_factory() -> None:
         )
     )
     assert isinstance(store, LocalRecordStoreAdapter)
+
+
+def test_durable_record_reads_do_not_seed_demo_data() -> None:
+    repository = MagicMock()
+    repository.search_records.return_value = [{"id": "account-1"}]
+    repository.read_record.return_value = {"id": "account-1"}
+    store = DurableRecordStore(repository)
+
+    assert store.search_records(tenant_id="tenant-a", record_type="account") == [{"id": "account-1"}]
+    assert store.read_record(tenant_id="tenant-a", record_type="account", record_id="account-1") == {
+        "id": "account-1"
+    }
+
+    repository.seed_defaults_if_empty.assert_not_called()
