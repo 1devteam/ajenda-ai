@@ -73,10 +73,20 @@ remained unchanged.
 
 Local proof includes ruff lint and format, mypy (449 source files), the four
 contract/authority/migration-seed/ability sentinels, GRAFT+ reconciliation,
-targeted interpreter/provider/CRM action tests, and a full non-graph unit,
-contract and deployment run. The initial broader paired suite exposed the same
-two OPA/Stripe fixture defects in both revisions; they were corrected and
-retested. See PR qualification notes for final run counts.
+targeted interpreter/provider/CRM action tests, and a final non-graph unit,
+contract and deployment run: 3,122 passed, 269 skipped, one deselected, with
+80.29% backend coverage against the unchanged 80% gate. The initial broader
+paired suite exposed the same two OPA/Stripe fixture defects in both revisions;
+they were corrected and retested. The earlier candidate run including the
+expensive graph validation suite passed 3,300 tests and failed only those two
+subsequently corrected tests. That earlier run does not constitute a new
+full graph-suite run on the final commit. The committed impact, selected proof,
+completeness, and architecture decision generators were run on the candidate.
+
+The 22 permanent collective relationship cases include source-local correction,
+echo rejection, tenant and supersession integrity, ordered draft equivalence over
+three reciprocal cycles, and tampered evidence rejection. They raised coverage
+of the newly expanded behavior rather than lowering the repository gate.
 
 ## Remaining promotion requirements
 
@@ -89,7 +99,9 @@ retested. See PR qualification notes for final run counts.
   injection drift and the acknowledged governed-egress and tenant-isolation
   baseline violations. No authority sink or migration was added by the
   advancement; format-only changes to database/route sources still appear in
-  impact selection. Do not remove baseline acknowledgements without proof.
+  impact selection. The new explanatory Markdown document is the only unmapped
+  changed file in the committed impact report; its path is intentionally not
+  an execution component. Do not remove baseline acknowledgements without proof.
 - The existing ordered compiler supports a qualified pair of distinct
   mail/calendar reads; larger chains, repeated same-domain operations and
   arbitrary data-dependent ordering remain unqualified. Reconciliation must
