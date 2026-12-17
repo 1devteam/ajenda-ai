@@ -301,7 +301,7 @@ def main() -> int:
             and str(blocker.get("task_id") or "") in set(pending_review_ids)
         )
     ]
-    if unresolved_blockers and not pending_review_ids:
+    if unresolved_blockers:
         raise ProofFailure(f"launch returned blockers: {unresolved_blockers}")
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
