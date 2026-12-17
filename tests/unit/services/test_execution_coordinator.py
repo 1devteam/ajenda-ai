@@ -664,7 +664,7 @@ def test_read_only_manifest_approval_is_distinct_from_side_effect_grant() -> Non
     assert not ability_authorized(task.metadata_json, manifest=manifest, tenant_id=tenant_id, task_id=task.id)
 
 
-def test_local_fixture_read_queues_without_external_read_approval() -> None:
+def test_local_fixture_read_still_requires_manifest_approval() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id)
     task.metadata_json = {
@@ -682,10 +682,10 @@ def test_local_fixture_read_queues_without_external_read_approval() -> None:
 
     result = coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
 
-    assert result.ok
-    assert task.status == ExecutionTaskState.QUEUED.value
-    assert "execution_constraints" not in task.metadata_json
-    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
+    assert not result.ok
+    assert result.state == ExecutionTaskState.PENDING_REVIEW.value
+    assert result.reason == "ability manifest requires independent human approval"
+    coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
 
 
 def test_internal_web_research_requires_manifest_review() -> None:
