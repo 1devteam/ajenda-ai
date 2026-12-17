@@ -688,7 +688,6 @@ def test_local_fixture_read_queues_without_external_read_approval() -> None:
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
 
 
-
 def test_internal_web_research_requires_manifest_review() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id)
