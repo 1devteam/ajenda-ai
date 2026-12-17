@@ -55,3 +55,18 @@ def test_interpreter_works_with_linguistic_helpers_disabled() -> None:
     assert "research_prospects" in intent.requested_outcomes
     assert "prepare_outreach" in intent.requested_outcomes
     assert intent.send_policy.mode == "forbid"
+
+
+def test_literal_placeholders_survive_url_and_email_protection() -> None:
+    instruction = (
+        "Review __PROT_0__ and __PROT0_0__ beside "
+        "https://example.test/__PROT_0__ and owner@example.test."
+    )
+    result = normalize_instruction_text(instruction, spelling_enabled=False)
+    assert result.original == instruction
+    assert result.normalized == instruction
+
+
+def test_multiple_protected_values_restore_in_one_pass() -> None:
+    instruction = "Use __PROT_0__ https://one.test/a https://two.test/b and owner@example.test"
+    assert normalize_instruction_text(instruction, spelling_enabled=False).normalized == instruction
