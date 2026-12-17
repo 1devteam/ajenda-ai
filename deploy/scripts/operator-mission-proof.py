@@ -274,29 +274,45 @@ def main() -> int:
     if not isinstance(pending_review_ids, list):
         raise ProofFailure("launch returned invalid pending_review_task_ids")
     if pending_review_ids:
-        review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=reviewer_headers)
-        review_rows = review_queue.get("items") or []
-        reviewable = {
-            str(item.get("task_id")): item
-            for item in review_rows
-            if isinstance(item, dict) and str(item.get("mission_id")) == mission_id
-        }
+        pending_task_ids = [str(task_id) for task_id in pending_review_ids]
         approved_task_ids: list[str] = []
-        for raw_task_id in pending_review_ids:
-            task_id = str(raw_task_id)
-            item = reviewable.get(task_id)
-            if item is None or item.get("review_status") != "pending_review":
-                raise ProofFailure(f"mission task {task_id} was not present in the authenticated review queue")
-            approval = request(
-                "POST",
-                API_BASE,
-                f"/v1/review-queue/tasks/{task_id}/approve",
-                body={"approval_expires_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()},
-                headers=reviewer_headers,
+        review_deadline = time.monotonic() + TIMEOUT_SECONDS
+        while pending_task_ids and time.monotonic() < review_deadline:
+            review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=reviewer_headers)
+            review_rows = review_queue.get("items") or []
+            reviewable = {
+                str(item.get("task_id")): item
+                for item in review_rows
+                if isinstance(item, dict) and str(item.get("mission_id")) == mission_id
+            }
+            progressed = False
+            for task_id in list(pending_task_ids):
+                item = reviewable.get(task_id)
+                if item is None or item.get("review_status") != "pending_review":
+                    raise ProofFailure(f"mission task {task_id} was not present in the authenticated review queue")
+                try:
+                    approval = request(
+                        "POST",
+                        API_BASE,
+                        f"/v1/review-queue/tasks/{task_id}/approve",
+                        body={"approval_expires_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()},
+                        headers=reviewer_headers,
+                    )
+                except ProofFailure as exc:
+                    if "ability dependencies not complete" in str(exc):
+                        continue
+                    raise
+                if approval.get("status") != "queued":
+                    raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
+                approved_task_ids.append(task_id)
+                pending_task_ids.remove(task_id)
+                progressed = True
+            if pending_task_ids and not progressed:
+                time.sleep(POLL_SECONDS)
+        if pending_task_ids:
+            raise ProofFailure(
+                f"review dependencies did not complete before timeout: {pending_task_ids}"
             )
-            if approval.get("status") != "queued":
-                raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
-            approved_task_ids.append(task_id)
         queued_task_ids.extend(approved_task_ids)
 
     if not queued_task_ids:
