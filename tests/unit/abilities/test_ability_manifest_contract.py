@@ -150,3 +150,20 @@ def test_blank_readback_deferred_reason_is_rejected_for_write_manifest() -> None
             readback_required=False,
             readback_deferred_reason="   ",
         )
+
+
+
+def test_internal_read_approval_exemption_requires_a_declared_resolver() -> None:
+    with pytest.raises(ValueError, match="internal-read approval exemptions"):
+        _manifest(approval_required=True, internal_read_approval_exempt=True)
+
+
+def test_internal_read_approval_exemption_accepts_bounded_resolver_contract() -> None:
+    manifest = _manifest(
+        approval_required=True,
+        internal_read_approval_exempt=True,
+        max_side_effect_class=SideEffectClass.EXTERNAL_READ,
+        resolver_side_effect_classes=(SideEffectClass.INTERNAL_READ, SideEffectClass.EXTERNAL_READ),
+    )
+
+    assert manifest.internal_read_approval_exempt is True
