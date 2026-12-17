@@ -276,6 +276,8 @@ def main() -> int:
     if pending_review_ids:
         pending_task_ids = [str(task_id) for task_id in pending_review_ids]
         approved_task_ids: list[str] = []
+        next_review_attempt_at: dict[str, float] = {}
+        dependency_retry_count: dict[str, int] = {}
         review_deadline = time.monotonic() + TIMEOUT_SECONDS
         while pending_task_ids and time.monotonic() < review_deadline:
             review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=reviewer_headers)
@@ -290,6 +292,8 @@ def main() -> int:
                 item = reviewable.get(task_id)
                 if item is None or item.get("review_status") != "pending_review":
                     raise ProofFailure(f"mission task {task_id} was not present in the authenticated review queue")
+                if time.monotonic() < next_review_attempt_at.get(task_id, 0.0):
+                    continue
                 try:
                     approval = request(
                         "POST",
@@ -337,6 +341,10 @@ def main() -> int:
                             "review prerequisite reached a terminal state: "
                             f"{json.dumps(failed_dependencies, sort_keys=True)}"
                         ) from exc
+                    retry_count = dependency_retry_count.get(task_id, 0)
+                    retry_delay = min(POLL_SECONDS * (2**retry_count), 15.0)
+                    dependency_retry_count[task_id] = retry_count + 1
+                    next_review_attempt_at[task_id] = time.monotonic() + retry_delay
                     continue
                 if approval.get("status") != "queued":
                     raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
