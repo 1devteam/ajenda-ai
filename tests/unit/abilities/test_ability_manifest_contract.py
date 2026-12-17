@@ -152,7 +152,6 @@ def test_blank_readback_deferred_reason_is_rejected_for_write_manifest() -> None
         )
 
 
-
 def test_internal_read_approval_exemption_requires_a_declared_resolver() -> None:
     with pytest.raises(ValueError, match="internal-read approval exemptions"):
         _manifest(approval_required=True, internal_read_approval_exempt=True)
