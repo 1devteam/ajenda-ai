@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from backend.services.mission_composition.contracts import MAX_INTERPRETATION_OBSERVATIONS, MAX_INTERPRETATION_OBJECTIVE
 
 from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY
 from backend.services.mission_composition.vertical_know_how import VerticalKnowHowContract
@@ -51,10 +52,10 @@ class StructuredPlannerProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: int = Field(default=PLANNER_PROPOSAL_SCHEMA_VERSION, ge=1, le=1)
-    objective: str = Field(min_length=1, max_length=5000)
+    objective: str = Field(min_length=1, max_length=MAX_INTERPRETATION_OBJECTIVE)
     know_how_id: str = Field(min_length=1, max_length=160)
     know_how_version: str = Field(min_length=1, max_length=40)
-    material_clause_ids: tuple[str, ...] = Field(min_length=1, max_length=60)
+    material_clause_ids: tuple[str, ...] = Field(min_length=1, max_length=MAX_INTERPRETATION_OBSERVATIONS)
     jobs: tuple[PlannerJobProposal, ...] = Field(min_length=1, max_length=40)
     artifact_bindings: tuple[PlannerArtifactBinding, ...] = Field(default=(), max_length=80)
     assumptions: tuple[str, ...] = Field(default=(), max_length=30)

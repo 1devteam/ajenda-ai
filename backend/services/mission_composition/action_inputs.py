@@ -9,6 +9,8 @@ from typing import Any
 
 from backend.services.ajenda_demo_fixtures import local_fixture_scope_keys
 from backend.services.mission_composition.contracts import MissionIntent, is_ranking_only_instruction
+from backend.services.mission_composition.interpretation.lexical import positive_clause_text
+from backend.services.mission_composition.job_catalog import report_uses_internal_crm
 
 _DEFAULT_PROSPECT_COUNT = 3
 _MONTHS = {
@@ -200,7 +202,7 @@ def _ajenda_internal_crm_only(intent: MissionIntent) -> bool:
         "internal_crm_source" in intent.context_requirements
         or re.search(
             r"\b(?:ajenda(?:'s)?\s+internal\s+crm|internal\s+ajenda\s+crm|ajenda\s+internal\s+(?:crm\s+)?records?)\b",
-            _instruction_text(intent),
+            positive_clause_text(_instruction_text(intent)),
             re.IGNORECASE,
         )
     )
@@ -322,14 +324,14 @@ def _source_instruction(intent: MissionIntent) -> str:
     return (intent.raw_instruction or intent.normalized_instruction or intent.objective or "").strip()
 
 
-def _gmail_query(intent: MissionIntent) -> str:
+def _gmail_query(intent: MissionIntent, *, source_scope: str | None = None) -> str:
     """Build a bounded Gmail search query from explicit read-only language.
 
     Imperative \"read messages\" is not a Gmail is:read filter. Material search
     terms (from, subject keywords) are compiled when possible; otherwise fail closed.
     """
 
-    source = _source_instruction(intent)
+    source = source_scope if source_scope is not None else _source_instruction(intent)
     lower = source.lower()
     terms: list[str] = []
     if re.search(r"\b(?:sent|outbox)\b", lower):
@@ -428,6 +430,8 @@ def _gmail_query(intent: MissionIntent) -> str:
         rest = re.sub(r"\s+", " ", rest).strip(" ,.;")
         if rest and len(rest) >= 2 and rest.lower() not in {"a", "an", "the"}:
             keyword_candidate = rest[:80]
+            if len(keyword_candidate) >= 2 and (keyword_candidate[0], keyword_candidate[-1]) in {('"', '"'), ("'", "'"), ('“', '”'), ('‘', '’')}:
+                keyword_candidate = keyword_candidate[1:-1].strip()
             normalized_candidate = keyword_candidate.casefold()
             if normalized_candidate not in seen_keyword_candidates:
                 seen_keyword_candidates.add(normalized_candidate)
@@ -546,13 +550,15 @@ def _salesforce_soql(intent: MissionIntent) -> str:
     return soql
 
 
-def build_action_input(*, action_name: str, intent: MissionIntent, vertical_role: str | None = None) -> dict[str, Any]:
+def build_action_input(*, action_name: str, intent: MissionIntent, vertical_role: str | None = None, source_scope: str | None = None) -> dict[str, Any]:
     """Return a schema-valid-enough input payload for the action.
 
     Downstream steps may still rebind outputs via input_bindings; this ensures
     tool.invoke does not fail closed on empty required fields (e.g. web.research.query).
     """
 
+    if source_scope is not None and (not source_scope.strip() or action_name not in {"gtm.email_check", "google_calendar.events_read"}):
+        raise ValueError("Source-local read scope is unsupported for this action")
     industry, location, query = _target_bits(intent)
     limit = _prospect_count(intent)
     primary_entity = intent.target_entities[0] if intent.target_entities else None
@@ -638,6 +644,7 @@ def build_action_input(*, action_name: str, intent: MissionIntent, vertical_role
         return {
             "objective": intent.objective[:1000],
             "prospects": [],
+            **({"source_kind": "internal_crm"} if report_uses_internal_crm(intent) else {}),
             # A synthesis node is only selected when the graph includes the
             # upstream research job. Never report synthetic success if that
             # dependency artifact is absent at runtime.
@@ -1044,7 +1051,7 @@ def build_action_input(*, action_name: str, intent: MissionIntent, vertical_role
             },
         }
     if action_name == "gtm.email_check":
-        return {"query": _gmail_query(intent), "limit": max(limit, 10)}
+        return {"query": _gmail_query(intent, source_scope=source_scope), "limit": max(limit, 10)}
     if action_name == "salesforce.soql_read":
         return {"soql": _salesforce_soql(intent), "api_version": "v59.0"}
     if action_name == "gtm.crm_upsert":
@@ -1143,7 +1150,7 @@ def build_action_input(*, action_name: str, intent: MissionIntent, vertical_role
         }
     if action_name == "google_calendar.events_read":
         start, end = _calendar_window_from_objective(
-            intent.raw_instruction or intent.normalized_instruction or intent.objective
+            source_scope if source_scope is not None else (intent.raw_instruction or intent.normalized_instruction or intent.objective)
         )
         payload: dict[str, Any] = {"calendar_id": "primary", "limit": max(limit, 20)}
         if start:

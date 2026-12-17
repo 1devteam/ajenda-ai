@@ -18,6 +18,8 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
 )
 
+from backend.services.mission_composition.interpretation.lexical import positive_clause_text
+
 COVERAGE_SCHEMA_VERSION = 1
 
 
@@ -28,7 +30,7 @@ def coverage_mode_for_intent(intent: MissionIntent) -> CoverageMode:
 
 
 def _source_mode(intent: MissionIntent) -> CoverageMode:
-    text = intent.raw_instruction.casefold()
+    text = positive_clause_text(intent.raw_instruction).casefold()
     if re.search(r"\blocal\s+(?:test\s+)?fixtures?\b|\bfixture\s+data\s+only\b", text):
         return "local_fixture"
     if "internal_crm_source" in intent.context_requirements or re.search(

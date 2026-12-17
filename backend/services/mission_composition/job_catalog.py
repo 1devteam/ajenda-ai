@@ -7,7 +7,7 @@ Jobs do not execute tools.
 
 from __future__ import annotations
 
-from backend.services.mission_composition.contracts import JOB_CATALOG_VERSION, BusinessJob, JobDependency
+from backend.services.mission_composition.contracts import JOB_CATALOG_VERSION, BusinessJob, JobDependency, MissionIntent
 
 SALES_GTM_JOBS: tuple[BusinessJob, ...] = (
     BusinessJob(
@@ -607,3 +607,35 @@ def list_business_jobs(*, maturity: str | None = None) -> tuple[BusinessJob, ...
 
 def job_catalog_version() -> str:
     return JOB_CATALOG_VERSION
+
+
+def report_uses_internal_crm(intent: MissionIntent | None) -> bool:
+    """Recognize the exclusive internal-record report lane from typed meaning."""
+    return bool(
+        intent is not None
+        and "internal_crm_source" in intent.context_requirements
+        and "read_crm" in intent.requested_outcomes
+        and "research_prospects" not in intent.requested_outcomes
+    )
+
+
+def job_for_intent(job: BusinessJob, intent: MissionIntent | None) -> BusinessJob:
+    """Specialize existing report input/dependency contract, not runtime authority."""
+    if job.job_key == "email.prepare_outreach" and intent is not None and "inbox_draft_scope" in intent.context_requirements:
+        # Preserve requested drafting as a catalog gap. The existing pitch-email
+        # handler and prospect artifact are not a Gmail reply contract.
+        return job.model_copy(update={
+            "display_name": "Prepare inbox-based draft (delivery contract unavailable)",
+            "maturity": "catalog_only",
+            "required_inputs": ("email_messages",),
+            "candidate_actions": (),
+            "dependencies": (JobDependency(job_key="email.read_messages", kind="hard"),),
+            "depends_on_jobs": ("email.read_messages",),
+        })
+    if job.job_key == "research.synthesize_report" and report_uses_internal_crm(intent):
+        return job.model_copy(update={
+            "required_inputs": ("crm_records",),
+            "dependencies": (JobDependency(job_key="crm.read_records", kind="hard"),),
+            "depends_on_jobs": ("crm.read_records",),
+        })
+    return job

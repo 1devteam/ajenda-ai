@@ -5,6 +5,7 @@ No job selection, execution authority, persistence, or failure evaluation lives 
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterable
 from typing import Any
@@ -16,6 +17,9 @@ from backend.services.mission_composition.interpretation.feedback_contract impor
     FeedbackProposal,
     FeedbackProvider,
     validated_hints,
+    validated_withdrawals,
+    grounded_qualification_terms,
+    qualification_concept_terms,
 )
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
@@ -32,8 +36,7 @@ _SEMANTIC_QUALIFICATION_NEGATION = re.compile(
 _MAX_INTERPRETATION_PASSES = 3
 
 # Semantic feedback may enrich canonical requested outcomes and their evidence.
-# Source-derived scope and authority must remain owned by the initial pass.
-# Keep this tuple explicit and regression-probed when MissionIntent evolves.
+# CB-01 preserves these first-pass guards until provenance-aware reconciliation.
 _IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
     "raw_instruction",
     "normalized_instruction",
@@ -56,6 +59,37 @@ _IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
     "context_requirements",
     "deliverable_request",
 )
+
+
+_INTENT_TELEMETRY_FIELDS = frozenset(
+    {
+        "interpretation_passes",
+        "interpretation_stop_reason",
+        "components_available",
+        "components_executed",
+        "components_contributing",
+        "components_active",
+    }
+)
+
+
+def _material_intent_signature(intent: MissionIntent) -> str:
+    """Compare meaning without pass bookkeeping or component telemetry."""
+    payload = intent.model_dump(mode="json", exclude=set(_INTENT_TELEMETRY_FIELDS))
+    for evidence in payload["interpretation_evidence"]:
+        evidence.pop("components_active", None)
+    # Evidence is a collection of observations, not an ordered instruction.
+    payload["interpretation_evidence"].sort(key=lambda item: json.dumps(item, sort_keys=True))
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+
+def _semantic_selection_signature(selection: SemanticSelection) -> str:
+    """Canonicalize unordered lattice evidence without introducing job authority."""
+    payload = selection.model_dump(mode="json", exclude={"bindings", "component_job_guidance"})
+    for key, value in payload.items():
+        if isinstance(value, list):
+            payload[key] = sorted(value, key=lambda item: json.dumps(item, sort_keys=True))
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
 def _source_contract_changed(current: MissionIntent, candidate: MissionIntent) -> bool:
@@ -92,16 +126,9 @@ def _semantic_outcome_feedback(
 def _builtin_qualification_proposal(context: FeedbackContext) -> FeedbackProposal:
     """Preserve the existing grounded qualification behavior as default provider."""
 
-    hints = _semantic_outcome_feedback(
-        context.instruction,
-        context.semantic_selection,
-        context.intent,
-    )
-    normalized = normalize_concept_text(context.instruction)
-    source = next(
-        (term for term in ("lead quality", "qualification") if term in normalized),
-        None,
-    )
+    terms = grounded_qualification_terms(context)
+    source = terms[0] if terms and "qualify_prospects" not in context.intent.requested_outcomes else None
+    hints = frozenset({"qualify_prospects"}) if source else frozenset()
     return FeedbackProposal(
         provider_id="builtin.qualification",
         provider_version="1.0.0",
@@ -111,6 +138,15 @@ def _builtin_qualification_proposal(context: FeedbackContext) -> FeedbackProposa
     )
 
 
+def _builtin_withdrawal_proposal(context: FeedbackContext) -> FeedbackProposal:
+    from backend.services.mission_composition.intent_interpreter import qualification_withdrawal_targets
+    from backend.services.mission_composition.interpretation.lexical import qualification_prohibition_spans
+    targets = qualification_withdrawal_targets(context.intent.normalized_instruction, context.semantic_selection)
+    targets = targets.intersection(context.intent.requested_outcomes)
+    spans = qualification_prohibition_spans(context.intent.normalized_instruction, qualification_concept_terms(context.semantic_selection))
+    return FeedbackProposal(schema_version=2, provider_id="builtin.qualification_withdrawal", provider_version="1.0.0", outcome_withdrawals=tuple(sorted(targets)), source_text=spans[0] if targets else None, evidence_concept_id="qualification" if targets else None)
+
+
 def _collect_feedback(
     *,
     instruction: str,
@@ -118,8 +154,9 @@ def _collect_feedback(
     intent: MissionIntent,
     selection: SemanticSelection,
     providers: tuple[FeedbackProvider, ...],
-) -> tuple[frozenset[str], tuple[str, ...]]:
-    """Validate builtin and opt-in providers before passing hints to the core."""
+    proposal_receipts: list[FeedbackProposal] | None = None,
+) -> tuple[frozenset[str], frozenset[str], tuple[str, ...]]:
+    """Validate source-grounded proposals before canonical replay."""
 
     context = FeedbackContext(
         instruction=instruction,
@@ -127,7 +164,7 @@ def _collect_feedback(
         intent=intent.model_copy(deep=True),
         semantic_selection=selection.model_copy(deep=True),
     )
-    proposals: list[FeedbackProposal] = [_builtin_qualification_proposal(context)]
+    proposals: list[FeedbackProposal] = [_builtin_qualification_proposal(context), _builtin_withdrawal_proposal(context)]
     for provider in providers:
         # Each provider receives an independent snapshot. Mutating one snapshot
         # cannot alter the accepted intent or influence another provider.
@@ -139,6 +176,7 @@ def _collect_feedback(
             raise FeedbackContractError("feedback_provider_failure") from exc
         proposals.append(proposal)
     merged: set[str] = set()
+    withdrawals: set[str] = set()
     provider_ids: set[str] = set()
     contributing: set[str] = set()
     for proposal in proposals:
@@ -146,12 +184,20 @@ def _collect_feedback(
             raise FeedbackContractError("feedback_duplicate_provider")
         provider_ids.add(proposal.provider_id)
         candidate_hints = validated_hints(proposal, context=context)
+        candidate_withdrawals = validated_withdrawals(proposal, context=context)
+        if candidate_withdrawals:
+            contributing.add(proposal.provider_id)
+            withdrawals.update(candidate_withdrawals)
         novel = candidate_hints.difference(intent.requested_outcomes)
         if novel:
             contributing.add(proposal.provider_id)
             merged.update(novel)
+    if proposal_receipts is not None:
+        proposal_receipts.extend(proposal.model_copy(deep=True) for proposal in proposals if proposal.outcome_hints)
     # Providers may repeat already accepted hints without causing cycles.
-    return frozenset(merged), tuple(sorted(contributing))
+    if merged.intersection(withdrawals):
+        raise FeedbackContractError("feedback_conflicting_revisions")
+    return frozenset(merged), frozenset(withdrawals), tuple(sorted(contributing))
 
 
 def interpret_with_semantic_feedback(
@@ -196,7 +242,11 @@ def interpret_with_semantic_feedback(
             reason="initial_interpretation",
         )
     ]
-    seen = {(tuple(current.requested_outcomes), tuple(selection.concepts))}
+    current_signature = (_material_intent_signature(current), _semantic_selection_signature(selection))
+    seen = {current_signature}
+    accepted_hints: frozenset[str] = frozenset()
+    accepted_withdrawals: frozenset[str] = frozenset()
+    accepted_proposals: list[FeedbackProposal] = []
     stop_reason = "converged"
     initial_conflicts = selection.conflicts
     providers = tuple(feedback_providers)
@@ -211,13 +261,22 @@ def interpret_with_semantic_feedback(
             tenant_override_conflicts=initial_conflicts,
             validate_job_bindings=False,
         )
+        proposals: list[FeedbackProposal] = []
         try:
-            hints, contributor_ids = _collect_feedback(
+            # Revalidate the original accepted evidence, not just its outcome ID.
+            if accepted_proposals:
+                context = FeedbackContext(
+                    instruction=instruction, pass_number=pass_number, intent=current, semantic_selection=next_selection
+                )
+                for proposal in accepted_proposals:
+                    validated_hints(proposal, context=context)
+            hints, withdrawals, contributor_ids = _collect_feedback(
                 instruction=instruction,
                 pass_number=pass_number,
                 intent=current,
                 selection=next_selection,
                 providers=providers,
+                proposal_receipts=proposals,
             )
         except (FeedbackContractError, ValueError):
             history.append(
@@ -231,8 +290,8 @@ def interpret_with_semantic_feedback(
             )
             stop_reason = "rejected"
             break
-        concepts_changed = set(next_selection.concepts) != set(selection.concepts)
-        if not hints and not concepts_changed:
+        next_selection_signature = _semantic_selection_signature(next_selection)
+        if not hints and not withdrawals and next_selection_signature == current_signature[1]:
             break
         candidate = interpreter_module._interpret_instruction_pass(
             instruction,
@@ -240,7 +299,8 @@ def interpret_with_semantic_feedback(
             spelling_enabled=spelling_enabled,
             fuzzy_enabled=fuzzy_enabled,
             semantic_selection=next_selection,
-            semantic_outcome_hints=hints,
+            semantic_outcome_hints=accepted_hints | hints,
+            semantic_outcome_withdrawals=accepted_withdrawals | withdrawals,
         )
         # A future interpreter module must not smuggle invalid nested state
         # through a model_copy or in-place mutation before guard comparison.
@@ -260,19 +320,28 @@ def interpret_with_semantic_feedback(
             )
             stop_reason = "rejected"
             break
-        signature = (tuple(candidate.requested_outcomes), tuple(next_selection.concepts))
+        signature = (_material_intent_signature(candidate), next_selection_signature)
         rejection = ""
-        if signature in seen:
+        if _source_contract_changed(current, candidate):
+            rejection = "source_or_authority_contract_changed"
+        elif set(current.requested_outcomes).difference(candidate.requested_outcomes) != set(withdrawals):
+            rejection = "withdrawal_not_applied" if withdrawals else "existing_outcome_removed"
+        elif (accepted_withdrawals | withdrawals).intersection(candidate.requested_outcomes):
+            rejection = "withdrawn_outcome_reintroduced"
+        elif withdrawals and set(candidate.requested_outcomes) != (set(current.requested_outcomes) - withdrawals) | hints:
+            rejection = "unrelated_outcome_changed"
+        elif current.interpretation_ready and not candidate.interpretation_ready and not withdrawals:
+            rejection = "readiness_regressed"
+        elif not (accepted_hints | hints).issubset(set(candidate.requested_outcomes)):
+            rejection = "feedback_not_grounded"
+        elif signature != current_signature and signature in seen:
             rejection = "repeated_interpretation"
             stop_reason = "cycle"
-        elif not hints.issubset(set(candidate.requested_outcomes)):
-            rejection = "feedback_not_grounded"
-        elif not set(current.requested_outcomes).issubset(candidate.requested_outcomes):
-            rejection = "existing_outcome_removed"
-        elif current.interpretation_ready and not candidate.interpretation_ready:
-            rejection = "readiness_regressed"
-        elif _source_contract_changed(current, candidate):
-            rejection = "source_or_authority_contract_changed"
+        reason = (
+            "source_grounded_outcome_withdrawal" if withdrawals else "fixed_point"
+            if signature == current_signature
+            else ("semantic_context_updated" if signature[0] == current_signature[0] else "new_semantic_information")
+        )
         history.append(
             InterpretationPassTrace(
                 pass_number=pass_number,
@@ -281,13 +350,20 @@ def interpret_with_semantic_feedback(
                 feedback_hints=tuple(sorted(hints)),
                 feedback_provider_ids=contributor_ids,
                 decision="rejected" if rejection else "accepted",
-                reason=rejection or "new_semantic_information",
+                reason=rejection or reason,
             )
         )
         if rejection:
             if stop_reason != "cycle":
                 stop_reason = "rejected"
             break
+        if signature == current_signature:
+            stop_reason = "converged"
+            break
+        accepted_hints |= hints
+        accepted_withdrawals |= withdrawals
+        accepted_proposals.extend(proposal for proposal in proposals if set(proposal.outcome_hints) & hints)
+        current_signature = signature
         seen.add(signature)
         current = candidate
         selection = next_selection

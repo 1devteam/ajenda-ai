@@ -47,6 +47,8 @@ def evaluate_interpretation_readiness(intent: MissionIntent) -> InterpretationRe
         min_coverage = 1.0
         min_outcome_conf = 0.85
 
+    if set(intent.requested_outcomes).intersection(intent.forbidden_canonical_outcomes):
+        reasons.append("requested_outcome_explicitly_forbidden")
     if not intent.requested_outcomes and not intent.unsupported_outcomes:
         reasons.append("no_canonical_or_unsupported_outcome")
     if intent.coverage_score < min_coverage:
@@ -61,6 +63,11 @@ def evaluate_interpretation_readiness(intent: MissionIntent) -> InterpretationRe
         unresolved = [c for c in intent.contradictions if c.resolution_status == "unresolved"]
         if unresolved:
             reasons.append("unresolved_contradictions")
+    if intent.deliverable_request is not None and any(
+        item.startswith(("Conflicting deliverable requirement:", "Excluded deliverable field not representable:"))
+        for item in intent.deliverable_request.unresolved_items
+    ):
+        reasons.append("deliverable_polarity_unresolved")
     if intent.ambiguity:
         reasons.append("restatement_required")
     # minimum_field_confidence is computed from non-default evidence only.
