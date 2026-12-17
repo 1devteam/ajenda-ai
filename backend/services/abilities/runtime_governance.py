@@ -81,10 +81,7 @@ def manifest_requires_human_approval(
         and effective_side_effect_class not in manifest.resolver_side_effect_classes
     ):
         return True
-    if (
-        effective_side_effect_class is SideEffectClass.INTERNAL_READ
-        and manifest.internal_read_approval_exempt
-    ):
+    if effective_side_effect_class is SideEffectClass.INTERNAL_READ and manifest.internal_read_approval_exempt:
         return False
     return manifest.approval_required
 
