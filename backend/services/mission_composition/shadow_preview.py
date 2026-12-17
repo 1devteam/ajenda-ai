@@ -7,11 +7,13 @@ create tasks, resolve credentials, call providers, or grant authority.
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.app.config import get_settings
 from backend.domain.execution_task import ExecutionTask
 from backend.services.mission_composition.contracts import CoverageAssessment, EpistemicContext
 from backend.services.mission_composition.deliverable_completion import (
@@ -27,6 +29,8 @@ from backend.services.ontology.commercial_state import (
     compare_goal_semantics,
     goal_semantic_signature,
 )
+
+logger = logging.getLogger(__name__)
 
 ShadowPreviewLifecycle = Literal["current", "superseded", "stale", "contradictory"]
 ReconciliationStatus = Literal["not_run", "aligned", "incomplete", "drifted", "contradictory"]
@@ -197,6 +201,37 @@ def build_shadow_preview(
         epistemic_context=epistemic_context,
         expected_goal_semantics=_goal_semantics_from_task_graph(task_graph),
     )
+
+
+def shadow_graft_enabled() -> bool:
+    """Check only observer availability; never confer operational authority."""
+    return get_settings().shadow_graft_enabled
+
+
+def try_build_shadow_preview(
+    *,
+    proposal_id: str,
+    task_graph: dict[str, Any],
+    planned_artifact_keys: tuple[str, ...],
+    coverage_assessment: CoverageAssessment | None,
+    epistemic_context: EpistemicContext | None,
+    preview_id: str,
+) -> ShadowPreview | None:
+    """Optional observation at composition boundaries; failure is not admission failure."""
+    try:
+        if not shadow_graft_enabled():
+            return None
+        return build_shadow_preview(
+            proposal_id=proposal_id,
+            task_graph=task_graph,
+            planned_artifact_keys=planned_artifact_keys,
+            coverage_assessment=coverage_assessment,
+            epistemic_context=epistemic_context,
+            preview_id=preview_id,
+        )
+    except Exception as exc:
+        logger.warning("shadow_preview_unavailable", extra={"error_type": type(exc).__name__})
+        return None
 
 
 def _semantic_content_mismatches(artifacts: tuple[MaterializedArtifact, ...]) -> tuple[str, ...]:

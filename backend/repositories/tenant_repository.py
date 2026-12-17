@@ -87,6 +87,11 @@ class TenantRepository:
     def get_by_slug(self, slug: str) -> Tenant | None:
         return self._session.query(Tenant).filter_by(slug=slug).first()
 
+    def list_tenant_ids(self) -> list[str]:
+        """Enumerate registered tenants for authorized platform-wide operations."""
+        stmt = select(Tenant.id).order_by(Tenant.created_at.asc(), Tenant.id.asc())
+        return [str(tenant_id) for tenant_id in self._session.scalars(stmt).all()]
+
     def list_active_tenant_ids(self) -> list[str]:
         """Return active tenant IDs in stable creation order for worker fair-queue polling."""
         stmt = (

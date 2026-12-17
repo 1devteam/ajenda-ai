@@ -13,6 +13,7 @@ from backend.domain.execution_task import ExecutionTask
 from backend.domain.lineage_record import LineageRecord
 from backend.domain.worker_lease import WorkerLease
 from backend.services.ontology.evidence_lineage import EvidenceOriginType
+from backend.services.tools.mission_input_binding import graph_node_key_for_task
 from backend.services.tools.schemas import EvidenceItem
 
 _TOOL_INVOKE_HANDLER = "tool.invoke"
@@ -20,6 +21,9 @@ _TASK_OUTPUT_RELATIONSHIP = "task_output"
 _TOOL_ACTION_EVIDENCE_TYPE = "action_result"
 _TOOL_ACTION_EVIDENCE_ALIAS = "action_result_evidence"
 _DURABLE_TOOL_ACTION_EVIDENCE_TYPE = "execution_trace"
+_LEGACY_REFERENCE_VERSION = 1
+_CURRENT_REFERENCE_VERSION = 2
+_GRAPH_NODE_KEY_MAX_LENGTH = 160
 
 
 class CanonicalToolEvidenceError(ValueError):
@@ -96,6 +100,13 @@ def require_canonical_tool_action_evidence(
     reference = record.materialization_reference
     if not isinstance(reference, Mapping):
         raise CanonicalToolEvidenceError("canonical tool evidence requires a materialization reference")
+    reference_version = reference.get("schema_version")
+    if (
+        not isinstance(reference_version, int)
+        or isinstance(reference_version, bool)
+        or reference_version not in (_LEGACY_REFERENCE_VERSION, _CURRENT_REFERENCE_VERSION)
+    ):
+        raise CanonicalToolEvidenceError("canonical tool evidence reference version is unsupported")
     lease_id = _required_reference_uuid(reference, "worker_lease_id")
     lineage_id = _required_reference_uuid(reference, "lineage_record_id")
     evidence_index = reference.get("evidence_index")
@@ -157,6 +168,7 @@ def require_canonical_tool_action_evidence(
         evidence_index=evidence_index,
         evidence_item=evidence_item,
         evidence_record_id=record.id,
+        reference_version=reference_version,
     )
     _require_exact_bridge_projection(record=record, expected=expected)
 
@@ -208,6 +220,7 @@ def _build_tool_action_evidence_record(
     evidence_index: int,
     evidence_item: EvidenceItem,
     evidence_record_id: uuid.UUID,
+    reference_version: int = _CURRENT_REFERENCE_VERSION,
 ) -> EvidenceRecord:
     durable_lineage = (
         evidence_item.lineage.model_copy(update={"artifact_evidence_id": str(evidence_record_id)})
@@ -218,13 +231,14 @@ def _build_tool_action_evidence_record(
         id=evidence_record_id,
         tenant_id=task.tenant_id,
         mission_id=task.mission_id,
-        task_graph_node_key=_optional_string(task.metadata_json.get("task_graph_node_key")),
+        task_graph_node_key=_project_task_graph_node_key(task, reference_version=reference_version),
         materialization_reference=_build_materialization_reference(
             task=task,
             lease=lease,
             task_output=task_output,
             lineage_record=lineage_record,
             evidence_index=evidence_index,
+            reference_version=reference_version,
         ),
         execution_task_id=task.id,
         capability_id=_reference_uuid(task.metadata_json.get("capability_reference"), "capability_id"),
@@ -310,9 +324,10 @@ def _build_materialization_reference(
     task_output: Mapping[str, Any],
     lineage_record: LineageRecord,
     evidence_index: int,
+    reference_version: int,
 ) -> dict[str, Any]:
     return {
-        "schema_version": 1,
+        "schema_version": reference_version,
         "source": "tool.invoke.task_output",
         "handler": task_output.get("handler"),
         "action": task_output.get("action"),
@@ -324,6 +339,20 @@ def _build_materialization_reference(
         "lineage_record_id": str(lineage_record.id),
         "evidence_index": evidence_index,
     }
+
+
+def _project_task_graph_node_key(task: ExecutionTask, *, reference_version: int) -> str | None:
+    """Project the task's existing identity without reinterpreting historical rows."""
+    legacy_key = _optional_string(task.metadata_json.get("task_graph_node_key"))
+    if reference_version == _LEGACY_REFERENCE_VERSION:
+        # Historical canonical verification must reproduce the old bridge exactly.
+        return legacy_key
+    if reference_version != _CURRENT_REFERENCE_VERSION:
+        raise CanonicalToolEvidenceError("canonical tool evidence reference version is unsupported")
+    node_key = graph_node_key_for_task(task) or legacy_key
+    # This is optional provenance, not an execution prerequisite. Never let a
+    # malformed key overflow the existing evidence column after an action ran.
+    return node_key if node_key is not None and len(node_key) <= _GRAPH_NODE_KEY_MAX_LENGTH else None
 
 
 def _optional_string(value: object) -> str | None:

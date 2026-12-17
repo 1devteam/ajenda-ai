@@ -34,9 +34,13 @@ class MissionRepository:
         self._session.refresh(mission)
         return mission
 
-    def get_for_tenant(self, *, mission_id: uuid.UUID, tenant_id: str) -> Mission | None:
+    def read_for_tenant(self, *, mission_id: uuid.UUID, tenant_id: str) -> Mission | None:
+        """Read tenant-scoped state without reconciling review holds or flushing."""
         stmt = select(Mission).where(Mission.id == mission_id, Mission.tenant_id == tenant_id)
-        mission = self._session.scalar(stmt)
+        return self._session.scalar(stmt)
+
+    def get_for_tenant(self, *, mission_id: uuid.UUID, tenant_id: str) -> Mission | None:
+        mission = self.read_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
         if mission is not None:
             self._reconcile_review_holds(missions=[mission], tenant_id=tenant_id)
         return mission
