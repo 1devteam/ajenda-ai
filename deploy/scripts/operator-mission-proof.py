@@ -17,6 +17,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from backend.services.ajenda_demo_fixtures import supplemental_demo_records
+
 API_BASE = os.environ.get("AJENDA_OPERATOR_PROOF_API_BASE_URL", "http://localhost:8000").rstrip("/")
 FRONTEND_BASE = os.environ.get("AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL", "http://localhost:8080").rstrip("/")
 TIMEOUT_SECONDS = float(os.environ.get("AJENDA_OPERATOR_PROOF_TIMEOUT_SECONDS", "180"))
@@ -170,6 +172,31 @@ def seed_internal_crm_fixture(*, api_base: str, headers: dict[str, str]) -> None
                     "intent": "Evaluating workflow automation",
                 }
             },
+            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+        )
+
+    # Seed the exact synthetic Austin software records through the tenant's
+    # public CRM write boundary. Runtime read actions must not seed or mutate
+    # fixture/profile data as a side effect of searching.
+    accounts = supplemental_demo_records().get("account", {})
+    fixture_accounts = [
+        record
+        for record in accounts.values()
+        if record.get("source") == "local_fixture"
+        and record.get("industry") == "software development"
+        and record.get("location") == "Austin"
+    ]
+    if len(fixture_accounts) < 5:
+        raise ProofFailure(f"operator proof requires five Austin software fixtures; found {len(fixture_accounts)}")
+    for record in fixture_accounts[:5]:
+        record_id = str(record.get("id") or "").strip()
+        if not record_id:
+            raise ProofFailure("Austin software fixture is missing its stable record id")
+        request(
+            "PUT",
+            api_base,
+            f"/v1/crm/records/account/{record_id}",
+            body={"data": record},
             headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
         )
 
