@@ -369,7 +369,6 @@ class LightCrmRecordService:
         limit: int = 25,
         offset: int = 0,
     ) -> list[dict[str, Any]]:
-        self._repo.seed_defaults_if_empty(tenant_id=tenant_id)
         return self._repo.search_records(
             tenant_id=tenant_id,
             record_type=record_type,
