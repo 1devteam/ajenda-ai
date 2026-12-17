@@ -285,6 +285,7 @@ def main() -> int:
     # The proof tenant is a synthetic operator. Exercise the same authenticated
     # review API and task-bound grant used in production for any held task.
     pending_review_ids = launched.get("pending_review_task_ids") or []
+    resolved_review_task_ids: set[str] = set()
     if not isinstance(pending_review_ids, list):
         raise ProofFailure("launch returned invalid pending_review_task_ids")
     if pending_review_ids:
@@ -363,6 +364,7 @@ def main() -> int:
                 if approval.get("status") != "queued":
                     raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
                 approved_task_ids.append(task_id)
+                resolved_review_task_ids.add(task_id)
                 pending_task_ids.remove(task_id)
                 progressed = True
             if pending_task_ids and not progressed:
@@ -381,8 +383,8 @@ def main() -> int:
         for blocker in blockers
         if not (
             isinstance(blocker, dict)
-            and blocker.get("code") == "PENDING_HUMAN_REVIEW"
-            and str(blocker.get("task_id") or "") in set(pending_review_ids)
+            and blocker.get("code") in {"PENDING_HUMAN_REVIEW", "policy_review_required"}
+            and str(blocker.get("task_id") or "") in resolved_review_task_ids
         )
     ]
     if unresolved_blockers:
