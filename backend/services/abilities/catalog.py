@@ -923,7 +923,6 @@ INTERNAL_ABILITY_MANIFESTS: tuple[AbilityManifest, ...] = (
         required_permissions=[],
         required_tools=[],
         approval_required=True,
-        internal_read_approval_exempt=True,
         idempotency_required=False,
         evidence_required=True,
         evidence_expectations=("action_result_evidence",),
