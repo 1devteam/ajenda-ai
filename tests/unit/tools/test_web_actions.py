@@ -51,6 +51,28 @@ def test_web_browser_session_and_open_write_registered() -> None:
     assert registry.get("web.open_write").side_effect_class.value == "external_write"
 
 
+def test_local_fixture_verification_is_an_internal_read_without_network_access() -> None:
+    invocation = ToolInvocation(
+        action="research.verify_public_candidates",
+        input={
+            "prospects": [{"company": "Fixture Co", "prospect_id": "fixture-1"}],
+            "requested_quantity": 1,
+            "minimum_verified_quantity": 1,
+            "binding_required": True,
+            "collect_contacts": False,
+            "local_fixture_only": True,
+        },
+    )
+    with patch("backend.services.tools.web_actions.fetch_public_page") as fetch:
+        result = get_default_action_registry(rebuild=True).invoke(invocation, _context())
+
+    fetch.assert_not_called()
+    assert result.side_effect_class.value == "internal_read"
+    assert result.evidence[0].side_effect_class.value == "internal_read"
+    assert result.evidence[0].provenance["internet_access"] == "none"
+    assert result.output["verified_prospect_candidates"][0]["company"] == "Fixture Co"
+
+
 def test_web_browser_session_emits_typed_page_observation_artifact() -> None:
     snapshot = PageSnapshot(
         url="https://example.com/",

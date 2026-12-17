@@ -557,7 +557,7 @@ _FRAGMENT_HINTS = (
     r"^[A-Za-z][A-Za-z.\-\s]{1,40}$",
 )
 _CLAUSE_ACTION_START = (
-    r"(?:please\s+)?(?:do not|don't|dont|never|research|find|discover|identify|qualify|score|rank|rate|grade|draft|prepare|"
+    r"(?:please\s+)?(?:do not|don't|dont|never|research|find|discover|identify|qualify|score|rank|rate|grade|assess|evaluate|analy[sz]e|measure|draft|prepare|"
     r"send|deliver|dispatch|mail|enrich|collect|gather|return|produce|provide|check|read|inspect|review|retrieve|fetch|search|query|list|show|summarize|"
     r"look up|schedule|book|create|add|delete|cancel|reschedule|update|remove|move|log|upsert|write|sync|push|"
     r"save|put|publish|post|share|browse|contact|perform|approve|charge|invoice|fax|wire|transfer|pay|refund|terminate)\b"
@@ -2439,14 +2439,16 @@ def _interpret_instruction_pass(
             )
         )
     elif (
-        outcomes
-        and any(o in outcomes for o in ("research_prospects", "qualify_prospects"))
-        and not (
-            qualification_prohibitions
-            and "research_prospects" in qualification_withdrawal_targets(text, semantic_selection)
-        )
+        any(o in outcomes for o in ("research_prospects", "qualify_prospects"))
+        or bool(qualification_terms_for_selection(text, semantic_selection))
+    ) and not (
+        qualification_prohibitions
+        and "research_prospects" in qualification_withdrawal_targets(text, semantic_selection)
     ):
-        # Default quantity only for low-risk prospect research — not drafts/calendar.
+        # Default quantity only for a source-grounded prospect operation — not
+        # a concept noun, draft, or calendar request. Ground it on the first
+        # pass as well as semantic replay so adding a recognized outcome cannot
+        # mutate the immutable quantity contract.
         quantity = 3
         quantity_provenance = "system_default"
         evidence.append(
@@ -2600,10 +2602,8 @@ def _interpret_instruction_pass(
             re.I,
         ) and any(span.casefold().startswith(clause_text.casefold() + ",") for _, span in source_relations):
             mapped, material, recognized = [], True, True
-        if "qualify_prospects" in semantic_outcome_hints and re.search(
-            r"\b(?:assess|evaluate|analy[sz]e|measure)\b[^.!?]{0,80}\b(?:lead quality|qualification)\b",
-            clause_text,
-            flags=re.IGNORECASE,
+        if "qualify_prospects" in semantic_outcome_hints and qualification_terms_for_selection(
+            clause_text, semantic_selection
         ):
             recognized = True
             material = True

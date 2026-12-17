@@ -19,7 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.services.abilities.manifest import AbilityManifest
-from backend.services.tools.schemas import ToolInvocation, tool_invocation_sha256
+from backend.services.tools.schemas import SideEffectClass, ToolInvocation, tool_invocation_sha256
 
 ABILITY_GOVERNANCE_SCHEMA_VERSION = 1
 
@@ -57,6 +57,32 @@ def manifest_governance_snapshot(manifest: AbilityManifest) -> dict[str, Any]:
         "evidence_required": manifest.evidence_required,
         "readback_required": manifest.readback_required,
         "manifest_fingerprint": manifest_fingerprint(manifest),
+    }
+
+
+def manifest_requires_human_approval(
+    manifest: AbilityManifest,
+    *,
+    effective_side_effect_class: SideEffectClass,
+) -> bool:
+    """Resolve approval from static policy and the validated invocation class.
+
+    ``approval_required`` remains the fail-closed declaration for the full
+    ability envelope. A resolver-backed ability may nevertheless execute an
+    invocation that is only an internal read. That bounded case requires no
+    human grant; every external access and every write/send/publish continues
+    to require one. Undeclared resolver output fails closed.
+    """
+
+    if not manifest.approval_required:
+        return False
+    if not manifest.resolver_side_effect_classes:
+        return True
+    if effective_side_effect_class not in manifest.resolver_side_effect_classes:
+        return True
+    return effective_side_effect_class not in {
+        SideEffectClass.NONE,
+        SideEffectClass.INTERNAL_READ,
     }
 
 

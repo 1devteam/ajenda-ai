@@ -256,6 +256,30 @@ def test_semantic_feedback_respects_explicit_negation() -> None:
     assert "qualify_prospects" not in result.requested_outcomes
 
 
+def test_semantic_feedback_preserves_distinct_negative_and_positive_entity_scopes() -> None:
+    instruction = "Do not assess lead quality for roofing companies. Assess lead quality for plumbers in Austin."
+    initial = _interpret_instruction_pass(instruction)
+    result = interpret_instruction(instruction)
+
+    assert result.requested_outcomes == ["qualify_prospects"]
+    assert result.requested_quantity == initial.requested_quantity == 3
+    assert result.quantity_provenance == initial.quantity_provenance == "system_default"
+    assert result.forbidden_canonical_outcomes == []
+
+
+def test_semantic_feedback_recognizes_coordinated_assessment_and_report_work() -> None:
+    result = interpret_instruction(
+        "Find five roofing companies in Austin, assess lead quality, and produce a detailed evidence-backed report."
+    )
+
+    assert set(result.requested_outcomes) == {
+        "research_prospects",
+        "qualify_prospects",
+        "synthesize_research_report",
+    }
+    assert result.requested_quantity == 5
+
+
 def test_semantic_feedback_terminates_after_no_new_grounded_meaning() -> None:
     instruction = "Assess lead quality for roofing companies in Austin."
     once = interpret_instruction(instruction)

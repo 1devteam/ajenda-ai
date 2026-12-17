@@ -26,6 +26,7 @@ from backend.services.abilities.runtime_governance import (
     AbilityAuthorizationV1,
     ability_authorized,
     manifest_fingerprint,
+    manifest_requires_human_approval,
 )
 from backend.services.mission_bridge.queue_admission import record_reviewed_task_admission
 from backend.services.policy_guardian import PolicyGuardian
@@ -185,13 +186,17 @@ class ExecutionCoordinator:
         if not isinstance(invocation, dict):
             return False
         try:
-            action = get_default_action_registry().get(ToolInvocation.model_validate(invocation).action)
+            parsed_invocation = ToolInvocation.model_validate(invocation)
+            action = get_default_action_registry().get(parsed_invocation.action)
         except (TypeError, ValueError):
             return False
         manifest = ABILITY_MANIFESTS_BY_ACTION.get(action.name)
         return bool(
             manifest is not None
-            and manifest.approval_required
+            and manifest_requires_human_approval(
+                manifest,
+                effective_side_effect_class=action.side_effect_for(parsed_invocation),
+            )
             and not ability_authorized(metadata, manifest=manifest, tenant_id=task.tenant_id, task_id=task.id)
         )
 
@@ -260,8 +265,15 @@ class ExecutionCoordinator:
                 raise ValueError("pending-review tool task has no valid action to approve") from exc
             constraints = dict(metadata.get("execution_constraints") or {})
             manifest = ABILITY_MANIFESTS_BY_ACTION.get(action.name)
-            approval_required = bool(manifest is not None and manifest.approval_required)
-            side_effecting = action.side_effect_for(parsed_invocation).has_side_effect
+            effective_side_effect_class = action.side_effect_for(parsed_invocation)
+            approval_required = bool(
+                manifest is not None
+                and manifest_requires_human_approval(
+                    manifest,
+                    effective_side_effect_class=effective_side_effect_class,
+                )
+            )
+            side_effecting = effective_side_effect_class.has_side_effect
             if side_effecting or approval_required:
                 parsed_invocation, binding_audit = self._bind_side_effect_invocation_for_approval(
                     task=task,

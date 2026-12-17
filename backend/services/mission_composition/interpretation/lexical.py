@@ -1210,13 +1210,24 @@ def affirmative_evaluation_terms(
     allow_audit = include_audit and not (conditional_observations(text) or quoted_spans(text) or "?" in text)
     for span in operational_positive_spans(text):
         for term in terms:
-            # Match the complete alias after an explicit evaluation verb.
-            pattern = r"^\s*(?:please\s+)?" + _evaluation_object_pattern(term, include_audit=allow_audit)
-            matched = (
-                re.fullmatch(pattern + r"\s*", text, re.I)
-                if complete
-                else re.search(pattern + r"(?=\s*(?:$|[.,;!?]|of\b|for\b|against\b|based\b|using\b))", span, re.I)
-            )
+            operation = _evaluation_object_pattern(term, include_audit=allow_audit)
+            if complete:
+                # Canonical replay requires the complete source clause.
+                matched = re.fullmatch(r"\s*(?:please\s+)?" + operation + r"\s*", text, re.I)
+            else:
+                # A coordinated evaluation remains an independently requested
+                # operation even when discovery precedes it in the same span.
+                # Require a grammatical coordination boundary so explanatory
+                # mentions cannot silently become qualification work.
+                boundary = r"(?:^|[,;]\s*(?:and\s+)?|\band\s+|\bthen\s+)"
+                matched = re.search(
+                    boundary
+                    + r"(?:please\s+)?"
+                    + operation
+                    + r"(?=\s*(?:$|[.,;!?]|of\b|for\b|against\b|based\b|using\b))",
+                    span,
+                    re.I,
+                )
             if term and matched and term not in result:
                 result.append(term)
     return tuple(result)

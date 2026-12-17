@@ -455,11 +455,12 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
 @pytest.mark.parametrize(
     ("instruction", "expected_digest"),
     [
-        ("Find three roofing companies in Austin.", "0913b47cde2de41f081dfb2e4b53641380fbeb9c2f05cdd88d30448a3d1a9069"),
+        # Local-fixture verification now carries its resolver-backed internal-read envelope.
+        ("Find three roofing companies in Austin.", "f9cf1df3a2d4366887ffcd882e3a1eb9b02392ba00c7421980f5ba996c5bf962"),
         (
             "Assess lead quality for roofing companies in Austin.",
             # Assignment dependency now agrees with the compiler's identity verification edge.
-            "e9bc7fbbeda1f697ce7d4398d52aa4a9fadb10bbb1887e746de8649f87e62902",
+            "08c95bd8599c8b47656802f9a1b1faab6fc92611d60f2649a7276dfce6b5a5d3",
         ),
         (
             "Review the lead quality glossary in the approved business profile.",
@@ -468,7 +469,7 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
         (
             "Do not assess lead quality. Research roofing companies in Austin.",
             # Explicit negation now appears in the structured forbidden actions.
-            "0b426ab504af6619fb9867f06fbad09a67d74972bbbb15355537ccd5d7ffcdfa",
+            "b290732f610d1ebee964b210611a43f87b008d970efabf8cecd4ab45d5651e29",
         ),
     ],
 )

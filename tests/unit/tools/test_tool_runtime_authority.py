@@ -359,3 +359,27 @@ def test_approved_read_only_ability_is_revalidated_at_final_tool_boundary(
     ).isoformat()
     with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
         authority.authorize(task=task, context=_context())
+
+
+def test_local_fixture_read_needs_no_grant_but_external_tamper_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow_promotion(monkeypatch)
+    task = _task(
+        action="research.verify_public_candidates",
+        input_payload={
+            "prospects": [],
+            "collect_contacts": False,
+            "local_fixture_only": True,
+        },
+    )
+    authority = ToolRuntimeAuthority()
+
+    _, action, side_effect = authority.authorize(task=task, context=_context())
+
+    assert action.name == "research.verify_public_candidates"
+    assert side_effect == SideEffectClass.INTERNAL_READ
+
+    task.metadata_json["tool_invocation"]["input"]["local_fixture_only"] = False
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=task, context=_context())
