@@ -150,5 +150,3 @@ def test_blank_readback_deferred_reason_is_rejected_for_write_manifest() -> None
             readback_required=False,
             readback_deferred_reason="   ",
         )
-
-
