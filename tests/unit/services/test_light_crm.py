@@ -251,3 +251,24 @@ def test_crm_upsert_activity_is_idempotent_for_runtime_task(mock_crm_cls: MagicM
     activity_id = crm.log_activity.call_args.kwargs["activity_id"]
     assert activity_id.startswith("activity-crm-")
     assert len(activity_id) == len("activity-crm-") + 20
+
+
+@patch("backend.services.light_crm.records.TenantInternalRecordRepository")
+def test_list_records_does_not_seed_demo_data(mock_repo_cls: MagicMock) -> None:
+    repo = MagicMock()
+    mock_repo_cls.return_value = repo
+    repo.search_records.return_value = [{"id": "account-1"}]
+    crm = LightCrmRecordService(session=MagicMock())
+
+    result = crm.list_records(tenant_id="tenant-1", record_type="account")
+
+    assert result == [{"id": "account-1"}]
+    repo.seed_defaults_if_empty.assert_not_called()
+    repo.search_records.assert_called_once_with(
+        tenant_id="tenant-1",
+        record_type="account",
+        query="",
+        filters=None,
+        limit=25,
+        offset=0,
+    )
