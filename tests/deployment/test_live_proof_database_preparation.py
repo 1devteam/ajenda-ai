@@ -1,4 +1,5 @@
 """Verify fresh proof setup routes credentials without creating schema authority."""
+
 from __future__ import annotations
 
 import importlib.util
@@ -19,12 +20,24 @@ PROJECT = "ajenda-ci-test-123"
 
 
 def render(project, interpolation, services):
-    return {"name": project, "networks": {"default": {"name": f"{project}_default"}}, "volumes": {"postgres_data": {"name": f"{project}_postgres_data"}},
-            "services": {**{name: {"environment": dict(values)} for name, values in services.items()},
-                         "db": {"networks": {"default": None}, "environment": {"POSTGRES_USER": "ajenda", "POSTGRES_DB": "ajenda",
-                                                "POSTGRES_PASSWORD": interpolation["POSTGRES_PASSWORD"]},
-                                "volumes": [{"type": "volume", "source": "postgres_data", "target": "/var/lib/postgresql/data"}]},
-                         "frontend": {}}}
+    return {
+        "name": project,
+        "networks": {"default": {"name": f"{project}_default"}},
+        "volumes": {"postgres_data": {"name": f"{project}_postgres_data"}},
+        "services": {
+            **{name: {"environment": dict(values)} for name, values in services.items()},
+            "db": {
+                "networks": {"default": None},
+                "environment": {
+                    "POSTGRES_USER": "ajenda",
+                    "POSTGRES_DB": "ajenda",
+                    "POSTGRES_PASSWORD": interpolation["POSTGRES_PASSWORD"],
+                },
+                "volumes": [{"type": "volume", "source": "postgres_data", "target": "/var/lib/postgresql/data"}],
+            },
+            "frontend": {},
+        },
+    }
 
 
 def make_env(tmp_path, monkeypatch):
@@ -58,7 +71,21 @@ def test_private_process_environment_partition(tmp_path, monkeypatch):
     prepare.validate_rendered(render(PROJECT, interpolation, services), PROJECT, interpolation, services)
 
 
-@pytest.mark.parametrize("mutation", ["project", "password", "volume", "external", "mount", "shared", "bootstrap", "frontend", "network", "published-port"])
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "project",
+        "password",
+        "volume",
+        "external",
+        "mount",
+        "shared",
+        "bootstrap",
+        "frontend",
+        "network",
+        "published-port",
+    ],
+)
 def test_rendered_credential_and_database_mismatches_fail_closed(tmp_path, monkeypatch, mutation):
     interpolation, services, _ = make_env(tmp_path, monkeypatch)
     config = render(PROJECT, interpolation, services)
@@ -86,13 +113,16 @@ def test_rendered_credential_and_database_mismatches_fail_closed(tmp_path, monke
         prepare.validate_rendered(config, PROJECT, interpolation, services)
 
 
-@pytest.mark.parametrize("conflict", ["name", "file", "container", "volume", "network", "named-volume", "named-network"])
+@pytest.mark.parametrize(
+    "conflict", ["name", "file", "container", "volume", "network", "named-volume", "named-network"]
+)
 def test_refuses_existing_or_nonproof_target(tmp_path, monkeypatch, conflict):
     path = tmp_path / ".env.prod"
     project = "operational" if conflict == "name" else PROJECT
     if conflict == "file":
         path.write_text("do not change")
     seen = []
+
     def fake_run(cmd, env, *, capture=False):
         seen.append(cmd)
         if conflict == "container" and cmd[1] == "ps":
@@ -106,6 +136,7 @@ def test_refuses_existing_or_nonproof_target(tmp_path, monkeypatch, conflict):
         if conflict == "named-network" and cmd[1] == "network" and "--format" in cmd:
             return PROJECT + "_default\n"
         return ""
+
     monkeypatch.setattr(prepare, "run", fake_run)
     with pytest.raises((ValueError, RuntimeError)):
         prepare.prepare(project, path)
@@ -124,14 +155,18 @@ def test_provisioner_is_called_only_after_render_and_database_readiness(tmp_path
     monkeypatch.setenv("AJENDA_DATABASE_URL", "operational-secret")
     monkeypatch.setenv("DOCKER_HOST", "tcp://remote.invalid:2375")
     seen = []
+
     def fake_run(cmd, env, *, capture=False):
         seen.append((cmd, dict(env), capture))
         if "config" in cmd:
             return json.dumps(render(PROJECT, interpolation, services))
         return ""
+
     monkeypatch.setattr(prepare, "run", fake_run)
     prepare.prepare(PROJECT, path)
-    operations = [next(c for c in ("config", "build", "up", "run") if c in cmd) for cmd, _, _ in seen if "compose" in cmd]
+    operations = [
+        next(c for c in ("config", "build", "up", "run") if c in cmd) for cmd, _, _ in seen if "compose" in cmd
+    ]
     assert operations == ["config", "build", "up", "run"]
     for cmd, env, capture in seen:
         assert env["DOCKER_HOST"] == "unix:///var/run/docker.sock"
@@ -149,12 +184,14 @@ def test_failed_provisioner_is_not_reported_as_success(tmp_path, monkeypatch, ca
     path = tmp_path / ".env.prod"
     path.unlink()
     monkeypatch.setattr(prepare, "create_environment", lambda _: (interpolation, services, provisioning))
+
     def fake_run(cmd, env, *, capture=False):
         if "config" in cmd:
             return json.dumps(render(PROJECT, interpolation, services))
         if "run" in cmd:
             raise RuntimeError("provisioning failed")
         return ""
+
     monkeypatch.setattr(prepare, "run", fake_run)
     with pytest.raises(RuntimeError, match="provisioning failed"):
         prepare.prepare(PROJECT, path, build=False)
@@ -171,4 +208,4 @@ def test_all_live_workflow_consumers_route_through_preparation(workflow_name):
     proof = commands.index("bash deploy/scripts/live-runtime-proof.sh")
     assert prep < proof
     assert all("postgresql+psycopg://ajenda:" not in command for command in commands)
-    assert any('[[ -f "$AJENDA_PROOF_COMPOSE_ENV_FILE" ]]' in command for command in commands[proof+1:])
+    assert any('[[ -f "$AJENDA_PROOF_COMPOSE_ENV_FILE" ]]' in command for command in commands[proof + 1 :])

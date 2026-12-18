@@ -70,6 +70,13 @@ def create_environment(env_file: Path) -> tuple[dict[str, str], dict[str, dict[s
     services: dict[str, dict[str, str]] = {}
     for service, role in ROLES.items():
         values = {**common, "AJENDA_DATABASE_URL": f"postgresql+psycopg://ajenda_{role}:{passwords[role]}@db:5432/ajenda"}
+        if service == "api":
+            values.update(
+                {
+                    "AJENDA_PASSWORD_LOGIN_ENABLED": "true",
+                    "AJENDA_SESSION_SIGNING_SECRET": secrets.token_urlsafe(48),
+                }
+            )
         if service in ("api", "worker"):
             values.update(encryption)
         path = secret_dir / f".env.{service}"

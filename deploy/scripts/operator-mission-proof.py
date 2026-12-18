@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import time
 import urllib.error
 import urllib.request
 import uuid
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from backend.services.ajenda_demo_fixtures import supplemental_demo_records
 
 API_BASE = os.environ.get("AJENDA_OPERATOR_PROOF_API_BASE_URL", "http://localhost:8000").rstrip("/")
 FRONTEND_BASE = os.environ.get("AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL", "http://localhost:8080").rstrip("/")
@@ -78,17 +82,18 @@ def require_string(payload: dict[str, Any], key: str, context: str) -> str:
     return value.strip()
 
 
-def create_tenant_session(*, org_name: str) -> tuple[str, str]:
-    """Create one isolated proof tenant through the public onboarding boundary."""
+def create_tenant_session(*, org_name: str) -> tuple[str, str, dict[str, str]]:
+    """Create an isolated proof tenant and its authenticated human owner session."""
 
     email = f"operator-proof-{uuid.uuid4().hex[:10]}@example.com"
+    password = secrets.token_urlsafe(32)
     signup = request(
         "POST",
         API_BASE,
         "/v1/onboarding/signup",
-        body={"org_name": org_name, "email": email},
+        body={"org_name": org_name, "email": email, "password": password},
         headers={"Idempotency-Key": str(uuid.uuid4())},
-        expected=201,
+        expected=202,
     )
     if not signup.get("verification_code"):
         raise ProofFailure(
@@ -112,7 +117,15 @@ def create_tenant_session(*, org_name: str) -> tuple[str, str]:
         headers={**auth(tenant_id, bootstrap_key), "Idempotency-Key": str(uuid.uuid4())},
     )
     api_key = require_string(promoted, "api_key", "bootstrap promotion")
-    return tenant_id, api_key
+    session = request(
+        "POST",
+        API_BASE,
+        "/v1/auth/password",
+        body={"email": email, "password": password, "tenant_id": tenant_id},
+    )
+    access_token = require_string(session, "access_token", "owner password login")
+    reviewer_headers = {"X-Tenant-Id": tenant_id, "Authorization": f"Bearer {access_token}"}
+    return tenant_id, api_key, reviewer_headers
 
 
 def assert_blocked_composition(
@@ -144,33 +157,72 @@ def assert_blocked_composition(
         raise ProofFailure(f"blocked composition became ready to start: {json.dumps(proposal, sort_keys=True)}")
 
 
-def seed_internal_crm_fixture(*, api_base: str, headers: dict[str, str]) -> None:
-    """Create proof-owned CRM rows through the public CRM API.
+def seed_proof_crm_fixtures(*, api_base: str, headers: dict[str, str], instruction: str) -> None:
+    """Create only the synthetic records required by this proof via the public API.
 
-    The operator proof must exercise the same tenant-scoped write boundary as
-    a real operator. It must not insert rows directly into Postgres.
+    Fixture discovery reads tenant-owned rows. Seed those rows through the same
+    tenant-scoped write boundary as an operator; never insert them into Postgres
+    directly or rely on a read action to create its own input.
     """
 
-    for index in range(1, 4):
-        company = f"Operator Proof HVAC {index}"
-        request(
-            "PUT",
-            api_base,
-            f"/v1/crm/records/account/operator-proof-hvac-{index}",
-            body={
-                "data": {
-                    "name": company,
-                    "company": company,
-                    "website": f"https://operator-proof-hvac-{index}.example.com",
-                    "domain": f"operator-proof-hvac-{index}.example.com",
-                    "industry": "HVAC",
-                    "location": "Dallas",
-                    "description": "Commercial HVAC maintenance and installation",
-                    "automation_opportunity": "Automated lead intake and service follow-up",
-                    "intent": "Evaluating workflow automation",
-                }
-            },
-            headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+    normalized_instruction = instruction.casefold()
+    seeded_count = 0
+
+    if "hvac" in normalized_instruction and "dallas" in normalized_instruction:
+        for index in range(1, 4):
+            company = f"Operator Proof HVAC {index}"
+            request(
+                "PUT",
+                api_base,
+                f"/v1/crm/records/account/operator-proof-hvac-{index}",
+                body={
+                    "data": {
+                        "name": company,
+                        "company": company,
+                        "website": f"https://operator-proof-hvac-{index}.example.com",
+                        "domain": f"operator-proof-hvac-{index}.example.com",
+                        "industry": "HVAC",
+                        "location": "Dallas",
+                        "description": "Commercial HVAC maintenance and installation",
+                        "automation_opportunity": "Automated lead intake and service follow-up",
+                        "intent": "Evaluating workflow automation",
+                    }
+                },
+                headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            seeded_count += 1
+
+    if "software" in normalized_instruction and "austin" in normalized_instruction:
+        accounts = supplemental_demo_records().get("account", {})
+        fixture_accounts = [
+            record
+            for record in accounts.values()
+            if record.get("source") == "local_fixture"
+            and record.get("industry") == "software development"
+            and record.get("location") == "Austin"
+        ]
+        if len(fixture_accounts) < EXPECTED_PROSPECT_COUNT:
+            raise ProofFailure(
+                "operator proof requires "
+                f"{EXPECTED_PROSPECT_COUNT} Austin software fixtures; found {len(fixture_accounts)}"
+            )
+        for record in fixture_accounts[:EXPECTED_PROSPECT_COUNT]:
+            record_id = str(record.get("id") or "").strip()
+            if not record_id:
+                raise ProofFailure("Austin software fixture is missing its stable record id")
+            request(
+                "PUT",
+                api_base,
+                f"/v1/crm/records/account/{record_id}",
+                body={"data": record},
+                headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
+            )
+            seeded_count += 1
+
+    if seeded_count == 0:
+        raise ProofFailure(
+            "operator proof cannot seed a known local CRM fixture set for instruction: "
+            f"{instruction!r}"
         )
 
 
@@ -179,7 +231,7 @@ def main() -> int:
     if 'id="root"' not in frontend:
         raise ProofFailure("frontend root page did not contain the SPA mount point")
 
-    tenant_id, api_key = create_tenant_session(org_name="Ajenda Operator Proof")
+    tenant_id, api_key, reviewer_headers = create_tenant_session(org_name="Ajenda Operator Proof")
     headers = auth(tenant_id, api_key)
 
     assert_blocked_composition(
@@ -193,8 +245,8 @@ def main() -> int:
         expected_status="insufficient_capacity",
     )
 
-    if "internal crm" in INSTRUCTION.lower():
-        seed_internal_crm_fixture(api_base=API_BASE, headers=headers)
+    if "local fixture" in INSTRUCTION.lower() or "internal crm" in INSTRUCTION.lower():
+        seed_proof_crm_fixtures(api_base=API_BASE, headers=headers, instruction=INSTRUCTION)
 
     proposal = request(
         "POST",
@@ -227,10 +279,116 @@ def main() -> int:
         headers={**headers, "Idempotency-Key": str(uuid.uuid4())},
     )
     queued_task_ids = launched.get("queued_task_ids")
-    if not isinstance(queued_task_ids, list) or not queued_task_ids:
-        raise ProofFailure(f"launch returned no queued task IDs: {json.dumps(launched, sort_keys=True)}")
-    if launched.get("blockers"):
-        raise ProofFailure(f"launch returned blockers: {launched['blockers']}")
+    if not isinstance(queued_task_ids, list):
+        raise ProofFailure(f"launch returned invalid queued_task_ids: {json.dumps(launched, sort_keys=True)}")
+
+    # The proof tenant is a synthetic operator. Exercise the same authenticated
+    # review API and task-bound grant used in production for any held task.
+    pending_review_ids = launched.get("pending_review_task_ids") or []
+    resolved_review_task_ids: set[str] = set()
+    if not isinstance(pending_review_ids, list):
+        raise ProofFailure("launch returned invalid pending_review_task_ids")
+    if pending_review_ids:
+        pending_task_ids = [str(task_id) for task_id in pending_review_ids]
+        approved_task_ids: list[str] = []
+        next_review_attempt_at: dict[str, float] = {}
+        dependency_retry_count: dict[str, int] = {}
+        review_deadline = time.monotonic() + TIMEOUT_SECONDS
+        while pending_task_ids and time.monotonic() < review_deadline:
+            review_queue = request("GET", API_BASE, "/v1/review-queue/tasks", headers=reviewer_headers)
+            review_rows = review_queue.get("items") or []
+            reviewable = {
+                str(item.get("task_id")): item
+                for item in review_rows
+                if isinstance(item, dict) and str(item.get("mission_id")) == mission_id
+            }
+            progressed = False
+            for task_id in list(pending_task_ids):
+                item = reviewable.get(task_id)
+                if item is None or item.get("review_status") != "pending_review":
+                    raise ProofFailure(f"mission task {task_id} was not present in the authenticated review queue")
+                if time.monotonic() < next_review_attempt_at.get(task_id, 0.0):
+                    continue
+                try:
+                    approval = request(
+                        "POST",
+                        API_BASE,
+                        f"/v1/review-queue/tasks/{task_id}/approve",
+                        body={"approval_expires_at": (datetime.now(UTC) + timedelta(minutes=30)).isoformat()},
+                        headers=reviewer_headers,
+                    )
+                except ProofFailure as exc:
+                    detail = str(exc)
+                    dependency_marker = "ability dependencies not complete:"
+                    if dependency_marker not in detail:
+                        raise
+
+                    dependency_text = detail.split(dependency_marker, 1)[1].split("}", 1)[0].strip().strip('"')
+                    dependency_keys = {key.strip() for key in dependency_text.split(",") if key.strip()}
+                    runtime_evidence = request(
+                        "GET",
+                        API_BASE,
+                        f"/v1/missions/{mission_id}/runtime-evidence",
+                        headers=headers,
+                    )
+                    task_flows = runtime_evidence.get("task_flows") or []
+                    failed_dependencies = [
+                        {
+                            "node_key": flow.get("node_key"),
+                            "task_id": flow.get("task_id"),
+                            "status": flow.get("status"),
+                            "failure": flow.get("failure"),
+                        }
+                        for flow in task_flows
+                        if isinstance(flow, dict)
+                        and flow.get("node_key") in dependency_keys
+                        and flow.get("status") in {"failed", "blocked", "cancelled", "dead_lettered"}
+                    ]
+                    if failed_dependencies:
+                        if RUNTIME_EVIDENCE_OUTPUT:
+                            output = Path(RUNTIME_EVIDENCE_OUTPUT)
+                            output.parent.mkdir(parents=True, exist_ok=True)
+                            output.write_text(
+                                json.dumps(runtime_evidence, indent=2, sort_keys=True) + "\n",
+                                encoding="utf-8",
+                            )
+                        raise ProofFailure(
+                            "review prerequisite reached a terminal state: "
+                            f"{json.dumps(failed_dependencies, sort_keys=True)}"
+                        ) from exc
+                    retry_count = dependency_retry_count.get(task_id, 0)
+                    retry_delay = min(POLL_SECONDS * (2**retry_count), 15.0)
+                    dependency_retry_count[task_id] = retry_count + 1
+                    next_review_attempt_at[task_id] = time.monotonic() + retry_delay
+                    continue
+                if approval.get("status") != "queued":
+                    raise ProofFailure(f"review did not queue task {task_id}: {json.dumps(approval, sort_keys=True)}")
+                approved_task_ids.append(task_id)
+                resolved_review_task_ids.add(task_id)
+                pending_task_ids.remove(task_id)
+                progressed = True
+            if pending_task_ids and not progressed:
+                time.sleep(POLL_SECONDS)
+        if pending_task_ids:
+            raise ProofFailure(
+                f"review dependencies did not complete before timeout: {pending_task_ids}"
+            )
+        queued_task_ids.extend(approved_task_ids)
+
+    if not queued_task_ids:
+        raise ProofFailure(f"launch/review returned no queued task IDs: {json.dumps(launched, sort_keys=True)}")
+    blockers = launched.get("blockers") or []
+    unresolved_blockers = [
+        blocker
+        for blocker in blockers
+        if not (
+            isinstance(blocker, dict)
+            and blocker.get("code") in {"PENDING_HUMAN_REVIEW", "policy_review_required"}
+            and str(blocker.get("task_id") or "") in resolved_review_task_ids
+        )
+    ]
+    if unresolved_blockers:
+        raise ProofFailure(f"launch returned blockers: {unresolved_blockers}")
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
     deliverable: dict[str, Any] | None = None
@@ -320,7 +478,7 @@ def main() -> int:
             f"runtime evidence reported first divergence: {(runtime_evidence or {}).get('first_divergence')}"
         )
 
-    other_tenant_id, other_api_key = create_tenant_session(org_name="Ajenda Operator Proof Isolation")
+    other_tenant_id, other_api_key, _ = create_tenant_session(org_name="Ajenda Operator Proof Isolation")
     _ = request(
         "GET",
         API_BASE,

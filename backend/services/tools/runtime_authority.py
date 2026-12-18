@@ -10,7 +10,7 @@ from backend.domain.execution_task import ExecutionTask
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.manifest import AbilityManifest
 from backend.services.abilities.rollout_validation import validate_action_manifest_alignment
-from backend.services.abilities.runtime_governance import ability_authorized
+from backend.services.abilities.runtime_governance import ability_authorized, manifest_requires_human_approval
 from backend.services.credentials.runtime_authority import CredentialRuntimeAuthority, CredentialRuntimeAuthorityError
 from backend.services.tools.action_registry import ActionDefinition, ActionRegistry, get_default_action_registry
 from backend.services.tools.capability_validation import (
@@ -169,7 +169,10 @@ class ToolRuntimeAuthority:
         # The ability declaration is static policy. The final provider-time
         # gate must independently validate the same task, tenant, payload,
         # policy fingerprint and unexpired human authorization.
-        if manifest.approval_required and not ability_authorized(
+        if manifest_requires_human_approval(
+            manifest,
+            effective_side_effect_class=effective_side_effect_class,
+        ) and not ability_authorized(
             task.metadata_json,
             manifest=manifest,
             tenant_id=task.tenant_id,

@@ -113,6 +113,33 @@ def normalize_concept_text(value: str) -> str:
 
 SHARED_BUSINESS_CONCEPTS: tuple[SemanticConcept, ...] = (
     SemanticConcept(
+        concept_id="mailbox",
+        display_name="Mailbox",
+        aliases=("inbox", "gmail"),
+        concept_type="artifact",
+        related_concepts=("outreach", "customer"),
+        source_reference="Ajenda existing mail read vocabulary",
+        version="1.0.0",
+    ),
+    SemanticConcept(
+        concept_id="calendar",
+        display_name="Calendar",
+        aliases=("agenda",),
+        concept_type="artifact",
+        related_concepts=("appointment", "job"),
+        source_reference="Ajenda existing calendar read vocabulary",
+        version="1.0.0",
+    ),
+    SemanticConcept(
+        concept_id="business_profile",
+        display_name="Business profile",
+        aliases=("approved business profile",),
+        concept_type="artifact",
+        related_concepts=("customer", "service_area"),
+        source_reference="Ajenda existing approved business profile read vocabulary",
+        version="1.0.0",
+    ),
+    SemanticConcept(
         concept_id="prospect",
         display_name="Prospect",
         aliases=(

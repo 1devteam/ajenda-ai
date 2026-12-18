@@ -15,7 +15,7 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     PlannedStepPreview,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY
+from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.schemas import SideEffectClass
 
@@ -118,6 +118,7 @@ def _dependency_output_name(*, dependency: BusinessJob, downstream_action: str) 
         return "observed_contacts"
     if dependency.job_key == "crm.read_records" and downstream_action in {
         "research.observe_contacts",
+        "research.synthesize_report",
         "sales.qualify",
         "sales.score_lead",
         "gtm.lead_enrich",
@@ -128,6 +129,73 @@ def _dependency_output_name(*, dependency: BusinessJob, downstream_action: str) 
     return dependency.produced_outputs[0] if dependency.produced_outputs else "result"
 
 
+def _temporal_read_binding(intent: MissionIntent | None) -> tuple[tuple[str, str], dict[str, str]] | None:
+    """Return (predecessor, successor) for a supported explicit read sequence.
+
+    Scope is exactly one pair of distinct, existing read jobs. The compiler
+    consumes the canonical evidence contract, rather than reinterpreting words.
+    """
+    if (
+        intent is None
+        or intent.interpreter_version
+        not in {"29", "30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}
+        or "temporal_operation_scope" not in intent.context_requirements
+    ):
+        return None
+    try:
+        intent.check_relationship_source_evidence()
+    except ValueError:
+        return None
+    rows: dict[str, dict[str, str]] = {}
+    for entry in intent.interpretation_evidence:
+        parts = entry.field_path.split(".")
+        if (
+            entry.rule_id == "lexical.temporal_relation"
+            and len(parts) == 3
+            and parts[0] == "temporal_relations"
+            and entry.normalized_value is not None
+        ):
+            row = rows.setdefault(parts[1], {})
+            if parts[2] in row:
+                return None
+            row[parts[2]] = entry.normalized_value
+    if len(rows) != 1:
+        return None
+    index, row = next(iter(rows.items()))
+    span_evidence = [
+        entry
+        for entry in intent.interpretation_evidence
+        if entry.field_path == f"temporal_span.{index}.bindable" and entry.rule_id == "lexical.temporal_relation"
+    ]
+    if len(span_evidence) != 1 or span_evidence[0].normalized_value != "true":
+        return None
+    if set(row) != {"connective", "before", "after", "before_source", "after_source"}:
+        return None
+    # Supported read-only jobs are intentionally narrow until actual provider
+    # artifact and acceptance contracts have been qualified for other sources.
+    catalog = {"mail": ("read_email", "email.read_messages"), "calendar": ("read_calendar", "ops.calendar_briefing")}
+    first, second = catalog.get(row["before_source"]), catalog.get(row["after_source"])
+    if first is None or second is None or first == second or set(intent.requested_outcomes) != {first[0], second[0]}:
+        return None
+    from backend.services.mission_composition.interpretation.lexical import (
+        canonical_ordered_read_span,
+        resolved_temporal_source_terms,
+    )
+
+    terms = resolved_temporal_source_terms(
+        intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+    )
+    return (first[1], second[1]), {
+        first[1]: canonical_ordered_read_span(row["before"], terms),
+        second[1]: canonical_ordered_read_span(row["after"], terms),
+    }
+
+
+def temporal_read_dependency(intent: MissionIntent | None) -> tuple[str, str] | None:
+    binding = _temporal_read_binding(intent)
+    return binding[0] if binding is not None else None
+
+
 def _dependency_jobs_for_selection(
     *,
     job: BusinessJob,
@@ -136,6 +204,7 @@ def _dependency_jobs_for_selection(
 ) -> list[str]:
     """Resolve catalog dependencies plus the internal CRM source edge."""
 
+    job = job_for_intent(job, intent)
     dependencies = _resolved_dependency_job_keys(job, selected_keys=selected_keys)
     if (
         intent is not None
@@ -174,6 +243,9 @@ def _dependency_jobs_for_selection(
         )
         if public_research and "research.verify_public_candidates" in selected_keys:
             dependencies.append("research.verify_public_candidates")
+    order = temporal_read_dependency(intent)
+    if order is not None and job.job_key == order[1] and order[0] in selected_keys:
+        dependencies.append(order[0])
     return list(dict.fromkeys(dependencies))
 
 
@@ -216,6 +288,37 @@ def _order_selected_jobs(
     return ordered
 
 
+def _relationship_contract_valid(intent: MissionIntent | None) -> bool:
+    """Validate even typed mutable instances before producing a draft plan.
+
+    Pydantic model_copy can bypass model validators. Do not infer that an
+    absent scope flag means absent relationships. The canonical validator
+    owns the consistency check; this is not runtime authorization.
+    """
+    if intent is None or intent.interpreter_version not in {
+        "29",
+        "30",
+        "31",
+        "32",
+        "33",
+        "35",
+        "36",
+        "38",
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+    }:
+        return True
+    try:
+        intent.check_relationship_source_evidence()
+    except ValueError:
+        return False
+    return True
+
+
 def compile_planned_steps(
     selections: list[AbilitySelection],
     *,
@@ -223,8 +326,27 @@ def compile_planned_steps(
 ) -> list[PlannedStepPreview]:
     """Build dependency-aware planned steps from ready selected abilities."""
 
+    if not _relationship_contract_valid(intent):
+        return []
+    if intent is not None and {
+        "mixed_source_scope",
+        "unresolved_research_source",
+        "repeated_source_scope",
+        "quantity_scope_unsupported",
+        "conditional_operation_scope",
+        "comparison_scope",
+        "reference_language_scope",
+        "inbox_draft_scope",
+        "quotation_unresolved",
+    }.intersection(intent.context_requirements):
+        return []  # Existing compiler lacks source-specific quantity and artifact binding.
     ready = [item for item in selections if item.selection_status == "selected" and item.readiness == "ready"]
     selected_keys = {item.job_key for item in ready}
+    temporal_binding = _temporal_read_binding(intent)
+    temporal = temporal_binding[0] if temporal_binding else None
+    if intent is not None and "temporal_operation_scope" in intent.context_requirements:
+        if temporal is None or set(temporal) != selected_keys:
+            return []
     ready = _order_selected_jobs(ready=ready, selected_keys=selected_keys, intent=intent)
     step_by_job: dict[str, PlannedStepPreview] = {}
     steps: list[PlannedStepPreview] = []
@@ -240,6 +362,10 @@ def compile_planned_steps(
                 if dep_step is None:
                     continue
                 depends_on.append(dep_step.step_key)
+                if temporal is not None and (dep_job, selection.job_key) == temporal:
+                    # Ordering is not an artifact dependency. Do not feed inbox
+                    # rows into the calendar's typed tool input (or vice versa).
+                    continue
                 dep_job_spec = BUSINESS_JOBS_BY_KEY.get(dep_job)
                 if (
                     dep_job == "research.discover_prospects"
@@ -298,6 +424,7 @@ def compile_planned_steps(
                     action_name=selection.action_name,
                     intent=intent,
                     vertical_role=selection.vertical_role,
+                    source_scope=temporal_binding[1][selection.job_key] if temporal_binding else None,
                 )
                 definition = get_default_action_registry().get(selection.action_name)
                 if definition.input_model is not None:
@@ -334,7 +461,11 @@ def compile_planned_steps(
     return steps
 
 
-def compile_job_assignments(selections: list[AbilitySelection]) -> list[JobAssignment]:
+def compile_job_assignments(
+    selections: list[AbilitySelection], *, intent: MissionIntent | None = None
+) -> list[JobAssignment]:
+    if not _relationship_contract_valid(intent):
+        return []
     assignments: list[JobAssignment] = []
     seen: set[str] = set()
     selected_keys = {
@@ -346,7 +477,7 @@ def compile_job_assignments(selections: list[AbilitySelection]) -> list[JobAssig
         if selection.selection_status != "selected" or selection.readiness != "ready":
             continue
         job = BUSINESS_JOBS_BY_KEY.get(selection.job_key)
-        dep_keys = _resolved_dependency_job_keys(job, selected_keys=selected_keys) if job else []
+        dep_keys = _dependency_jobs_for_selection(job=job, selected_keys=selected_keys, intent=intent) if job else []
         assignments.append(
             JobAssignment(
                 job_key=selection.job_key,

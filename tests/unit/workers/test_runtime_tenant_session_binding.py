@@ -2,6 +2,7 @@
 
 Recording SQLite transport tests transaction callbacks, not PostgreSQL RLS or grants.
 """
+
 from __future__ import annotations
 
 import uuid
@@ -110,8 +111,11 @@ def test_dispatcher_passes_bound_primary_and_vector_factories_to_handler(
     monkeypatch.setattr(TaskDispatcher, "_complete", lambda self, **kwargs: completed.append(kwargs["lease_id"]))
     monkeypatch.setattr(TaskDispatcher, "_fail", lambda self, **kwargs: pytest.fail(str(kwargs)))
     dispatcher = TaskDispatcher(
-        session_factory=primary, vector_session_factory=vector, queue=cast(Any, object()),
-        worker_id="worker", tenant_id="tenant-a",
+        session_factory=primary,
+        vector_session_factory=vector,
+        queue=cast(Any, object()),
+        worker_id="worker",
+        tenant_id="tenant-a",
     )
     dispatcher.execute(task_id=task_id, lease_id=lease_id)
     assert completed == [lease_id]

@@ -19,7 +19,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.services.abilities.manifest import AbilityManifest
-from backend.services.tools.schemas import ToolInvocation, tool_invocation_sha256
+from backend.services.tools.schemas import SideEffectClass, ToolInvocation, tool_invocation_sha256
 
 ABILITY_GOVERNANCE_SCHEMA_VERSION = 1
 
@@ -27,9 +27,8 @@ ABILITY_GOVERNANCE_SCHEMA_VERSION = 1
 def manifest_fingerprint(manifest: AbilityManifest) -> str:
     """Return a stable fingerprint of the complete static ability contract."""
 
-    encoded = json.dumps(
-        manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":"), ensure_ascii=True
-    ).encode("utf-8")
+    payload = manifest.model_dump(mode="json")
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
@@ -58,6 +57,25 @@ def manifest_governance_snapshot(manifest: AbilityManifest) -> dict[str, Any]:
         "readback_required": manifest.readback_required,
         "manifest_fingerprint": manifest_fingerprint(manifest),
     }
+
+
+def manifest_requires_human_approval(
+    manifest: AbilityManifest,
+    *,
+    effective_side_effect_class: SideEffectClass,
+) -> bool:
+    """Resolve human review from the current manifest and validated action class.
+
+    Resolver output outside the declared envelope fails closed. Static approval
+    remains required for every resolver outcome when the manifest requires it.
+    """
+
+    if (
+        manifest.resolver_side_effect_classes
+        and effective_side_effect_class not in manifest.resolver_side_effect_classes
+    ):
+        return True
+    return manifest.approval_required
 
 
 class AbilityAuthorizationV1(BaseModel):

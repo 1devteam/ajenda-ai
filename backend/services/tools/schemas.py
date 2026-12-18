@@ -253,6 +253,7 @@ class ResearchReportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     objective: str = Field(min_length=1, max_length=1000)
+    source_kind: Literal["research", "internal_crm"] = "research"
     prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     binding_required: bool = False
     # A read-only result can explain a completed, source-proven empty search;

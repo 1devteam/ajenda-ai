@@ -460,15 +460,17 @@ def test_rg_mixed_tenant_selective_recovery_preserves_healthy_running_tenant(
 
 
 def test_scoped_maintenance_does_not_recover_another_expired_tenant_under_privileged_connection(
-    pg_engine, queue_adapter, redis_client,
+    pg_engine,
+    queue_adapter,
+    redis_client,
 ) -> None:
     """Explicit query scoping must protect tenants even before role cutover."""
     tenant_a, tenant_b = str(uuid.uuid4()), str(uuid.uuid4())
     factory = sessionmaker(bind=pg_engine, autoflush=False, expire_on_commit=False)
     with factory.begin() as session:
-        assert session.scalar(text(
-            "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
-        )) is True
+        assert (
+            session.scalar(text("SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")) is True
+        )
         _create_tenant(session, tenant_a)
         _create_tenant(session, tenant_b)
         task_a = _create_task(session, tenant_a)
@@ -476,12 +478,11 @@ def test_scoped_maintenance_does_not_recover_another_expired_tenant_under_privil
         task_ids = (task_a.id, task_b.id)
         for tenant_id, task in ((tenant_a, task_a), (tenant_b, task_b)):
             QuotaEnforcementService(session).check_and_record_task_creation(uuid.UUID(tenant_id))
-            assert ExecutionCoordinator(session, queue_adapter).queue_task(
-                tenant_id=tenant_id, task_id=task.id
-            ).ok
+            assert ExecutionCoordinator(session, queue_adapter).queue_task(tenant_id=tenant_id, task_id=task.id).ok
 
     assert _claim_concurrently(factory, queue_adapter, (tenant_a, tenant_b)) == {
-        tenant_a: str(task_ids[0]), tenant_b: str(task_ids[1]),
+        tenant_a: str(task_ids[0]),
+        tenant_b: str(task_ids[1]),
     }
     lease_ids = []
     with factory.begin() as session:

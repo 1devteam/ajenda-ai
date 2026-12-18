@@ -157,7 +157,8 @@ fi
 
 log "running operator mission proof through frontend and public APIs"
 proof_status=0
-AJENDA_OPERATOR_PROOF_API_BASE_URL="$API_BASE_URL" \
+PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}." \
+  AJENDA_OPERATOR_PROOF_API_BASE_URL="$API_BASE_URL" \
   AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL="${AJENDA_PROOF_FRONTEND_BASE_URL:-http://localhost:8080}" \
   AJENDA_OPERATOR_PROOF_RUNTIME_EVIDENCE_OUTPUT="$GRAFT_RUNTIME_EVIDENCE" \
   python deploy/scripts/operator-mission-proof.py || proof_status=$?

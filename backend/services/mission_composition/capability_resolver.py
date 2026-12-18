@@ -20,7 +20,7 @@ from backend.services.mission_composition.contracts import (
     JobDependency,
     MissionIntent,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, list_business_jobs
+from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent, list_business_jobs
 from backend.services.operating_charter import (
     OperatingCharter,
     OperatingCharterViolation,
@@ -253,7 +253,7 @@ def route_jobs_for_intent(intent: MissionIntent) -> list[BusinessJob]:
         supported = set(job.supported_outcomes)
         if outcomes.intersection(supported):
             if job.job_key not in selected_keys:
-                selected.append(job)
+                selected.append(job_for_intent(job, intent))
                 selected_keys.add(job.job_key)
 
     # Public discovery is a source stage, not a verified company result.
@@ -295,6 +295,7 @@ def route_jobs_for_intent(intent: MissionIntent) -> list[BusinessJob]:
             dep_job = BUSINESS_JOBS_BY_KEY.get(dep.job_key)
             if dep_job is None:
                 continue
+            dep_job = job_for_intent(dep_job, intent)
             expanded.append(dep_job)
             selected_keys.add(dep.job_key)
             pending.append(dep_job)

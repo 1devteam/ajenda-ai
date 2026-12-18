@@ -20,7 +20,9 @@ def test_outbox_schema_migration_and_rollback(isolated_migration_db: tuple[Confi
     assert inspect(engine).has_table("runtime_queue_dispatches")
     with engine.connect() as connection:
         settings = connection.execute(
-            text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid='runtime_queue_dispatches'::regclass")
+            text(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid='runtime_queue_dispatches'::regclass"
+            )
         ).one()
         policies = set(
             connection.execute(
@@ -42,7 +44,15 @@ def test_outbox_schema_migration_and_rollback(isolated_migration_db: tuple[Confi
         )
     assert settings == (True, True)
     assert policies == {"tenant_runtime_queue_dispatch_isolation", "admin_bypass"}
-    assert {"tenant_id", "task_id", "mission_id", "payload_json", "status", "attempt_count", "next_attempt_at"} <= columns
+    assert {
+        "tenant_id",
+        "task_id",
+        "mission_id",
+        "payload_json",
+        "status",
+        "attempt_count",
+        "next_attempt_at",
+    } <= columns
 
     command.downgrade(config, "0049_continuous_assurance")
     assert not inspect(engine).has_table("runtime_queue_dispatches")
@@ -86,9 +96,12 @@ def test_reversible_history_and_forward_only_security(isolated_migration_db: tup
     command.upgrade(config, "head")
     with engine.connect() as connection:
         assert_primary_schema_revision(connection)
-        assert connection.scalar(
-            text("SELECT count(*) FROM pg_policies WHERE schemaname='public' AND policyname='admin_bypass'")
-        ) == 0
+        assert (
+            connection.scalar(
+                text("SELECT count(*) FROM pg_policies WHERE schemaname='public' AND policyname='admin_bypass'")
+            )
+            == 0
+        )
     before = _security_snapshot(engine)
     command.upgrade(config, "head")
     assert _security_snapshot(engine) == before

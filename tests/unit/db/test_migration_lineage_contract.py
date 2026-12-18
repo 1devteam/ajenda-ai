@@ -1,5 +1,7 @@
 """One topology contract for the Alembic history shipped with Ajenda."""
 
+from itertools import pairwise
+
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
@@ -14,7 +16,7 @@ def test_shipped_migrations_form_one_complete_linear_history() -> None:
     assert len(script.get_bases()) == 1
     assert all(0 < len(revision.revision) <= 32 for revision in history)
     assert len({revision.revision for revision in history}) == len(history)
-    for child, parent in zip(history, history[1:], strict=False):
+    for child, parent in pairwise(history):
         assert child.down_revision == parent.revision
     # Security revisions are historical anchors, not a second current-head registry.
     revisions = {revision.revision: revision for revision in history}

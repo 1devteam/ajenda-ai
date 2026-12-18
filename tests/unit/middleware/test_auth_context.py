@@ -473,7 +473,8 @@ def test_api_key_scope_failure_does_not_authenticate_or_fallback(monkeypatch) ->
 
     monkeypatch.setattr("backend.middleware.auth_context.ApiKeyService", forbidden_service)
     request = _request(
-        headers={"X-Api-Key": "kid.secret"}, tenant_id="tenant-a",
+        headers={"X-Api-Key": "kid.secret"},
+        tenant_id="tenant-a",
         app_state=SimpleNamespace(database_runtime=Runtime()),
     )
     middleware = AuthContextMiddleware(app=lambda scope, receive, send: None)

@@ -6,6 +6,7 @@ separate.  Absence of lineage never proves independent origin.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import StrEnum
 from typing import Literal
 
@@ -107,27 +108,49 @@ class EvidenceLineage(BaseModel):
         return frozenset(keys)
 
 
-def derived_evidence_lineage(*, artifact_evidence_id: str, parent: EvidenceLineage) -> EvidenceLineage:
-    """Create a derived artifact while preserving its parent's transitive family."""
+def derive_evidence_lineage_from_parents(
+    *,
+    artifact_evidence_id: str,
+    parents: Sequence[EvidenceLineage],
+) -> EvidenceLineage:
+    """Preserve the union of dependencies for one derived observation.
 
-    ancestors = {
-        parent.artifact_evidence_id,
-        *parent.parent_evidence_ids,
-        *parent.ancestor_evidence_ids,
-    }
-    roots = parent.root_evidence_ids
-    if not roots and parent.origin_type == EvidenceOriginType.SOURCE_OBSERVATION:
-        roots = (parent.artifact_evidence_id,)
+    Multiple inputs do not constitute additional independent evidence. Unknown
+    or partial inputs cannot be promoted to known lineage through derivation.
+    """
+    by_id: dict[str, EvidenceLineage] = {}
+    for parent in parents:
+        prior = by_id.get(parent.artifact_evidence_id)
+        if prior is not None and prior != parent:
+            raise ValueError("conflicting lineage for one parent artifact")
+        by_id[parent.artifact_evidence_id] = parent
+    if not by_id:
+        raise ValueError("at least one parent evidence artifact is required")
+    ancestors: set[str] = set()
+    roots: set[str] = set()
+    for parent in by_id.values():
+        ancestors.update((parent.artifact_evidence_id, *parent.parent_evidence_ids, *parent.ancestor_evidence_ids))
+        roots.update(parent.root_evidence_ids)
+        if not parent.root_evidence_ids and parent.origin_type == EvidenceOriginType.SOURCE_OBSERVATION:
+            roots.add(parent.artifact_evidence_id)
+    if artifact_evidence_id.strip() in ancestors | roots:
+        raise ValueError("derived evidence cannot be its own ancestor")
+    identities = {parent.source_identity for parent in by_id.values()}
     return EvidenceLineage(
         artifact_evidence_id=artifact_evidence_id,
         origin_type=EvidenceOriginType.DERIVED_FACT,
-        source_identity=parent.source_identity,
-        root_evidence_ids=roots,
-        parent_evidence_ids=(parent.artifact_evidence_id,),
+        source_identity=next(iter(identities)) if len(identities) == 1 else None,
+        root_evidence_ids=tuple(roots),
+        parent_evidence_ids=tuple(by_id),
         ancestor_evidence_ids=tuple(ancestors),
         resolution=(
-            EvidenceLineageResolution.PARTIAL
-            if parent.resolution == EvidenceLineageResolution.UNKNOWN
-            else parent.resolution
+            EvidenceLineageResolution.KNOWN
+            if all(parent.resolution == EvidenceLineageResolution.KNOWN for parent in by_id.values())
+            else EvidenceLineageResolution.PARTIAL
         ),
     )
+
+
+def derived_evidence_lineage(*, artifact_evidence_id: str, parent: EvidenceLineage) -> EvidenceLineage:
+    """Create a derived artifact while preserving its parent's transitive family."""
+    return derive_evidence_lineage_from_parents(artifact_evidence_id=artifact_evidence_id, parents=(parent,))

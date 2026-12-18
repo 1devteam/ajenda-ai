@@ -1,4 +1,5 @@
 """Qualify vector provisioning and RLS using an isolated PostgreSQL schema."""
+
 from __future__ import annotations
 
 import uuid
@@ -13,7 +14,9 @@ from backend.domain.ephemeral_memory_chunk import EphemeralMemoryChunk
 pytestmark = pytest.mark.integration
 
 
-def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_access(pg_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_access(
+    pg_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Exercise the real policy, not merely its catalog name or mocked SQL."""
     monkeypatch.setenv("AJENDA_MIGRATION_CONTEXT", "1")
     suffix = uuid.uuid4().hex
@@ -30,8 +33,12 @@ def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_acce
         # bypass and an incorrect canonical policy. Both must be reconciled.
         with vector.begin() as conn:
             conn.execute(text("CREATE POLICY admin_bypass ON ephemeral_memory_chunks USING (true)"))
-            conn.execute(text("ALTER POLICY ephemeral_memory_chunk_isolation ON ephemeral_memory_chunks "
-                              "USING (true) WITH CHECK (true)"))
+            conn.execute(
+                text(
+                    "ALTER POLICY ephemeral_memory_chunk_isolation ON ephemeral_memory_chunks "
+                    "USING (true) WITH CHECK (true)"
+                )
+            )
         with pytest.raises(RuntimeError, match="tenant isolation not provisioned"):
             assert_vector_schema_ready(vector)
         # A canonical policy with the wrong expression must fail even when
@@ -51,10 +58,13 @@ def test_vector_provisioning_replaces_legacy_bypass_and_denies_cross_tenant_acce
                 conn.execute(text(f"CREATE ROLE {role} NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT"))
                 conn.execute(text(f"GRANT USAGE ON SCHEMA {schema} TO {role}"))
                 conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ephemeral_memory_chunks TO {role}"))
-                conn.execute(table.insert(), [
-                    {"id": "row-a", "tenant_id": "tenant-a", "content": "A"},
-                    {"id": "row-b", "tenant_id": "tenant-b", "content": "B"},
-                ])
+                conn.execute(
+                    table.insert(),
+                    [
+                        {"id": "row-a", "tenant_id": "tenant-a", "content": "A"},
+                        {"id": "row-b", "tenant_id": "tenant-b", "content": "B"},
+                    ],
+                )
                 conn.execute(text(f"SET LOCAL ROLE {role}"))
                 assert conn.execute(select(table.c.id)).scalars().all() == []
                 conn.execute(text("SELECT set_config('app.current_tenant_id', 'tenant-a', true)"))

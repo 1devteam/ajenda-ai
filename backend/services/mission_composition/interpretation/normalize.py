@@ -43,11 +43,20 @@ def normalize_instruction_text(
     components: list[str] = ["regex_core", "normalize_whitespace"]
     if quote_prefix_count:
         components.append("strip_markdown_quote_prefix")
-    protected: list[tuple[str, str]] = []
+    protected: dict[str, str] = {}
+    # Allocate an unused bounded-length namespace in one scan. Counting
+    # occupied numeric namespaces avoids repeated scans of adversarial text.
+    occupied = {match.group(1) for match in re.finditer(r"__PROT([0-9]*)_", text)}
+    prefix = "__PROT_"
+    if "" in occupied:
+        index = 0
+        while str(index) in occupied:
+            index += 1
+        prefix = f"__PROT{index}_"
 
     def _protect(match: re.Match[str]) -> str:
-        token = f"__PROT_{len(protected)}__"
-        protected.append((token, match.group(0)))
+        token = f"{prefix}{len(protected)}__"
+        protected[token] = match.group(0)
         return token
 
     text = _URL_RE.sub(_protect, text)
@@ -58,8 +67,10 @@ def normalize_instruction_text(
         text, corrections, spell_components = apply_spelling_candidates(text)
         components.extend(spell_components)
 
-    for token, value in protected:
-        text = text.replace(token, value)
+    if protected:
+        # A single restoration pass cannot reinterpret text inside a restored URL.
+        protected_pattern = re.compile(rf"{re.escape(prefix)}\d+__")
+        text = protected_pattern.sub(lambda match: protected[match.group(0)], text)
 
     return NormalizationResult(
         original=original,

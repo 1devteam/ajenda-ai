@@ -81,6 +81,13 @@ _DIRECTORY_PAGE_MARKERS = (
 _GENERIC_INDUSTRY_WORDS = {"company", "companies", "contractor", "contractors", "services", "service"}
 
 
+def _research_observation_side_effect(invocation: ToolInvocation) -> SideEffectClass:
+    """Classify fixture observation separately from governed public access."""
+
+    payload = ResearchObserveContactsInput.model_validate(invocation.input)
+    return SideEffectClass.INTERNAL_READ if payload.local_fixture_only else SideEffectClass.EXTERNAL_READ
+
+
 def _industry_evidence_markers(industry: object) -> tuple[str, ...]:
     """Return bounded page markers for the declared mission industry."""
 
@@ -503,6 +510,7 @@ def web_open_write(invocation: ToolInvocation, context: ActionRuntimeContext) ->
 def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = ResearchObserveContactsInput.model_validate(invocation.input)
     action_name = invocation.action
+    effective_side_effect_class = _research_observation_side_effect(invocation)
     raw_prospects = [item for item in payload.prospects if isinstance(item, dict)]
     candidate_empty_sources = payload.context.get("valid_empty_upstream")
     valid_empty_upstream = (
@@ -1189,7 +1197,9 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         else len(verified_prospect_candidates) >= minimum
     )
     limitations = (
-        ["contacts are extracted from fetched HTML text only", "javascript-only contact widgets are unobserved"]
+        ["results are limited to the supplied local fixture records"]
+        if payload.local_fixture_only
+        else ["contacts are extracted from fetched HTML text only", "javascript-only contact widgets are unobserved"]
         if payload.collect_contacts
         else ["public company identity is verified from fetched HTML text only"]
     )
@@ -1344,8 +1354,14 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         limitations=list(limitations),
         provenance={
             "runtime_path": f"TaskDispatcher -> tool.invoke -> {action_name}",
-            "network_egress_authority": "backend.services.network_egress.NetworkEgressAuthority",
-            "internet_access": "backend.services.internet.page_read",
+            **(
+                {"observation_source": "local_fixture", "internet_access": "none"}
+                if payload.local_fixture_only
+                else {
+                    "network_egress_authority": "backend.services.network_egress.NetworkEgressAuthority",
+                    "internet_access": "backend.services.internet.page_read",
+                }
+            ),
         },
         lineage=EvidenceLineage(
             artifact_evidence_id=f"observe-contacts:{context.task_id}",
@@ -1360,12 +1376,12 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
             ),
             resolution=(EvidenceLineageResolution.KNOWN if evidence_source_urls else EvidenceLineageResolution.UNKNOWN),
         ),
-        side_effect_class=SideEffectClass.EXTERNAL_READ,
+        side_effect_class=effective_side_effect_class,
     )
     return ActionResult(
         action=action_name,
         provider="ajenda_internet",
-        side_effect_class=SideEffectClass.EXTERNAL_READ,
+        side_effect_class=effective_side_effect_class,
         output=output,
         evidence=[evidence],
         records_inspected=[str(page.get("url")) for page in pages if page.get("url")],
@@ -1400,7 +1416,8 @@ def register_web_actions(registry: ActionRegistry) -> None:
             handler=research_verify_public_candidates,
             provider="ajenda_internet",
             input_model=ResearchVerifyPublicCandidatesInput,
-            side_effect_class=SideEffectClass.EXTERNAL_READ,
+            side_effect_class=SideEffectClass.INTERNAL_READ,
+            side_effect_resolver=_research_observation_side_effect,
         )
     )
     registry.register(
@@ -1409,7 +1426,8 @@ def register_web_actions(registry: ActionRegistry) -> None:
             handler=research_observe_contacts,
             provider="ajenda_internet",
             input_model=ResearchObserveContactsInput,
-            side_effect_class=SideEffectClass.EXTERNAL_READ,
+            side_effect_class=SideEffectClass.INTERNAL_READ,
+            side_effect_resolver=_research_observation_side_effect,
         )
     )
     registry.register(

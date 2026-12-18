@@ -311,6 +311,14 @@ def test_worker_dispatch_record_search_persists_real_evidence_no_simulation(
     setup_session = session_factory()
     try:
         setup_session.add(Tenant(id=uuid.UUID(tenant_id), name="E2E Tenant", slug=f"e2e-{tenant_id[:8]}", plan="pro"))
+        setup_session.flush()
+        activate_tenant_session(setup_session, tenant_id)
+        TenantInternalRecordRepository(setup_session).write_record(
+            tenant_id=tenant_id,
+            record_type="account",
+            record_id="e2e-ajenda-account",
+            data={"name": "Ajenda E2E Account", "domain": "ajenda-e2e.example"},
+        )
         mission = Mission(tenant_id=tenant_id, objective="E2E brain mission", status="running")
         setup_session.add(mission)
         setup_session.flush()

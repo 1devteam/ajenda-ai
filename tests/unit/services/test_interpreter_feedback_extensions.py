@@ -445,20 +445,22 @@ def test_new_trace_reason_strings_are_not_clarification_markers():
     )
 
 
-def test_explicit_v14_intent_remains_readable_and_new_results_are_v15():
+def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
     original = context().intent.model_dump(mode="json")
     original["interpreter_version"] = "14"
     assert MissionIntent.model_validate(original).interpreter_version == "14"
-    assert core.interpret_instruction(TEXT).interpreter_version == "15"
+    assert core.interpret_instruction(TEXT).interpreter_version == "44"
 
 
 @pytest.mark.parametrize(
     ("instruction", "expected_digest"),
     [
-        ("Find three roofing companies in Austin.", "0913b47cde2de41f081dfb2e4b53641380fbeb9c2f05cdd88d30448a3d1a9069"),
+        # Local-fixture verification now carries its resolver-backed internal-read envelope.
+        ("Find three roofing companies in Austin.", "f9cf1df3a2d4366887ffcd882e3a1eb9b02392ba00c7421980f5ba996c5bf962"),
         (
             "Assess lead quality for roofing companies in Austin.",
-            "ff96e49abc47c2532f574bc7abf5864a53c92fe19f50c458e0a273c8ed2ba0a2",
+            # Assignment dependency now agrees with the compiler's identity verification edge.
+            "08c95bd8599c8b47656802f9a1b1faab6fc92611d60f2649a7276dfce6b5a5d3",
         ),
         (
             "Review the lead quality glossary in the approved business profile.",
@@ -466,7 +468,8 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v15():
         ),
         (
             "Do not assess lead quality. Research roofing companies in Austin.",
-            "d24a7c0b2ebd1dde0f70f0d38ad569a8dc3cb2eaac820f4e94222759ec2c074b",
+            # Explicit negation now appears in the structured forbidden actions.
+            "b290732f610d1ebee964b210611a43f87b008d970efabf8cecd4ab45d5651e29",
         ),
     ],
 )
@@ -512,7 +515,7 @@ def test_current_fixed_point_is_converged_even_when_attempted():
     with (
         patch.object(core, "_interpret_instruction_pass", return_value=accepted),
         patch.object(loop, "build_semantic_selection", return_value=ctx.semantic_selection),
-        patch.object(loop, "_collect_feedback", return_value=(frozenset({"qualify_prospects"}), ())),
+        patch.object(loop, "_collect_feedback", return_value=(frozenset({"qualify_prospects"}), frozenset(), ())),
     ):
         result = core.interpret_instruction(
             TEXT, semantic_selection=ctx.semantic_selection, spelling_enabled=False, fuzzy_enabled=False
@@ -536,7 +539,7 @@ def test_fixed_point_on_third_attempt_is_not_pass_limit_or_cycle():
     with (
         patch.object(core, "_interpret_instruction_pass", return_value=accepted) as calls,
         patch.object(loop, "build_semantic_selection", side_effect=[changed, changed]),
-        patch.object(loop, "_collect_feedback", return_value=(frozenset({"qualify_prospects"}), ())),
+        patch.object(loop, "_collect_feedback", return_value=(frozenset({"qualify_prospects"}), frozenset(), ())),
     ):
         result = core.interpret_instruction(
             TEXT, semantic_selection=ctx.semantic_selection, spelling_enabled=False, fuzzy_enabled=False
@@ -630,6 +633,7 @@ def test_material_field_partition_covers_the_intent_contract() -> None:
         "unmatched_material_units",
         "contradictions",
         "interpretation_evidence",
+        "temporal_source_overrides",
         "semantic_evidence_omitted_count",
         "coverage_score",
         "minimum_field_confidence",
@@ -712,7 +716,7 @@ def test_invalid_third_pass_preserves_last_valid_intent() -> None:
     def resolve(**kwargs):
         selection = real_resolver(**kwargs)
         if len(accepted) == 2:
-            return selection.model_copy(update={"conflicts": ("New semantic conflict",)})
+            return selection.model_copy(update={"matched_terms": (*selection.matched_terms, "audit lead quality")})
         return selection
 
     with (
@@ -735,9 +739,9 @@ def test_composition_and_snapshot_roundtrip_preserve_actual_version_attribution(
     text = "Find three roofing companies in Austin."
     tenant_id = "cb01-attribution-test"
     record = MissionCompositionService(db=None).compose(tenant_id=tenant_id, instruction=text)
-    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "15"
+    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "44"
     assert record.intent.interpretation_evidence
-    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"15"}
+    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"44"}
     assert get_proposal(tenant_id=tenant_id, proposal_id=record.proposal_id) == record
 
     historical = record.model_dump(mode="json")

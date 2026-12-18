@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
+from backend.db.tenant_session import activate_tenant_session
 from backend.domain.enums import ExecutionTaskState, WorkerLeaseState
 from backend.domain.evidence import EvidenceRecord
 from backend.domain.execution_task import ExecutionTask
@@ -13,6 +14,7 @@ from backend.domain.lineage_record import LineageRecord
 from backend.domain.mission import Mission
 from backend.domain.tenant import Tenant
 from backend.domain.worker_lease import WorkerLease
+from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.worker_runtime_service import WorkerRuntimeService
@@ -36,6 +38,8 @@ def test_worker_executes_tool_invoke_task_and_persists_evidence_shaped_output(
         mission = Mission(tenant_id=tenant_id, objective="Tool mission", status="running")
         setup_session.add(mission)
         setup_session.flush()
+        activate_tenant_session(setup_session, tenant_id)
+        TenantInternalRecordRepository(setup_session).seed_defaults_if_empty(tenant_id=tenant_id)
         task = ExecutionTask(
             tenant_id=tenant_id,
             mission_id=mission.id,

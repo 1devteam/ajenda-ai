@@ -53,7 +53,6 @@ class DurableRecordStore:
         filters: dict[str, Any] | None = None,
         limit: int = 10,
     ) -> list[dict[str, Any]]:
-        self._repo.seed_defaults_if_empty(tenant_id=tenant_id)
         return self._repo.search_records(
             tenant_id=tenant_id,
             record_type=record_type,
@@ -63,7 +62,6 @@ class DurableRecordStore:
         )
 
     def read_record(self, *, tenant_id: str, record_type: str, record_id: str) -> dict[str, Any] | None:
-        self._repo.seed_defaults_if_empty(tenant_id=tenant_id)
         return self._repo.read_record(tenant_id=tenant_id, record_type=record_type, record_id=record_id)
 
     def write_record(

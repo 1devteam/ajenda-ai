@@ -524,6 +524,7 @@ class TestPriceIdToPlan:
 class TestReportMeteredUsage:
     def test_reports_usage_when_customer_and_active_sub_exists(self, billing, db, tenant_with_customer):
         with (
+            patch.object(billing._tenant_repo, "get", return_value=tenant_with_customer),
             patch(_PRICE_MAP_PATCH, return_value=_TEST_PRICE_MAP),
             patch("stripe.Subscription.list") as mock_list,
             patch("stripe.SubscriptionItem") as mock_si,
@@ -540,8 +541,22 @@ class TestReportMeteredUsage:
 
     def test_skips_when_no_customer(self, billing, db, tenant):
         tenant.stripe_customer_id = None
-        billing.report_metered_usage(tenant.id, 10)
+        with (
+            patch.object(billing._tenant_repo, "get", return_value=tenant) as lookup,
+            patch("stripe.Subscription.list") as subscriptions,
+            patch("stripe.SubscriptionItem") as items,
+        ):
+            billing.report_metered_usage(tenant.id, 10)
+        lookup.assert_called_once_with(tenant.id)
+        subscriptions.assert_not_called()
+        items.create_usage_record.assert_not_called()
 
     def test_best_effort_on_stripe_error(self, billing, db, tenant_with_customer):
-        with patch("stripe.Subscription.list", side_effect=stripe.StripeError("boom")):
+        with (
+            patch.object(billing._tenant_repo, "get", return_value=tenant_with_customer),
+            patch("stripe.Subscription.list", side_effect=stripe.StripeError("boom")) as subscriptions,
+        ):
             billing.report_metered_usage(tenant_with_customer.id, 3)
+        subscriptions.assert_called_once_with(
+            customer=tenant_with_customer.stripe_customer_id, status="active", limit=3
+        )
