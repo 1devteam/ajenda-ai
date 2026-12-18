@@ -221,3 +221,14 @@ def test_live_runtime_proof_validates_prometheus_rule_file_and_metrics_path_cont
     assert 'wait_for_http_ok "$PROMETHEUS_BASE_URL/-/ready"' in script
     assert 'wait_for_prometheus_target_up "$PROMETHEUS_JOB_NAME"' in script
     assert 'curl_body "$API_BASE_URL/v1/observability/metrics"' in script
+
+
+def test_operator_mission_proof_runs_with_api_dependencies_and_exports_runtime_evidence() -> None:
+    script = _read(LIVE_RUNTIME_PROOF)
+
+    assert 'RUNTIME_EVIDENCE_CONTAINER_PATH="/tmp/ajenda-runtime-evidence-${COMPOSE_PROJECT_NAME}.json"' in script
+    assert "compose exec -T" in script
+    assert "-e \"AJENDA_OPERATOR_PROOF_API_BASE_URL=http://api:8000\"" in script
+    assert "-e \"AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL=http://frontend:80\"" in script
+    assert "api python /app/deploy/scripts/operator-mission-proof.py" in script
+    assert 'compose cp "api:$RUNTIME_EVIDENCE_CONTAINER_PATH" "$GRAFT_RUNTIME_EVIDENCE"' in script
