@@ -1,13 +1,15 @@
 # Staging Runtime Proof (Compose)
 
-This document defines the staging proof contract for the Docker Compose runtime path. It records required behavior and proof checks, not exploratory terminal history.
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
+
+Use [the release gate](../validation/live-runtime-proof-release-gate.md) to create an isolated stack. The following staging acceptance checklist includes manual checks beyond the automated gate, particularly alert rules and queue drain.
 
 ## Required Conditions
 
 A staging Compose deployment is considered booted only when all of the following are true:
 
 - API container is running and healthy.
-- Worker container is running.
+- Worker and Assurance containers are running and migrations completed successfully.
 - Postgres container is running and healthy.
 - Redis container is running.
 - Prometheus container is running.
@@ -104,8 +106,7 @@ In addition to runtime proof above, the **customer product path** can be validat
 
 ### Prerequisites
 
-- Copy `deploy/compose/.env.staging.example` → `deploy/compose/.env.staging`, edit secrets, then sync to `deploy/compose/.env.prod` (API/worker/migrate load `.env.prod`).
-- Start stack: `docker compose --env-file deploy/compose/.env.prod -f deploy/compose/docker-compose.prod.yml up -d --build`
+- Keep the prepared proof stack running with its separate process credentials. The API must expose verification tokens only in isolated staging.
 - Customer UI on **http://localhost:8080** (nginx proxies `/v1` to API)
 
 ### Automated HTTP proof
