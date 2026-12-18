@@ -1,6 +1,6 @@
 # TGSE S1c-20 advancement: qualification and corrective reconciliation
 
-Status: candidate for draft review, not runtime promotion.
+**Historical qualification record.** The candidate described below was subsequently reconciled and merged in [#762](https://github.com/1devteam/ajenda-ai/pull/762). See the [current evidence and open questions](../PROJECT_STATE_REPORT.md) for post-merge CI and durable learning. The results and outstanding gates below refer to the candidate environment.
 
 ## Foundation and ownership
 
@@ -88,7 +88,7 @@ echo rejection, tenant and supersession integrity, ordered draft equivalence ove
 three reciprocal cycles, and tampered evidence rejection. They raised coverage
 of the newly expanded behavior rather than lowering the repository gate.
 
-## Remaining promotion requirements
+## Promotion requirements at the time of qualification
 
 - Docker was unavailable in the qualification environment: actual database,
   tenant isolation, migration round-trip, real connector/provider and live

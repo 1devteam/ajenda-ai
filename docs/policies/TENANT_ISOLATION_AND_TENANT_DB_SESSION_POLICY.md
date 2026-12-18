@@ -227,7 +227,7 @@ Tenant-specific worker claim/start, recovery, failure compensation and Assurance
 
 ### 8.3 Admin session contract
 
-`get_db_session` provides an explicitly unbound session and must be treated as privileged in application code. It does not itself grant an RLS bypass. `activate_tenant_session()` selects context for one transaction in explicitly authorized control-plane code; the caller must deliberately select scope again after transaction completion. It is never the default choice for tenant-facing request handling. Cross-tenant control-plane mutations such as lease recovery may use `get_db_session` only when they still require a validated tenant/auth envelope and explicit operator/admin authorization.
+`get_db_session` provides an explicitly unbound session and must be treated as privileged in application code. It does not itself grant an RLS bypass. `activate_tenant_session()` selects context for one transaction in explicitly authorized control-plane code; the caller must deliberately select scope again after transaction completion. It is never the default choice for tenant-facing request handling. Cross-tenant control-plane mutations such as lease recovery may use `get_db_session` only when they still require an authenticated actor with an audit tenant and explicit platform authorization.
 
 ---
 
@@ -330,7 +330,7 @@ A worker may not fetch or mutate tenant-owned rows through a globally scoped ses
 | `backend/api/routes/auth.py` | Auth bootstrap — no tenant business data |
 | `backend/api/routes/admin.py` | Explicitly cross-tenant control plane |
 | `backend/api/routes/runtime.py` | Returns global runtime mode, not tenant data |
-| `backend/api/routes/operations.py` recovery route only | Protected cross-tenant lease recovery; requires validated tenant/auth envelope plus operator/admin runtime authorization |
+| `backend/api/routes/operations.py` recovery route only | Protected cross-tenant lease recovery; tenant-header exempt, requires authenticated actor tenant for audit and `platform:operate` |
 
 ---
 
@@ -412,7 +412,7 @@ This policy is considered implemented only when:
 - code review checklists enforce the rule going forward
 
 
-### Connected process-role boundary (security advancement candidate)
+### Connected process-role boundary
 
 `Settings.required_database_role()` derives the required PostgreSQL role from the trusted API, worker, Assurance or migration entry point, not from request data. Staging and production must use their matching role; `AJENDA_REQUIRE_PROCESS_DATABASE_ROLES=true` enables the same checks in an isolated local qualification. Legacy development/test connections are not evidence of restricted authority. The existing primary and vector runtimes verify the connected login/effective identity, role attributes, and absence of direct memberships before handing out sessions. Application roles must not own the database or persistent objects in application schemas or hold persistent creation privileges. Primary startup also requires the single shipped Alembic head. Alembic verifies the connected migration role before it opens the migration transaction. These checks supplement PostgreSQL grants and RLS; they are not substitutes for them.
 
@@ -420,4 +420,4 @@ An administrator selecting a tenant for task approval first passes existing admi
 
 Vector provisioning requires the migration-process marker and the actual relation owner. Table creation and policy installation are one transaction. Runtime readiness is read-only and verifies both canonical tenant policy expressions as well as forced RLS and mapped columns. The process marker itself conveys no privileges.
 
-**Release limitation:** The connected-role checks are implemented in this candidate, but the deployment credential separation, exact table/column ACLs, removal of historical bypass grants, audit RLS, and populated-database upgrade have not yet been qualified. Staging/production with legacy shared credentials will deliberately fail startup. Do not deploy this candidate or relax its checks to make legacy credentials work. Rollback before cutover consists of reverting the candidate source; no operational role or schema has been changed. After cutover a separate approved database recovery procedure is required; weakening RLS is not a routine rollback.
+**Release scope at `fad996a` (2026-12-18).** [Restricted Compose](../deployment/production-env-contract.md) separates process environments. The [main proof](../validation/live-runtime-proof-release-gate.md) exercises fresh provisioning. Verify actual grants, ownership, forced RLS, populated upgrades and recovery on the target before cutover. Legacy shared identities cannot satisfy the startup checks. Retain the approved recovery procedure and isolation controls during rollback.

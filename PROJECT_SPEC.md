@@ -2,6 +2,7 @@
 
 **Version:** 0.1.0  
 **Status:** Active  
+**Last reviewed:** 2026-12-18 against `fad996a`
 **Effective date:** May 23, 2026  
 **Owner:** Obex Blackvault  
 **Repository:** `github.com/1devteam/ajenda-ai`
@@ -44,7 +45,7 @@ Primary mission:
 
 ### Customer product surface (current implementation truth)
 
-**Implemented (customer product — staging-ready):**
+**Implemented (customer product surfaces):**
 
 - self-serve onboarding: `/v1/onboarding/signup`, `/verify-email`, `/resend-verification`, `/promote-bootstrap-key`
 - account self-service: `/v1/account/me`, `/plan`, `/usage`, `/billing`
@@ -54,12 +55,14 @@ Primary mission:
 - deploy: Compose frontend `:8080`, K8s `ajenda-frontend`, GHCR `-frontend` image in release CI
 - proof: `tests/integration/saas/test_paid_customer_loop_real.py`, `deploy/scripts/paid-customer-loop-staging-proof.sh`
 
-**Operator production cutover (configure, not code gaps):**
+**Operator production cutover prerequisites:**
 
 - replace placeholder host `ajenda.example.com` with the real domain in ingress/ConfigMap/`.env.prod`
 - populate live Resend + Stripe (`sk_live_`, `price_` IDs) secrets; startup validation rejects test keys and localhost origins
-- customer billing UI sells **Pro only**; Starter is admin/sales webhook tier
+- customer billing UI sells **Pro only**; the API also accepts Starter
 - Terraform ECS module ships customer frontend with ALB path routing (`infra/modules/ecs/frontend.tf`)
+
+Restricted Compose uses separate process identities. Kubernetes and ECS require further isolation work as described in [the deployment contract](docs/deployment/production-env-contract.md).
 
 Visual architecture: `docs/architecture/SYSTEM_ARCHITECTURE.md`
 
@@ -134,16 +137,13 @@ Forbidden effects: synthetic execution bypassing authoritative runtime contracts
 
 Mission lifecycle contracts are staged and explicit:
 
-1. mission intake (`planned` mission creation + intake envelope)
-2. mission plan (durable plan contract)
-3. task graph (normalized graph contract)
-4. planner-to-graph materialization metadata
-5. runtime admission metadata
-6. readiness/preview checks (read-only)
-7. runtime task materialization (planned tasks only where defined)
-8. worker claim admission
-9. worker start admission
-10. worker run admission (runtime bridge into dispatcher path)
+1. Composition can store a proposal. Confirmation persists mission intake, a plan and graph metadata.
+2. Explicit launch compiles the current graph, performs runtime admission, materializes tasks and requests queue admission.
+3. ExecutionCoordinator records eligible or review-held work. Durable publication follows commit for eligible tasks.
+4. The leased worker owns claim, start and dispatch. Historical POST worker bridge routes return HTTP 410 after permission validation.
+5. The mission lifecycle, runtime evidence and deliverable expose distinct results. Readiness and preview remain read-only.
+
+See the [composed mission map](docs/architecture/COMPOSED_MISSION_IMPLEMENTATION_MAP.md) for the concrete handlers.
 
 All stages must remain bounded; no implicit skipping of queue, lease, dispatcher, or recovery authority.
 
@@ -173,9 +173,9 @@ All stages must remain bounded; no implicit skipping of queue, lease, dispatcher
 
 ---
 
-## 8) GTM self-selling mission scope (future-bound but planned)
+## 8) GTM self-selling mission scope (product goals)
 
-AJENDA-AI is intended to support governed self-selling workflows, including:
+Existing GTM actions cover parts of these workflows. Qualify each end-to-end outcome separately.
 
 - lead discovery and qualification missions
 - outreach and follow-up sequencing missions
@@ -251,7 +251,7 @@ If documents conflict, precedence order is:
 
 ---
 
-## 12) 90-day execution priorities (from remediation plan)
+## 12) Historical 90-day priorities from the remediation plan
 
 1. Bundle 0: canonical spec + ADR index + docs freshness policy
 2. Bundle 1: authority ledger + drift sentinel + operator cues

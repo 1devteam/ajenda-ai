@@ -1,16 +1,19 @@
 # Ajenda AI — Documentation Index
 
-**Last aligned with `main`:** 2026-10-03
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
 
 When docs conflict with code, **code + tests win**. Start with the canonical set below.
 
 ---
 
-## Canonical (always current)
+## Current references
 
 | Document | Purpose |
 |----------|---------|
 | [`architecture/SYSTEM_ARCHITECTURE.md`](architecture/SYSTEM_ARCHITECTURE.md) | **Mermaid flowcharts** + code-aligned system map |
+| [Composed mission map](architecture/COMPOSED_MISSION_IMPLEMENTATION_MAP.md) | Confirm, launch, review, dispatch and acceptance |
+| [TGSE qualification](architecture/tgse-s1c20-qualification.md) | Original candidate evidence and its scope after merge |
+| [Engineering standard](AJENDA_CFC.md) | Contributor responsibilities |
 | [`../PROJECT_SPEC.md`](../PROJECT_SPEC.md) | Canonical specification |
 | [`../README.md`](../README.md) | Repository entry point |
 | [`PROJECT_STATE_REPORT.md`](PROJECT_STATE_REPORT.md) | Current implementation status |
@@ -47,7 +50,7 @@ When docs conflict with code, **code + tests win**. Start with the canonical set
 | [`../ops/runbooks/paid-customer-loop-staging.md`](../ops/runbooks/paid-customer-loop-staging.md) | Paid customer loop staging runbook |
 | [`../deploy/scripts/paid-customer-loop-staging-proof.sh`](../deploy/scripts/paid-customer-loop-staging-proof.sh) | HTTP proof script (signup → account reads) |
 | [`../deploy/compose/.env.prod.example`](../deploy/compose/.env.prod.example) | Compose production env template |
-| [`../deploy/compose/.env.staging.example`](../deploy/compose/.env.staging.example) | Compose staging env template (noop email, exposed token for local proof) |
+| [`../deploy/compose/.env.staging.example`](../deploy/compose/.env.staging.example) | Staging settings reference only. Use the runbook for separate process identities |
 | [`../infra/README.md`](../infra/README.md) | Terraform/AWS infrastructure |
 
 ---
@@ -58,7 +61,7 @@ These documents describe specific contract surfaces. For the full customer produ
 
 | Document | Scope |
 |----------|-------|
-| [`product/TOOL_AND_ABILITY_PHASE_PRIORITIES.md`](product/TOOL_AND_ABILITY_PHASE_PRIORITIES.md) | **Active roadmap** — tools/abilities, gate rollback, informed autonomy |
+| [`product/TOOL_AND_ABILITY_PHASE_PRIORITIES.md`](product/TOOL_AND_ABILITY_PHASE_PRIORITIES.md) | Planning reference — tools/abilities, gate rollback, informed autonomy |
 | [`product/mission-based-ai-core.md`](product/mission-based-ai-core.md) | Mission execution model |
 | [`product/ability-rollout-contract.md`](product/ability-rollout-contract.md) | Ability rollout |
 | [`product/GTM_CAPABILITY_CATALOG.md`](product/GTM_CAPABILITY_CATALOG.md) | GTM actions |

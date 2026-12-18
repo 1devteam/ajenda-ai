@@ -1,50 +1,38 @@
-# Composed Mission Implementation Map
+# Composed mission implementation map
 
-This map is derived from the canonical dependency graph and the implementation entry points. It separates persisted contracts from runtime state changes.
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
+
+A confirmed mission can remain planned until launch. The [mission route](../../backend/api/routes/mission.py) implements that transition in `launch_mission`.
 
 ```mermaid
-flowchart LR
-    U[Operator instruction] --> C[POST /v1/missions/compose\nmission_composition.py]
-    C --> P[(MissionCompositionRecord\nproposal only)]
-    P --> F[POST /v1/missions/proposals/{id}/confirm\nmission_composition.py]
-    F --> M[(Mission intake + plan +\ntask graph metadata)]
-    M --> K[POST /v1/missions/{id}/compile\nmission.py]
-    K --> G[(Server-owned graph\nwith identity/fingerprint)]
-    G --> R[POST /v1/missions/{id}/materialize-graph\nmission.py]
-    R --> A[(Graph materialization\nmetadata)]
-    A --> T[POST /v1/missions/{id}/runtime-task-materialization\nMissionRuntimeTaskMaterializationService]
-    T --> E[(ExecutionTask rows\nplanned)]
-    E --> Q[POST /v1/missions/{id}/runtime-queue-admission\nMissionRuntimeQueueAdmissionService]
-    Q --> D[ExecutionCoordinator.queue_task]
-    D --> W[Worker claim/start/run\nlease owner]
-    W --> O[(Outcome, evidence,\nCRM projection)]
-
-    F -. missing product orchestration edge .-> K
-    K -. missing product orchestration edge .-> R
-    R -. missing product orchestration edge .-> T
+flowchart TD
+    A[Compose] --> B[Proposal]
+    B --> C[Confirm]
+    C --> D[Planned mission]
+    D --> E[Explicit launch]
+    E --> F{Compile ready?}
+    F -->|No| G[422 COMPILE_NOT_READY]
+    F -->|Yes| H[Graph admission]
+    H --> I[Materialize tasks]
+    I --> J[Queue admission]
+    J --> K[Review hold]
+    K -->|Approved| L[Dispatch after commit]
+    J -->|Eligible| L
+    L --> M[Leased worker and dispatcher]
+    M --> N[Evidence and deliverable]
 ```
 
-## Implementation status
+## Trace the transition
 
-| Boundary | Source of truth | Status | Proof surface |
-|---|---|---|---|
-| Compose | `backend/api/routes/mission_composition.py` + composition service | Implemented; read-only proposal | `tests/contract/api/test_mission_composition_routes.py` |
-| Confirm | composition service | Implemented; persists intake/plan/graph, does not queue | same contract test |
-| Compile | `backend/api/routes/mission.py` + `MissionCompositionService.compile_for_mission` | Implemented; explicit server-owned compilation | mission compile contract/integration tests |
-| Graph materialization | `POST /{mission_id}/materialize-graph` | Implemented; metadata only | task-graph runtime boundary contracts |
-| Runtime task materialization | `MissionRuntimeTaskMaterializationService` | Implemented; creates `ExecutionTask` rows | `tests/integration/runtime/test_task_graph_runtime_admission_real.py` |
-| Queue admission | `MissionRuntimeQueueAdmissionService` | Implemented; sole queue authority | `tests/contract/api/test_mission_queue_contract.py` |
-| Worker execution | `TaskDispatcher` / `WorkerRuntimeService` | Implemented; lease-bound | staging/live runtime proof |
-| Confirm-to-runtime orchestration | product/API workflow | **Missing**; confirmed proposals can remain `planned` until the explicit compile/materialize/admit sequence is invoked | observed terminal mission `0d07c0f1-fda9-4584-a816-e7594042ea91` |
+1. `POST /v1/missions/compose` interprets the instruction, evaluates coverage and can save proposal history. Resolve readiness gaps before confirmation.
+2. `POST /v1/missions/proposals/{proposal_id}/confirm` persists mission intake, plan and graph metadata. [MissionCompositionService.confirm](../../backend/services/mission_composition/service.py) returns `runtime_queued=false`.
+3. `POST /v1/missions/{mission_id}/launch` requires `MISSION_MANAGE`, `RUNTIME_OPERATE` and `EXECUTION_QUEUE`. It calls `compile_for_mission(persist=True)`. Recompilation can supersede older materialization and cancel stale planned tasks. A non-ready result stops launch before admission.
+4. Launch calls `admit_mission_graph_to_runtime`, `materialize_mission_runtime_tasks` and `_admit_mission_runtime_queue` in order. Compare `queued_task_ids`, `pending_review_task_ids` and blockers. Review holds must be resolved through the authorized review path.
+5. [ExecutionCoordinator](../../backend/services/execution_coordinator.py) uses [RuntimeQueueDispatchService](../../backend/services/runtime_queue_dispatcher.py) to persist dispatch state. Eligible messages publish after the outer transaction commits. The maintainer retries due dispatches. Check the tenant, task and dispatch generation before diagnosing a missing message.
+6. WorkerLoop and WorkerRuntimeService claim and execute under lease through TaskDispatcher. The old POST claim/start/run bridge handlers return HTTP 410 after permission checks. GET readbacks preserve historical metadata.
 
-## Graph-derived invariants
+## Read the result
 
-- Tenant identity must remain fixed across proposal, mission, graph, task, queue, lease, and evidence records.
-- Compilation and materialization must not grant execution authority or bypass queue admission.
-- Every runtime task must be created from the current graph fingerprint and materialization reference.
-- Queue admission must continue through `ExecutionCoordinator`; worker execution must continue through lease ownership.
-- Clarification-required composition must fail closed and must not materialize or queue tasks.
+Compare `GET /v1/missions/{mission_id}` with its `/lifecycle`, `/runtime-evidence` and `/deliverable` views. Trace the same tenant, mission, graph and tasks. A projection cannot grant execution authority. Verify acceptance and the requested fields independently of task completion.
 
-## Next implementation slice
-
-Add an explicit, idempotent orchestration command/API that invokes compile → graph materialization → runtime task materialization → queue admission, with durable receipts for each boundary and compensation when a downstream boundary fails. Keep the existing endpoints independently callable for review and recovery.
+The [operator proof](../../deploy/scripts/operator-mission-proof.py) exercises the path and checks negative cases. The [release gate](../validation/live-runtime-proof-release-gate.md) explains its limits.

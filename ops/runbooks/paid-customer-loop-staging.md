@@ -1,73 +1,14 @@
 # Paid Customer Loop — Staging Runbook
 
-Prove the stranger-ready product path on Docker Compose before production cutover.
-
-**Prerequisites:** Docker, `docker compose`, curl, Python 3.12+
-
----
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
 
 ## 1. Environment setup
 
-```bash
-cp deploy/compose/.env.staging.example deploy/compose/.env.staging
-```
+Use [local reproduction](../../docs/validation/live-runtime-proof-release-gate.md#local-reproduction) from a fresh checkout. It creates a dedicated project, provisions separate database identities and leaves the proof stack running. Record the printed project name and interpolation path. A shared staging file copied over production configuration would lose the process boundaries.
 
-Compose services load `deploy/compose/.env.prod` for API/worker/migrate runtime env.
-After editing `.env.staging`, sync it:
+## 2. Check the stack
 
-```bash
-cp deploy/compose/.env.staging deploy/compose/.env.prod
-```
-
-Generate Fernet keys and set `POSTGRES_PASSWORD`:
-
-```bash
-python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
-```
-
-Edit `deploy/compose/.env.staging`:
-
-| Variable | Staging value |
-|----------|---------------|
-| `AJENDA_SIGNUP_VERIFY_URL_BASE` | `http://localhost:8080/verify-email` (or your staging host) |
-| `AJENDA_CORS_ALLOWED_ORIGINS` | Same origin as the customer UI |
-| `AJENDA_EMAIL_PROVIDER` | `noop` for scripted proof; `resend` for real email |
-| `AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN` | `true` for local proof; **`false` in production** |
-| `AJENDA_WORKER_TENANT_MODE` | `multi` (required for self-serve signups) |
-
-For real email in staging, switch to Resend:
-
-```env
-AJENDA_EMAIL_PROVIDER=resend
-AJENDA_RESEND_API_KEY=re_...
-AJENDA_EMAIL_FROM=Ajenda <noreply@your-staging-domain.example.com>
-AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN=false
-```
-
----
-
-## 2. Start the stack
-
-```bash
-docker compose \
-  --env-file deploy/compose/.env.prod \
-  -f deploy/compose/docker-compose.prod.yml \
-  up -d --build
-```
-
-| Service | URL |
-|---------|-----|
-| Customer UI | http://localhost:8080 |
-| API (direct) | http://localhost:8000 |
-| Prometheus | http://localhost:9090 |
-
-Wait for API readiness:
-
-```bash
-curl -fsS http://localhost:8000/readiness
-```
-
----
+Check [API readiness](http://localhost:8000/readiness), [customer UI](http://localhost:8080) and [Prometheus](http://localhost:9090). The isolated fixture setup enables verification tokens, logging email and multi-tenant workers. Keep it private. For real staging delivery use a separate configured environment with tokens hidden and an authorized mailbox.
 
 ## 3. Automated HTTP proof
 
@@ -86,18 +27,11 @@ Exit code `0` means the API + frontend proxy path is healthy.
 
 ### Stripe billing proof (plan sync + ability launch)
 
-```bash
-bash deploy/scripts/stripe-staging-bootstrap.sh
-docker compose --env-file deploy/compose/.env.prod -f deploy/compose/docker-compose.prod.yml up -d api --force-recreate
-bash deploy/scripts/stripe-billing-staging-proof.sh
-```
+Use a separate Stripe test environment. The generated operator stack supplies no Stripe prices. `stripe-staging-bootstrap.sh` can create test prices and copy settings into a runtime file. Its default destination conflicts with the separate process configuration. Do not run it against the proof interpolation file or production secrets.
 
-Bootstrap will:
+Configure test-only keys, signing secret and Pro price on the API process and recreate that service using its own Compose project. Set `AJENDA_RUNTIME_ENV_FILE` to the protected test settings file for `stripe-billing-staging-proof.sh`. Verify the test target before invoking the script.
 
-- Generate a local `STRIPE_WEBHOOK_SECRET` for **simulated** webhook proof (no Stripe CLI required)
-- Create Ajenda Pro/Starter test prices when `STRIPE_SECRET_KEY` is a real `sk_test_*` key
-
-The billing proof script verifies:
+The billing proof script checks:
 
 1. Onboarding path (same as above)
 2. Signed `checkout.session.completed` webhook → tenant plan becomes `pro`
@@ -110,7 +44,7 @@ The billing proof script verifies:
 1. Open http://localhost:8080/signup
 2. Create an organization → check inbox (or use dev token link if exposed)
 3. Complete `/verify-email` → `/promote` → `/dashboard`
-4. Run `bash deploy/scripts/stripe-staging-bootstrap.sh` and restart `api` if env changed
+4. Use the separately configured test API described above
 5. Open `/billing` → start Stripe Checkout (requires real `sk_test_*` + `price_*` IDs)
 6. For browser checkout, forward Stripe webhooks with Stripe CLI (see below)
 7. Confirm plan updates on `/dashboard` (should show `pro`)
@@ -119,13 +53,13 @@ The billing proof script verifies:
 ### Stripe CLI webhook forwarding (manual UI checkout)
 
 Simulated webhook proof (`stripe-billing-staging-proof.sh`) does **not** require Stripe CLI.
-Real browser checkout **does** — Stripe must deliver webhooks after payment:
+For a local browser checkout, forward events to the test API with Stripe CLI.
 
 ```bash
 stripe listen --forward-to localhost:8000/v1/billing/webhook/stripe
 ```
 
-Copy the webhook signing secret into `STRIPE_WEBHOOK_SECRET` in `.env.staging`, sync to `.env.prod`, then restart `api`.
+Copy the webhook signing secret into `STRIPE_WEBHOOK_SECRET` in the isolated test API environment and recreate that service.
 
 ---
 
@@ -147,9 +81,4 @@ Before switching production env to Resend + live Stripe:
 
 ## 6. Teardown
 
-```bash
-docker compose \
-  --env-file deploy/compose/.env.prod \
-  -f deploy/compose/docker-compose.prod.yml \
-  down -v
-```
+Use the [project-specific stop command](../../docs/validation/live-runtime-proof-release-gate.md#stopping-the-proof). It preserves volumes. Keep test and production credentials separate.
