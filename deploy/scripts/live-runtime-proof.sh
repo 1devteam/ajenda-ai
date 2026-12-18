@@ -157,11 +157,19 @@ fi
 
 log "running operator mission proof through frontend and public APIs"
 proof_status=0
-PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}." \
-  AJENDA_OPERATOR_PROOF_API_BASE_URL="$API_BASE_URL" \
-  AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL="${AJENDA_PROOF_FRONTEND_BASE_URL:-http://localhost:8080}" \
-  AJENDA_OPERATOR_PROOF_RUNTIME_EVIDENCE_OUTPUT="$GRAFT_RUNTIME_EVIDENCE" \
-  python deploy/scripts/operator-mission-proof.py || proof_status=$?
+RUNTIME_EVIDENCE_CONTAINER_PATH="/tmp/ajenda-runtime-evidence-${COMPOSE_PROJECT_NAME}.json"
+compose exec -T \
+  -e "AJENDA_OPERATOR_PROOF_API_BASE_URL=http://api:8000" \
+  -e "AJENDA_OPERATOR_PROOF_FRONTEND_BASE_URL=http://frontend:80" \
+  -e "AJENDA_OPERATOR_PROOF_INSTRUCTION=${AJENDA_OPERATOR_PROOF_INSTRUCTION:-Find five software development companies in Austin using local fixture data only.}" \
+  -e "AJENDA_OPERATOR_PROOF_EXPECTED_PROSPECT_COUNT=${AJENDA_OPERATOR_PROOF_EXPECTED_PROSPECT_COUNT:-5}" \
+  -e "AJENDA_OPERATOR_PROOF_TIMEOUT_SECONDS=${AJENDA_OPERATOR_PROOF_TIMEOUT_SECONDS:-180}" \
+  -e "AJENDA_OPERATOR_PROOF_POLL_SECONDS=${AJENDA_OPERATOR_PROOF_POLL_SECONDS:-3}" \
+  -e "AJENDA_OPERATOR_PROOF_RUNTIME_EVIDENCE_OUTPUT=$RUNTIME_EVIDENCE_CONTAINER_PATH" \
+  api python /app/deploy/scripts/operator-mission-proof.py || proof_status=$?
+if compose exec -T api test -f "$RUNTIME_EVIDENCE_CONTAINER_PATH"; then
+  compose cp "api:$RUNTIME_EVIDENCE_CONTAINER_PATH" "$GRAFT_RUNTIME_EVIDENCE"
+fi
 
 log "joining static GRAFT impact with runtime mission evidence"
 if [[ -f "$GRAFT_RUNTIME_EVIDENCE" ]]; then
