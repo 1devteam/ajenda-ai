@@ -278,6 +278,14 @@ jobs:
           # GRAFT impact artifact; the default shallow checkout has no parent.
           fetch-depth: 0
 
+      - name: Set up Python 3.12 for the proof client
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install application dependencies for the proof client
+        run: python -m pip install -e .
+
       - name: Prepare restricted prod-like Compose environment
         run: python deploy/scripts/prepare-live-proof.py
 
