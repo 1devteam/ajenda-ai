@@ -15,7 +15,9 @@ from backend.services.mission_composition.structured_planner import (
     parse_planner_json,
     validate_planner_proposal,
 )
-from backend.services.mission_composition.vertical_know_how import REVOPS_V1_KNOW_HOW
+from backend.services.mission_composition.vertical_know_how import (
+    REVOPS_V1_KNOW_HOW, REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
+)
 
 
 def _proposal(**updates: object) -> StructuredPlannerProposal:
@@ -52,6 +54,38 @@ def _proposal(**updates: object) -> StructuredPlannerProposal:
     }
     payload.update(updates)
     return StructuredPlannerProposal.model_validate(payload)
+
+
+@pytest.mark.parametrize("qualified", [False, True])
+def test_crm_binding_uses_mission_contract(qualified: bool) -> None:
+    from backend.services.mission_composition.contracts import MissionIntent
+
+    know_how = REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW
+    producer = "sales.qualify_prospects" if qualified else "research.verify_public_candidates"
+    artifact = "qualified_prospects" if qualified else "verified_prospect_candidates"
+    outcomes = ["research_prospects", "update_crm"]
+    if qualified:
+        outcomes.append("qualify_prospects")
+    intent = MissionIntent(objective="Research and save companies", requested_outcomes=outcomes)
+    proposal = _proposal(
+        know_how_id=know_how.know_how_id,
+        know_how_version=know_how.know_how_version,
+        jobs=(
+            PlannerJobProposal(job_key=producer, reason="Produce requested records."),
+            PlannerJobProposal(job_key="crm.pipeline_maintenance", depends_on=(producer,), reason="Save records."),
+        ),
+        artifact_bindings=(PlannerArtifactBinding(producer_job=producer, output_name=artifact,
+            consumer_job="crm.pipeline_maintenance", input_name=artifact),),
+        review_points=("crm.pipeline_maintenance",),
+    )
+    kwargs = dict(know_how=know_how, expected_material_clause_ids={"c1", "c2"},
+                  connected_integrations={"hubspot"}, intent=intent)
+    validate_planner_proposal(proposal, **kwargs)
+    wrong = "verified_prospect_candidates" if qualified else "qualified_prospects"
+    invalid = proposal.model_copy(update={"artifact_bindings": (proposal.artifact_bindings[0].model_copy(
+        update={"input_name": wrong}),)})
+    with pytest.raises(ValueError, match="unknown consumer input"):
+        validate_planner_proposal(invalid, **kwargs)
 
 
 def test_valid_structured_proposal_is_non_authoritative() -> None:

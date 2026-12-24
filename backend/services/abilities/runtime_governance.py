@@ -19,7 +19,13 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.services.abilities.manifest import AbilityManifest
-from backend.services.tools.schemas import SideEffectClass, ToolInvocation, tool_invocation_sha256
+from backend.services.tools.schemas import (
+    ResearchVerifyPublicCandidatesInput,
+    SideEffectClass,
+    ToolInvocation,
+    WebResearchInput,
+    tool_invocation_sha256,
+)
 
 ABILITY_GOVERNANCE_SCHEMA_VERSION = 1
 
@@ -63,17 +69,45 @@ def manifest_requires_human_approval(
     manifest: AbilityManifest,
     *,
     effective_side_effect_class: SideEffectClass,
+    invocation: ToolInvocation | None = None,
 ) -> bool:
     """Resolve human review from the current manifest and validated action class.
 
-    Resolver output outside the declared envelope fails closed. Static approval
-    remains required for every resolver outcome when the manifest requires it.
+    Keep static review unless a validated invocation isolates public sources.
+    Admission and provider authorization both resolve the current payload.
     """
 
     if (
         manifest.resolver_side_effect_classes
         and effective_side_effect_class not in manifest.resolver_side_effect_classes
     ):
+        return True
+    if (
+        invocation is None
+        or invocation.action != manifest.action_name
+        or invocation.credential_reference is not None
+        or invocation.provider not in (None, manifest.provider)
+        or effective_side_effect_class != SideEffectClass.EXTERNAL_READ
+        or manifest.max_side_effect_class != SideEffectClass.EXTERNAL_READ
+        or manifest.risk_level not in {"low", "medium"}
+        or manifest.required_permissions
+    ):
+        return manifest.approval_required
+    try:
+        if manifest.action_name == "web.research" and manifest.provider == "ajenda_brain":
+            search = WebResearchInput.model_validate(invocation.input, strict=True)
+            if search.public_only and search.include_public_search and not search.local_fixture_only:
+                return False
+        if manifest.action_name == "research.verify_public_candidates" and manifest.provider == "ajenda_internet":
+            verification = ResearchVerifyPublicCandidatesInput.model_validate(invocation.input, strict=True)
+            if (
+                verification.binding_required
+                and not verification.local_fixture_only
+                and verification.context.get("source") == "public_search"
+                and all(row.get("source_scope") == "public_search" for row in verification.prospects)
+            ):
+                return False
+    except ValidationError:
         return True
     return manifest.approval_required
 

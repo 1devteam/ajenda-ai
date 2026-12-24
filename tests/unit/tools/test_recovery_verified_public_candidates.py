@@ -204,3 +204,44 @@ def test_empty_verifier_input_without_producer_evidence_fails_closed() -> None:
             ),
             _context(),
         )
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5])
+def test_verified_fallback_selects_up_to_target(count: int) -> None:
+    """Exercise the actual verifier with varied deterministic public observations."""
+    from dataclasses import replace
+
+    registry = get_default_action_registry(rebuild=True)
+    candidates = []
+    snapshots = {}
+    for index in range(count):
+        company = f"Austin Build Software {index}"
+        domain = f"austinbuild{index}.example"
+        website = f"https://{domain}"
+        candidates.append({**_candidate(), "company": company, "domain": domain, "website": website, "sources": [website]})
+        snapshots[website] = replace(_page(), url=website, title=f"{company} — Software Development Austin",
+                                     text_preview=f"{company} provides software development in Austin Texas.")
+    with patch("backend.services.tools.web_actions.fetch_public_page", side_effect=lambda url_or_domain, **kwargs: snapshots[url_or_domain]):
+        result = registry.invoke(ToolInvocation(action="research.verify_public_candidates", input={
+            "prospects": candidates, "requested_quantity": 3, "minimum_verified_quantity": 0,
+            "collect_contacts": False, "context": {"industry": "software development", "location": "Austin"},
+        }), _context())
+    assert result.output["accept_met"] is True
+    assert result.output["observed_count"] == min(count, 3)
+    assert len(result.output["verified_prospect_candidates"]) == min(count, 3)
+
+
+@pytest.mark.parametrize("coverage,accepted", [("complete", True), ("incomplete", False)])
+def test_verified_fallback_empty_requires_completed_source(coverage: str, accepted: bool) -> None:
+    result = get_default_action_registry(rebuild=True).invoke(
+        ToolInvocation(action="research.verify_public_candidates", input={
+            "prospects": [], "requested_quantity": 3, "minimum_verified_quantity": 0,
+            "binding_required": True, "collect_contacts": False,
+            "context": {"location": "Austin", "source": "public_search", "valid_empty_upstream": [
+                {"classification": "valid_empty", "source_task_id": "discovery",
+                 "source_action": "web.research", "reason": "no matching source records",
+                 "evidence_coverage": coverage}]},
+        }), _context())
+    assert result.output["accept_met"] is accepted
+    assert result.output["verified_prospect_candidates"] == []
+    assert bool(result.output["valid_empty_result"]) is accepted

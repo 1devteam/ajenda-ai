@@ -14,8 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.services.mission_composition.artifact_schemas import (
     ARTIFACT_SCHEMAS_BY_KEY,
     validate_artifact_payload,
+    validate_crm_filtered_collection,
 )
 from backend.services.mission_composition.deliverable_contract import DeliverableFieldKey
+from backend.services.plugins.contracts import company_contacts_observed
 from backend.services.mission_composition.deliverable_projection import DeliverableProjection
 
 FieldCompletionStatus = Literal[
@@ -34,6 +36,8 @@ class MaterializedArtifact(BaseModel):
 
     artifact_key: str = Field(min_length=1, max_length=120)
     payload: Any
+    crm_collection_evidence: dict[str, Any] | None = None
+    verified_result_evidence: dict[str, Any] | None = None
 
 
 class ArtifactValidation(BaseModel):
@@ -108,7 +112,10 @@ def validate_materialized_artifact(artifact: MaterializedArtifact) -> ArtifactVa
             errors=("no typed artifact schema is declared",),
         )
 
-    errors = validate_artifact_payload(schema, artifact.payload)
+    errors = validate_artifact_payload(
+        schema, artifact.payload, crm_collection_evidence=artifact.crm_collection_evidence,
+        verified_result_evidence=artifact.verified_result_evidence,
+    )
     return ArtifactValidation(
         artifact_key=artifact.artifact_key,
         schema_known=True,
@@ -146,8 +153,25 @@ def _typed_field_has_value(*, artifact: MaterializedArtifact, field_key: Deliver
             field.json_path.startswith("$.") and bool(artifact.payload.get(field.json_path[2:].strip()))
             for field in whole
         )
+    if (
+        artifact.artifact_key == "crm_records" and artifact.payload == []
+        and not validate_crm_filtered_collection(artifact.payload, artifact.crm_collection_evidence)
+    ):
+        # A complete predicate result has no matching antecedents. Only
+        # explicitly bound, proven dependent relations are vacuously fulfilled.
+        # The minimum-row check still applies before this field check.
+        proof = artifact.crm_collection_evidence or {}
+        return (
+            field_key in {"company_name", "crm_record_id", "research_source"}
+            or (field_key == "contacts" and proof.get("include_associated_contacts") is True)
+            or (field_key == "missing_information" and bool(proof.get("missing_attribute_fields")))
+        )
     if not isinstance(artifact.payload, list) or not artifact.payload:
         return False
+    if artifact.artifact_key == "crm_records" and field_key == "contacts":
+        # A provider-confirmed empty edge set is affirmative evidence. A
+        # contact list alone (e.g. a legacy company-name search) is not.
+        return all(isinstance(item, dict) and company_contacts_observed(item) for item in artifact.payload)
     for field in matching:
         path_field = _path_field(field.json_path)
         if path_field is None:

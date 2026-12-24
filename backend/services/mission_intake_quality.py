@@ -463,6 +463,14 @@ def _has_scope_signal(text: str) -> bool:
         return True
     if any(char.isdigit() for char in text):
         return True
+    # Calendar review has a concrete temporal source scope in "upcoming".
+    # Reuse affirmative source observation; mentioning calendar as a concept
+    # is not sufficient and this quality signal does not authorize execution.
+    if re.search(r"\bupcoming\b", lowered):
+        from backend.services.mission_composition.interpretation.lexical import source_read_observations
+        if any(row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
+               for row in source_read_observations(text)):
+            return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)
 
 
@@ -478,6 +486,24 @@ def _is_vague_free_text(text: str) -> bool:
     if re.match(r"^(?:do not|don't|never|must not|no)\s+[a-z0-9][a-z0-9' -]*$", normalized):
         return False
     return len(_content_words(text)) < 3
+
+
+def _has_complete_collection_objective(text: str) -> bool:
+    """A fully grounded collection operation carries meaning beyond word count.
+
+    Reuse the existing lexical observation, rather than inventing a second
+    grammar inside intake. Only a whole-objective match can substitute for
+    the length heuristic: an observed subclause cannot excuse other text.
+    The lazy import avoids an intake/composition package initialization cycle.
+    """
+
+    from backend.services.mission_composition.interpretation.lexical import crm_collection_observation
+
+    observation = crm_collection_observation(text)
+    return observation is not None and (
+        _normalize_text(observation.span).casefold()
+        == _normalize_text(text).rstrip(".!").strip().casefold()
+    )
 
 
 def validate_mission_intake_prompt(
@@ -498,6 +524,16 @@ def validate_mission_intake_prompt(
     violations: list[MissionIntakeQualityViolation] = []
     normalized_objective = _normalize_text(objective)
 
+    # Do not ask the interpreter to establish a semantic exception unless a
+    # length heuristic would otherwise reject the objective.
+    short = len(normalized_objective) < _OBJECTIVE_MIN_CHARS
+    few_words = len(_content_words(normalized_objective)) < _OBJECTIVE_MIN_CONTENT_WORDS
+    complete_collection = (
+        (short or few_words)
+        and not _is_placeholder_objective(normalized_objective)
+        and _has_complete_collection_objective(normalized_objective)
+    )
+
     if _is_placeholder_objective(normalized_objective):
         violations.append(
             MissionIntakeQualityViolation(
@@ -506,7 +542,7 @@ def validate_mission_intake_prompt(
                 reason="Objective reads like a placeholder or test prompt, not a concrete executable objective.",
             )
         )
-    elif len(normalized_objective) < _OBJECTIVE_MIN_CHARS:
+    elif short and not complete_collection:
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",
@@ -524,7 +560,7 @@ def validate_mission_intake_prompt(
                 reason="Objective must state what should be accomplished, not only ask an open question.",
             )
         )
-    elif len(_content_words(normalized_objective)) < _OBJECTIVE_MIN_CONTENT_WORDS:
+    elif few_words and not complete_collection:
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",

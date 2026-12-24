@@ -182,7 +182,10 @@ def _map_error(exc: MissionCompositionError) -> HTTPException:
         status = 402
     elif exc.code in {"INTAKE_QUALITY", "NO_RUNTIME_ACTIONS", "PROPOSAL_NOT_READY"}:
         status = 422
-    return HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message})
+    detail: dict[str, Any] = {"code": exc.code, "message": exc.message}
+    if exc.violations is not None:
+        detail["violations"] = exc.violations
+    return HTTPException(status_code=status, detail=detail)
 
 
 @router.get("/proposals/{proposal_id}/shadow-preview", response_model=ShadowPreviewResponse)

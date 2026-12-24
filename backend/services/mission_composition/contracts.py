@@ -20,7 +20,7 @@ from backend.services.ontology.algorithms import AlgorithmResult, validate_compo
 
 COMPOSITION_SCHEMA_VERSION = 8
 JOB_CATALOG_VERSION = "12"
-INTERPRETER_VERSION = "44"
+INTERPRETER_VERSION = "45"
 MODERN_DELIVERABLE_INTERPRETER_VERSIONS = frozenset(
     {
         "16",
@@ -50,6 +50,7 @@ MODERN_DELIVERABLE_INTERPRETER_VERSIONS = frozenset(
         "42",
         "43",
         "44",
+        "45",
     }
 )
 _UNATTRIBUTED_INTERPRETER_VERSION = "unattributed"
@@ -688,6 +689,7 @@ class MissionIntent(BaseModel):
                     "42",
                     "43",
                     "44",
+                    "45",
                 },
                 refined=self.interpreter_version
                 in {
@@ -715,8 +717,10 @@ class MissionIntent(BaseModel):
                     "42",
                     "43",
                     "44",
+                    "45",
                 },
-                bounded=self.interpreter_version == "44",
+                bounded=self.interpreter_version in {"44", "45"},
+                conditional_references=self.interpreter_version == "45",
                 strict=self.interpreter_version
                 in {
                     "20",
@@ -742,6 +746,7 @@ class MissionIntent(BaseModel):
                     "42",
                     "43",
                     "44",
+                    "45",
                 },
             )
             if self.raw_instruction.strip()
@@ -753,6 +758,84 @@ class MissionIntent(BaseModel):
         if derived is None or self.deliverable_request != derived:
             raise ValueError("deliverable_request must be derived from raw_instruction")
         return self
+
+    @property
+    def verified_result_target(self) -> int | None:
+        """Qualified interpretation binding to the existing identity-only verification lane.
+
+        The requested quantity stays the target/cap. A resolved shortfall
+        fallback permits a lower terminal count, but never grants execution.
+        Historical records without source-linked predicate evidence abstain.
+        """
+        from backend.services.mission_composition.interpretation.lexical import (
+            CARDINAL_WORDS, conditional_predicate_evidence, verified_result_selection,
+            operational_positive_spans,
+        )
+
+        if (
+            self.interpreter_version != "45"
+            or self.requested_outcomes != ["research_prospects"]
+            or self.quantity_provenance != "explicit"
+            or self.requested_quantity is None or self.requested_quantity > 20
+            or set(self.context_requirements) != {"conditional_operation_scope"}
+            or self.deliverable_request is not None or self.qualification_quantity is not None
+            or self.ambiguity or self.contradictions or self.unsupported_outcomes
+            or self.unmatched_material_clauses or self.unmatched_material_units
+            or not self.interpretation_ready or self.semantic_evidence_omitted_count
+            or len(self.target_entities) != 1
+        ):
+            return None
+        target = self.target_entities[0]
+        if (
+            target.type != "company" or target.provenance != "explicit"
+            or not target.industry or not target.location
+            or target.attributes or target.name or target.domain or target.email or target.url
+            or target.radius_km is not None
+        ):
+            return None
+        text = self.normalized_instruction
+        selection = verified_result_selection(text)
+        if selection is None or selection.subject_type != "company" or selection.threshold != self.requested_quantity:
+            return None
+        evidence = {
+            e.field_path: (e.normalized_value, e.source_text) for e in self.interpretation_evidence
+            if e.rule_id == "lexical.conditional_predicate"
+        }
+        if not evidence or evidence != conditional_predicate_evidence(text):
+            return None
+        if evidence.get("conditional_relations.0.evidence_state", ("", None))[0] != "verified":
+            return None
+        # The terminal binding must not reinterpret a different population or
+        # swallow another positive action outside the result selection.
+        if set(operational_positive_spans(text)) != {
+            selection.antecedent_span, selection.occurrence.observation.consequent
+        }:
+            return None
+        # Use the explicit population count from its own span, not the threshold.
+        match = re.match(r"^(?:please\s+)?(?:find|research|identify|discover|locate|search for)\s+(\w+)\s+", selection.antecedent_span, re.I)
+        if match is None:
+            return None
+        token = match[1].casefold()
+        count = int(token) if token.isdigit() and len(token) <= 2 else CARDINAL_WORDS.get(token)
+        if count != self.requested_quantity:
+            return None
+        scope = f"{target.industry} companies in {target.location}"
+        # Refuse population qualifiers that the typed market lookup cannot
+        # express, even if the location extractor included them in its string.
+        if re.search(r"\b(?:excluding|except|without|not|unless|only|within|near|with|or|but|having|that|whose)\b",
+                     f"{target.industry} {target.location}", re.I):
+            return None
+        if not re.fullmatch(
+            re.escape(scope)
+            + r"(?:,?\s+using\s+(?:public web research|publicly available information))?",
+            selection.antecedent_span[match.end():], re.I,
+        ):
+            return None
+        try:
+            self.check_relationship_source_evidence()
+        except ValueError:
+            return None
+        return self.requested_quantity
 
     @model_validator(mode="after")
     def validate_relationship_source_evidence(self) -> MissionIntent:
@@ -775,12 +858,30 @@ class MissionIntent(BaseModel):
             "42",
             "43",
             "44",
+            "45",
         }:
             if self.temporal_source_overrides:
                 raise ValueError("learned temporal source records require the supported interpretation contract")
             return self
-        if self.temporal_source_overrides and self.interpreter_version not in {"43", "44"}:
+        if self.temporal_source_overrides and self.interpreter_version not in {"43", "44", "45"}:
             raise ValueError("learned temporal source records require the supported interpretation contract")
+        predicate_entries = [e for e in self.interpretation_evidence if e.rule_id == "lexical.conditional_predicate"]
+        if predicate_entries or self.interpreter_version == "45":
+            from backend.services.mission_composition.interpretation.lexical import conditional_predicate_evidence
+            from backend.services.mission_composition.interpretation.normalize import normalize_instruction_text
+
+            actual = {e.field_path: (e.normalized_value, e.source_text) for e in predicate_entries}
+            if (
+                (bool(predicate_entries) and "conditional_operation_scope" not in self.context_requirements)
+                or any(e.interpreter_version != "45" or e.source != ("explicit" if e.source_text is not None else "inferred_deterministic") for e in predicate_entries)
+                or len(actual) != len(predicate_entries)
+                or actual != conditional_predicate_evidence(self.normalized_instruction)
+                or bool(predicate_entries) and self.normalized_instruction not in {
+                    normalize_instruction_text(self.raw_instruction, spelling_enabled=enabled).normalized
+                    for enabled in (False, True)
+                }
+            ):
+                raise ValueError("conditional predicate evidence must match the source occurrence")
         entries = [
             entry
             for entry in self.interpretation_evidence
@@ -801,13 +902,13 @@ class MissionIntent(BaseModel):
         expected = temporal_evidence_values(
             self.normalized_instruction,
             extended=self.interpreter_version
-            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
+            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
             identities=self.interpreter_version
-            in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
-            ordinal_bindable=self.interpreter_version in {"33", "35", "36", "38", "39", "40", "41", "42", "43", "44"},
-            grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44"},
-            constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44"},
-            scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44"},
+            in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+            ordinal_bindable=self.interpreter_version in {"33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+            grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+            constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44", "45"},
+            scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44", "45"},
             learned_terms=terms,
         )
         quote_entries = (
@@ -817,11 +918,11 @@ class MissionIntent(BaseModel):
                 if entry.field_path.startswith("quoted_relations.") or entry.rule_id == "lexical.quoted_literal"
             ]
             if self.interpreter_version
-            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}
+            in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}
             else []
         )
         quote_expected = {}
-        if self.interpreter_version in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+        if self.interpreter_version in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}:
             from backend.services.mission_composition.interpretation.lexical import quoted_evidence_values
 
             quote_expected = quoted_evidence_values(self.normalized_instruction)
@@ -829,7 +930,7 @@ class MissionIntent(BaseModel):
                 path.endswith(".closed") and value[0] == "false" for path, value in quote_expected.items()
             ):
                 raise ValueError("quotation uncertainty must match source evidence")
-        if self.interpreter_version in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+        if self.interpreter_version in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}:
             from backend.services.mission_composition.interpretation.lexical import event_graph_evidence
 
             graph = [
@@ -844,9 +945,9 @@ class MissionIntent(BaseModel):
                 or observed
                 != event_graph_evidence(
                     self.normalized_instruction,
-                    grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44"},
-                    constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44"},
-                    scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44"},
+                    grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+                    constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44", "45"},
+                    scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44", "45"},
                     learned_terms=terms,
                 )
                 or any(

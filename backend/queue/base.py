@@ -59,6 +59,10 @@ class QueueAdapter(abc.ABC):
         """Cancel only unclaimed pending work; never override an active worker."""
         return QueueOperationResult(ok=False, reason="owner-safe queue cancellation not supported")
 
+    def discard_unowned_processing(self, *, tenant_id: str, task_id: uuid.UUID) -> QueueOperationResult:
+        """Remove processing residue only if no queue owner exists at mutation time."""
+        return QueueOperationResult(ok=False, reason="unowned cleanup unsupported")
+
     @abc.abstractmethod
     def claim_task(self, *, tenant_id: str, worker_id: str) -> QueueMessage | None:
         raise NotImplementedError

@@ -12,8 +12,8 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.services.mission_composition.contracts import MAX_INTERPRETATION_OBJECTIVE, MAX_INTERPRETATION_OBSERVATIONS
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY
+from backend.services.mission_composition.contracts import MAX_INTERPRETATION_OBJECTIVE, MAX_INTERPRETATION_OBSERVATIONS, MissionIntent
+from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
 from backend.services.mission_composition.vertical_know_how import VerticalKnowHowContract
 
 PLANNER_PROPOSAL_SCHEMA_VERSION = 1
@@ -166,6 +166,7 @@ def validate_planner_proposal(
     expected_material_clause_ids: set[str],
     required_job_keys: set[str] | None = None,
     connected_integrations: set[str] | None = None,
+    intent: MissionIntent | None = None,
 ) -> None:
     """Fail closed over provider output; never select actions or mutate state."""
 
@@ -196,11 +197,12 @@ def validate_planner_proposal(
             raise ValueError(f"planner job {job.job_key} cannot depend on itself")
     _assert_job_graph_acyclic(proposal.jobs)
 
+    resolved_jobs = {key: job_for_intent(BUSINESS_JOBS_BY_KEY[key], intent) for key in proposed_jobs}
     for binding in proposal.artifact_bindings:
         if binding.producer_job not in proposed_jobs or binding.consumer_job not in proposed_jobs:
             raise ValueError("planner artifact binding references a job outside the proposal")
-        producer = BUSINESS_JOBS_BY_KEY[binding.producer_job]
-        consumer = BUSINESS_JOBS_BY_KEY[binding.consumer_job]
+        producer = resolved_jobs[binding.producer_job]
+        consumer = resolved_jobs[binding.consumer_job]
         if binding.output_name not in producer.produced_outputs:
             raise ValueError(f"planner artifact binding has unknown producer output: {binding.output_name}")
         if binding.input_name not in consumer.required_inputs:
@@ -208,7 +210,7 @@ def validate_planner_proposal(
 
     connected = connected_integrations or set()
     for job_key in proposed_jobs:
-        business_job = BUSINESS_JOBS_BY_KEY[job_key]
+        business_job = resolved_jobs[job_key]
         if business_job.credential_policy == "required":
             required_connector = _required_connector(job_key)
             if required_connector and required_connector not in connected:

@@ -16,7 +16,11 @@ from backend.services.ontology.evidence_lineage import (
     EvidenceOriginType,
     EvidenceSourceIdentity,
 )
-from backend.services.plugins.crm_client import default_crm_client, is_live_external_crm_result
+from backend.services.mission_composition.interpretation.lexical import valid_company_attribute_fields, valid_company_attribute_filter
+from backend.services.plugins.crm_client import (
+    company_attribute_observations, company_contacts_observed, default_crm_client, is_live_external_crm_result,
+)
+from backend.services.plugins.contracts import company_collection_attribute_scope, partition_company_attribute_matches
 from backend.services.tools.action_registry import ActionDefinition, ActionRegistry
 from backend.services.tools.record_store import RecordStore, record_store_limitations, resolve_record_store
 from backend.services.tools.schemas import (
@@ -88,13 +92,29 @@ def _evidence(
 
 def record_search(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = RecordSearchInput.model_validate(invocation.input)
-    records = _provider(context).search_records(
-        tenant_id=context.tenant_id,
-        record_type=payload.record_type,
-        query=payload.query,
-        filters=payload.filters,
-        limit=payload.limit,
-    )
+    if payload.active_prospects_only:
+        from backend.services.light_crm.schemas import ACTIVE_PROSPECT_LIFECYCLE_STAGES
+        if payload.record_type != "contact" or payload.query or payload.filters or payload.limit > 20:
+            raise ValueError("Existing prospect review requires a bounded active-contact collection")
+        provider = _provider(context)
+        records = []
+        for stage in sorted(ACTIVE_PROSPECT_LIFECYCLE_STAGES):
+            records.extend(provider.search_records(tenant_id=context.tenant_id,record_type="contact",
+                                                  filters={"lifecycle_stage":stage},limit=payload.limit+1))
+            if len(records)>payload.limit:
+                raise ValueError("Stored prospects exceed complete review bound; narrow the requested scope")
+        if not records:
+            raise ValueError("No stored active prospect contacts; no follow-up drafts can be created")
+        if len({str(row.get("id") or "") for row in records}) != len(records) or any(not row.get("id") or not row.get("source") for row in records):
+            raise ValueError("Invalid stored prospect identity or provenance")
+    else:
+        records = _provider(context).search_records(
+            tenant_id=context.tenant_id,
+            record_type=payload.record_type,
+            query=payload.query,
+            filters=payload.filters,
+            limit=payload.limit,
+        )
     inspected = [str(record["id"]) for record in records if "id" in record]
     # Preserve raw rows for auditability and expose a normalized alias for
     # composed qualification/drafting. Tenant-scoped internal rows are already
@@ -106,6 +126,11 @@ def record_search(invocation: ToolInvocation, context: ActionRuntimeContext) -> 
         normalized.setdefault("company", record.get("name") or record.get("title"))
         normalized.setdefault("source", "internal_record")
         normalized.setdefault("identity_status", "verified")
+        if payload.active_prospects_only:
+            normalized["prospect_id"] = str(record["id"])
+            normalized["company"] = record.get("company") or record.get("account_name") or record.get("name")
+            normalized["existing_prospect_observed"] = True
+
         if payload.record_type == "account":
             # Bind observation to tenant-owned CRM relationships rather than
             # inventing contact data or falling back to public discovery.
@@ -125,6 +150,7 @@ def record_search(invocation: ToolInvocation, context: ActionRuntimeContext) -> 
         # Keep ``records`` for existing callers and evidence consumers.
         "crm_records": crm_records,
         "count": len(crm_records),
+        **({"complete_active_prospect_collection":True, "selection_limit":payload.limit} if payload.active_prospects_only else {}),
     }
     summary = f"Found {len(records)} {payload.record_type} record(s)."
     return ActionResult(
@@ -435,6 +461,30 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
     bound_prospects = [dict(item) for item in (context_map.get("prospect_candidates") or []) if isinstance(item, dict)]
     targets = bound_prospects or [dict(payload.lead)]
     require_external_crm = bool(context_map.get("require_external_crm"))
+    exact_name = require_external_crm and context_map.get("crm_match_mode") == "exact_name"
+    bounded = require_external_crm and context_map.get("crm_match_mode") == "bounded_companies"
+    collection = bounded or (require_external_crm and context_map.get("crm_match_mode") == "all_companies")
+    quantity = context_map.get("requested_quantity")
+    if bounded and (type(quantity) is not int or not 1 <= quantity <= 50):
+        raise ValueError("Invalid bounded CRM quantity")
+    if not bounded and quantity is not None:
+        raise ValueError("Unexpected bounded CRM quantity")
+    associated_contacts = context_map.get("include_associated_contacts") is True
+    missing_fields = context_map.get("missing_attribute_fields")
+    if missing_fields is not None and (not collection or not valid_company_attribute_fields(missing_fields)):
+        raise ValueError("CRM missing attributes require a valid bound company collection")
+    predicate = context_map.get("company_attribute_filter")
+    if predicate is not None and (
+        not collection or bounded or not valid_company_attribute_filter(predicate)
+    ):
+        raise ValueError("CRM attribute filter requires a valid bound company collection")
+    attribute_scope = company_collection_attribute_scope(missing_fields, predicate)
+    if associated_contacts and not collection:
+        raise ValueError("Associated contacts require a bound company collection")
+    if collection:
+        if bound_prospects or payload.lead or payload.account_id or payload.contact_id:
+            raise ValueError("Unfiltered CRM collection cannot carry another target scope")
+        targets = [{}]
 
     cred: RuntimeCredentialMaterial | dict[str, Any] | None = context.runtime_credentials.get(
         "sales.research"
@@ -444,6 +494,8 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
     researched_prospects: list[dict[str, Any]] = []
     related_records: list[dict[str, Any]] = []
     crm_matches: list[dict[str, Any]] = []
+    crm_records: list[dict[str, Any]] = []
+    seen_crm_ids: set[str] = set()
     research_notes: list[str] = []
     inspected: list[str] = []
     sources: list[str] = []
@@ -461,9 +513,11 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
             if account:
                 related.append(account)
 
-        if bound_prospects:
-            # Bound prospect identity is authoritative for this job. Never fall back
-            # to the tenant business profile when researching an upstream prospect.
+        if collection:
+            company, domain = "", None
+        elif bound_prospects or require_external_crm:
+            # Explicit external reads and bound research targets both own their
+            # identity. Never replace a missing name or domain with tenant profile data.
             company = str(target.get("company") or target.get("name") or "").strip()
             domain = str(target.get("domain") or "").strip() or None
             if not company and not domain:
@@ -478,14 +532,25 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
                 domain=str(target.get("domain", "") or "") or None,
             )
 
-        search = default_crm_client().search(
-            context=context,
-            company=company,
-            domain=domain or "",
-            credential=cred,
-            invocation=invocation,
-            action_name="sales.research",
-        )
+        if collection:
+            search = default_crm_client().list_companies(
+                context=context, credential=cred, invocation=invocation, action_name="sales.research",
+                **({"requested_quantity": quantity} if bounded else {}),
+                **({"include_associated_contacts": True} if associated_contacts else {}),
+                **({"attribute_fields": attribute_scope} if attribute_scope else {}),
+                **({"association_predicate": predicate} if predicate is not None and associated_contacts else {}),
+            )
+            if (search.selection_complete is not True if bounded else search.collection_complete is not True):
+                raise ValueError(f"HubSpot CRM collection incomplete: {search.error or 'missing completeness evidence'}")
+        else:
+            search = default_crm_client().search(
+                context=context,
+                company=company,
+                domain=domain or "",
+                credential=cred,
+                invocation=invocation,
+                action_name="sales.research",
+            )
         use_external = is_live_external_crm_result(
             source=search.source,
             real=search.real,
@@ -505,6 +570,58 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
                     "refusing Ajenda-brain fallback for explicit CRM read"
                 )
 
+        actual_matches = [item for item in search.results if isinstance(item, dict)]
+        if predicate is not None:
+            if len(actual_matches) != search.count or search.source != "hubspot":
+                raise ValueError("CRM filtered collection scan incomplete")
+            scan_records = actual_matches
+            actual_matches, unknown_ids = partition_company_attribute_matches(
+                scan_records, predicate, observation_scope=attribute_scope,
+            )
+            selected = {str(item["id"]) for item in actual_matches}
+            if any(("contacts" in item or "contact_association" in item) and
+                   (not associated_contacts or str(item["id"]) not in selected) for item in scan_records):
+                raise ValueError("CRM filtered collection contains out-of-scope contact evidence")
+        if use_external:
+            # Normalize only actual provider rows into the existing crm_records
+            # artifact. Retain raw properties and identities for lineage.
+            for item in actual_matches:
+                if associated_contacts and not company_contacts_observed(item):
+                    raise ValueError("CRM associated contact evidence incomplete")
+                properties = item.get("properties")
+                props = properties if isinstance(properties, dict) else {}
+                provider_id = str(item.get("id") or "").strip()
+                observed_name = str(props.get("name") or "").strip()
+                if not provider_id:
+                    continue
+                if exact_name and observed_name.casefold() != company.casefold():
+                    continue
+                if provider_id in seen_crm_ids:
+                    continue
+                seen_crm_ids.add(provider_id)
+                row = {
+                    **item,
+                    "id": provider_id,
+                    "provider_record_id": provider_id,
+                    "source": search.source,
+                    "research_source": search.source,
+                    "research_real": True,
+                    "real": True,
+                    "prospect_id": provider_id,
+                    "identity_status": "verified",
+                    "provider_properties": props,
+                    "company": observed_name or None,
+                    "domain": props.get("domain") or None,
+                    "website": props.get("website") or None,
+                    "product_description": props.get("description") or "No product description was provided by the CRM.",
+                    "research_summary": f"Observed CRM record {provider_id} through the governed adapter.",
+                    "sources": [f"hubspot://companies/{provider_id}"] if search.source == "hubspot" else [],
+                }
+                # CRM absence remains absence; do not synthesize properties.
+                if missing_fields:
+                    observations = company_attribute_observations(item, attribute_scope)
+                    row["missing_information"] = {field: observations[field] for field in missing_fields}
+                crm_records.append(row)
         notes = (
             [f"external CRM plugin search via {search.source} (count={search.count})"]
             if use_external
@@ -515,7 +632,7 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
 
         researched = {
             **target,
-            "crm_matches": search.results,
+            "crm_matches": actual_matches if predicate is not None else search.results,
             "research_notes": notes,
             "research_source": search.source,
             "research_real": True,
@@ -530,7 +647,7 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
         researched_prospects.append(researched)
 
         related_records.extend(related)
-        crm_matches.extend(item for item in search.results if isinstance(item, dict))
+        crm_matches.extend(actual_matches if predicate is not None else [item for item in search.results if isinstance(item, dict)])
         research_notes.extend(notes)
         sources.append(search.source)
         any_external = any_external or use_external
@@ -544,6 +661,9 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
     # synthesized when HubSpot did not return it.
     prospect_candidates: list[dict[str, Any]] = []
     for researched in researched_prospects:
+        if require_external_crm:
+            # A zero-hit response must not become a verified placeholder.
+            continue
         candidate = dict(researched)
         matches = [item for item in (researched.get("crm_matches") or []) if isinstance(item, dict)]
         match = matches[0] if matches else {}
@@ -584,6 +704,9 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
             candidate["contacts"] = [item for item in match["contacts"] if isinstance(item, dict)]
         prospect_candidates.append(candidate)
 
+    if require_external_crm:
+        prospect_candidates = [dict(row) for row in crm_records]
+
     # Existing single-lead callers remain valid while composed runtime nodes
     # consume the canonical prospect_candidates artifact.
     first_target = targets[0] if targets else {}
@@ -592,6 +715,7 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
         "lead": first_target,
         "related_records": related_records,
         "crm_matches": crm_matches,
+        "crm_records": crm_records,
         "research_notes": research_notes,
         "researched_prospects": researched_prospects,
         "prospect_candidates": prospect_candidates,
@@ -600,6 +724,26 @@ def sales_research(invocation: ToolInvocation, context: ActionRuntimeContext) ->
         "source": unique_sources[0] if len(unique_sources) == 1 else "mixed",
         "hybrid_mode": any_external_attempt_failed,
     }
+    if collection:
+        expected_count = len(actual_matches) if predicate is not None else search.count
+        if len(crm_records) != expected_count:
+            raise ValueError("CRM collection normalization lost provider identities")
+        output["crm_collection"] = {"scope":"bounded_companies" if bounded else "all_companies", "complete":search.collection_complete,
+                                    "page_count":search.page_count, "count":len(crm_records)}
+        if bounded:
+            output["crm_collection"].update(requested_quantity=quantity, selection_complete=search.selection_complete)
+        if predicate is not None:
+            output["crm_scan_records"] = scan_records
+            output["crm_collection"].update({
+                "attribute_filter":dict(predicate), "scanned_count":len(scan_records),
+                "unknown_record_ids":unknown_ids, "unknown_count":len(unknown_ids),
+                "result_status":"matches_found" if crm_records else "no_stored_matches",
+            })
+        if associated_contacts:
+            output["crm_collection"]["associated_contacts_complete"] = True
+        if missing_fields:
+            output["crm_collection"]["observed_attribute_fields"] = list(missing_fields)
+            output["crm_collection"]["attribute_observations_complete"] = True
     if any_external_attempt_failed:
         output["external_attempt_failed"] = True
     if any_external and cred is not None:
@@ -1063,6 +1207,40 @@ def sales_draft_followup(invocation: ToolInvocation, context: ActionRuntimeConte
     payload = FollowupDraftInput.model_validate(invocation.input)
     from backend.services.draft_generation import generate_and_persist_draft
 
+    if payload.context.get("existing_prospect_followup") is True:
+        from backend.services.light_crm.schemas import ACTIVE_PROSPECT_LIFECYCLE_STAGES
+        if not payload.prospects or context.session_factory is None:
+            raise ValueError("Existing prospect drafts require bound stored prospect records and durable artifacts")
+        # Validate the whole source collection before generating any draft.
+        targets = []
+        seen = set()
+        for row in payload.prospects:
+            pid=row.get("id")
+            name=row.get("name") or row.get("company")
+            if (not isinstance(pid,str) or not pid or pid in seen or row.get("prospect_id")!=pid
+                    or row.get("existing_prospect_observed") is not True or not row.get("source")
+                    or row.get("lifecycle_stage") not in ACTIVE_PROSPECT_LIFECYCLE_STAGES
+                    or not isinstance(name,str) or not name.strip() or len(name)>160
+                    or any(ch in name for ch in "\r\n")):
+                raise ValueError("Existing prospect row lacks valid scoped identity")
+            seen.add(pid)
+            targets.append((pid,name,row.get("company"),row["source"]))
+        drafts=[]
+        for pid,name,company,source in targets:
+            result=generate_and_persist_draft(context,artifact_type="follow_up",topic=payload.topic,tone=payload.tone,
+                recipient_name=name,extra_context={"existing_prospect_followup":True,"prospect_id":pid,
+                                                   "prospect_company":company,"record_source":source})
+            if not result.get("artifact_id") or not result.get("draft"):
+                raise ValueError("Durable follow-up draft missing")
+            drafts.append({"prospect_id":pid,"company":company,"recipient_name":name,"recipient":None,
+                           "recipient_bound":False,"subject":"Checking in about next steps",
+                           "draft":result["draft"],"artifact_id":result["artifact_id"],
+                           "review_status":"pending","source":source,"history_verified":False})
+        output={"introduction_drafts":drafts,"draft_count":len(drafts),"existing_prospect_followup":True}
+        summary=f"Prepared {len(drafts)} pending-review follow-up drafts for stored prospects; nothing sent."
+        return ActionResult(action=invocation.action,provider="local_sales",side_effect_class=SideEffectClass.NONE,
+                            output=output,evidence=[_evidence(context=context,action=invocation.action,provider="local_sales",
+                            summary=summary,payload=output,side_effect_class=SideEffectClass.NONE)],summary=summary)
     output = generate_and_persist_draft(
         context,
         artifact_type="follow_up",

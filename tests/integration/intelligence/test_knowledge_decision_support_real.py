@@ -234,6 +234,15 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
     )
     first = registry.invoke(invocation, tenant_context)
     replay = registry.invoke(invocation, tenant_context)
+    # Resolve the same source-owned facts without caller-authored assertions.
+    source_input = {**invocation.input, "condition_source_evidence_ids": [str(source_evidence_id)]}
+    source_input["applicability_context"] = {**invocation.input["applicability_context"], "condition_assertions": []}
+    source_result = registry.invoke(ToolInvocation(action="knowledge.inform_decision", input=source_input), tenant_context)
+    assert source_result.output["support"] == first.output["support"]
+    assert source_result.output["decision_result"]["recommendation"] == "discovery"
+    with pytest.raises(ValueError, match="not both"):
+        registry.invoke(ToolInvocation(action="knowledge.inform_decision", input={**invocation.input, "condition_source_evidence_ids": [str(source_evidence_id)]}), tenant_context)
+
     influences = first.output["support"]["influences"]
     supported = [item for item in influences if item["direction"] == "supports"]
     assert [(item["option_id"], item["criterion_id"]) for item in supported] == [("discovery", "conversion")]
@@ -273,7 +282,7 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
         tenant_id=tenant,
         mission_id=mission_id,
         action="knowledge.inform_decision",
-        action_input=invocation.input,
+        action_input=source_input,
         worker_label="knowledge-decision",
     )
     execution_authority = seed_execution_authority(factory=factory, tenant_id=tenant)

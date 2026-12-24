@@ -153,3 +153,16 @@ def test_existing_profile_remains_a_direct_read_source() -> None:
     intent = interpret_instruction(instruction)
     assert "read_business_profile" in intent.requested_outcomes
     assert "research_prospects" not in intent.requested_outcomes
+
+
+@pytest.mark.parametrize("verb", ["Review", "Inspect", "Check"])
+def test_named_profile_object_is_not_general_profile_read(verb: str) -> None:
+    intent = interpret_instruction(f"{verb} the lead quality glossary in the approved business profile.")
+    assert "read_business_profile" not in intent.requested_outcomes
+    assert not intent.interpretation_ready
+
+
+def test_independent_profile_read_is_preserved_with_unresolved_glossary() -> None:
+    intent = interpret_instruction("Review the approved business profile. Inspect the lead quality glossary in the approved business profile.")
+    assert "read_business_profile" in intent.requested_outcomes
+    assert not intent.interpretation_ready

@@ -5,8 +5,12 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
-from backend.services.network_egress import get_default_network_egress_authority
-from backend.services.plugins.contracts import STANDARD_CRM_CONTRACT, CrmContractPaths
+from backend.services.mission_composition.interpretation.lexical import valid_company_attribute_fields
+from backend.services.network_egress import STRUCTURED_API_READ_RESPONSE_LIMIT, get_default_network_egress_authority
+from backend.services.plugins.contracts import (
+    STANDARD_CRM_CONTRACT, CrmContractPaths, company_attribute_observations,
+    company_contacts_observed, partition_company_attribute_matches,
+)
 from backend.services.tools.record_store import resolve_record_store
 from backend.services.tools.schemas import ActionRuntimeContext, RuntimeCredentialMaterial, ToolInvocation
 
@@ -19,6 +23,10 @@ class CrmSearchResult:
     real: bool
     status_code: int | None = None
     error: str | None = None
+    collection_complete: bool | None = None
+    page_count: int = 0
+    selection_complete: bool | None = None
+
 
 
 @dataclass(slots=True)
@@ -175,6 +183,131 @@ class StandardCrmClient:
                 )
 
         return self._internal_search(context=context, company=company, domain=domain)
+
+    def list_companies(
+        self, *, context: ActionRuntimeContext, credential: RuntimeCredentialMaterial | dict[str, Any] | None,
+        invocation: ToolInvocation | None = None, action_name: str = "sales.research",
+        max_records: int = 50, include_associated_contacts: bool = False,
+        attribute_fields: tuple[str, ...] = (),
+        association_predicate: dict[str, str] | None = None,
+        requested_quantity: int | None = None,
+    ) -> CrmSearchResult:
+        """Observe a complete company collection via the existing credential/egress lane.
+
+        The bounded runtime refuses oversized, malformed or partial collections,
+        rather than labeling them as all companies. No internal fallback.
+        """
+        if requested_quantity is not None and (
+            type(requested_quantity) is not int or not 1 <= requested_quantity <= max_records
+            or association_predicate is not None
+        ):
+            raise ValueError("invalid bounded company selection")
+        target = requested_quantity if requested_quantity is not None else max_records
+        if attribute_fields and not valid_company_attribute_fields(attribute_fields):
+            raise ValueError("invalid company attribute observation scope")
+        if association_predicate is not None:
+            # Validate even an entirely empty scan, before any provider calls.
+            partition_company_attribute_matches([], association_predicate, observation_scope=attribute_fields)
+            if not include_associated_contacts or association_predicate["field"] not in attribute_fields:
+                raise ValueError("invalid CRM conditional association scope")
+        hydrate_during_scan = include_associated_contacts and association_predicate is None
+        if not 1 <= max_records <= 100:
+            raise ValueError("invalid collection observation capacity")
+        secret = _credential_secret(credential)
+        if not secret:
+            return CrmSearchResult([], 0, "external_crm", False, error="CRM credential required",
+                                   collection_complete=False)
+        results: list[dict[str, Any]] = []
+        ids: set[str] = set()
+        cursors: set[str] = set()
+        cursor: str | None = None
+        pages = 0
+        status: int | None = None
+        try:
+            trusted = _trusted_hosts(credential, default=("api.crm.example.com",))
+            headers = {"Authorization": f"Bearer {secret}"}
+            if invocation and invocation.idempotency_key:
+                headers["Idempotency-Key"] = invocation.idempotency_key
+            while len(results) < target:
+                page_limit = min(5 if hydrate_during_scan else 25, target - len(results))
+                query = {"scope":"all_companies","limit":str(page_limit)}
+                if hydrate_during_scan:
+                    query["include_associated_contacts"] = "true"
+                if attribute_fields:
+                    query["attribute_fields"] = ",".join(attribute_fields)
+                if cursor is not None:
+                    query["after"] = cursor
+                url = f"{_adapter_base_url(trusted[0])}{self._search_path}?{urlencode(query)}"
+                _dst, response = get_default_network_egress_authority().request(
+                    method="GET", url=url, headers=headers, allowed_hosts=_allowed_adapter_hosts(trusted),
+                    action_name=action_name, timeout_seconds=10.0,
+                    response_text_limit=STRUCTURED_API_READ_RESPONSE_LIMIT,
+                )
+                status = response.status_code
+                pages += 1
+                if not _http_success(status) or response.body_truncated:
+                    raise ValueError(f"CRM collection page invalid or HTTP {status}")
+                payload = json.loads(response.body_text or "{}")
+                rows = payload.get("results")
+                if (payload.get("source") != "hubspot" or payload.get("object_type") != "companies"
+                        or payload.get("collection_page") is not True or not isinstance(rows,list)
+                        or payload.get("count") != len(rows) or len(rows)>page_limit
+                        or "next_cursor" not in payload):
+                    raise ValueError("CRM collection page contract not established")
+                for row in rows:
+                    if not isinstance(row,dict) or not row.get("id"):
+                        raise ValueError("CRM collection page lacks record identity")
+                    rid = str(row["id"])
+                    if rid in ids:
+                        raise ValueError("CRM collection page repeated a record identity")
+                    if hydrate_during_scan and not company_contacts_observed(row):
+                        raise ValueError("CRM company-to-contact association evidence incomplete")
+                    if attribute_fields:
+                        company_attribute_observations(row, attribute_fields)
+                    ids.add(rid)
+                    results.append(row)
+                cursor = payload["next_cursor"]
+                if cursor is None:
+                    if association_predicate is not None:
+                        # Only an exhausted collection can determine the dependent
+                        # read scope. Do not hydrate excluded/unknown companies.
+                        matches, _ = partition_company_attribute_matches(
+                            results, association_predicate, observation_scope=attribute_fields,
+                        )
+                        if any("contacts" in row or "contact_association" in row for row in results):
+                            raise ValueError("Unexpected contact evidence in conditional company scan")
+                        for row in matches:
+                            rid = str(row["id"])
+                            url = (f"{_adapter_base_url(trusted[0])}{self._read_path('company', rid)}"
+                                   "?include_associated_contacts=true")
+                            _dst, relation_response = get_default_network_egress_authority().request(
+                                method="GET", url=url, headers=headers, allowed_hosts=_allowed_adapter_hosts(trusted),
+                                action_name=action_name, timeout_seconds=10.0,
+                                response_text_limit=STRUCTURED_API_READ_RESPONSE_LIMIT,
+                            )
+                            if not _http_success(relation_response.status_code) or relation_response.body_truncated:
+                                raise ValueError("CRM conditional association read incomplete")
+                            relation = json.loads(relation_response.body_text or "{}")
+                            if (relation.get("source") != "hubspot" or relation.get("record_type") != "company"
+                                    or relation.get("hubspot_object_type") != "companies" or relation.get("id") != rid
+                                    or not company_contacts_observed(relation)):
+                                raise ValueError("CRM conditional association identity or evidence invalid")
+                            row.update(contacts=relation["contacts"], contact_association=relation["contact_association"])
+                    return CrmSearchResult(results, len(results), "hubspot", True, status,
+                                           collection_complete=True,page_count=pages,
+                                           selection_complete=(len(results) == requested_quantity
+                                                               if requested_quantity is not None else None))
+                if not isinstance(cursor,str) or not cursor or len(cursor)>256 or cursor in cursors or not rows:
+                    raise ValueError("CRM collection continuation is invalid")
+                cursors.add(cursor)
+                if requested_quantity is not None and len(results) == requested_quantity:
+                    return CrmSearchResult(results, len(results), "hubspot", True, status,
+                                           collection_complete=False, page_count=pages,
+                                           selection_complete=True)
+            raise ValueError("CRM collection exceeds observation capacity; full collection not established")
+        except Exception as exc:
+            return CrmSearchResult(results, len(results), "external_crm", False, status, str(exc),
+                                   collection_complete=False,page_count=pages)
 
     def _internal_search(
         self,

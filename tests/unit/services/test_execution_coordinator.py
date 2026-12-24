@@ -688,6 +688,56 @@ def test_local_fixture_read_still_requires_manifest_approval() -> None:
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
 
 
+def test_public_library_composition_reaches_policy_without_manifest_hold() -> None:
+    """Use actual compiler inputs, without a manual grant or live queue."""
+    from backend.services.mission_composition.service import MissionCompositionService
+
+    tenant_id = str(uuid.uuid4())
+    proposal = MissionCompositionService(db=None).compose(
+        tenant_id=tenant_id,
+        instruction=(
+            "Find one public library in Dallas, Texas. Verify its official website, street address, "
+            "opening hours, and publicly listed services. Return a concise factual report with supporting source URLs."
+        ),
+    )
+    assert proposal.ready_to_start
+    assert set(proposal.allowed_actions) == {
+        "web.research",
+        "research.verify_public_candidates",
+        "research.synthesize_report",
+    }
+    for step in proposal.planned_steps:
+        if step.action_name == "web.research":
+            assert step.tool_input["query"] == "one public library in Dallas, Texas"
+            assert step.tool_input["company"] is None
+            assert step.tool_input["public_only"] is True
+        task = _task(tenant_id=tenant_id)
+        task.metadata_json = {
+            "task_type": "tool.invoke",
+            "tool_invocation": {"action": step.action_name, "input": step.tool_input},
+        }
+        coordinator = _coordinator_with_task(task=task)
+        result = coordinator.queue_task(tenant_id=tenant_id, task_id=task.id)
+        assert result.ok, result.reason
+        coordinator._policy.evaluate_task.assert_called_once_with(task)
+        assert not task.requires_human_review
+
+
+def test_public_search_does_not_exempt_mixed_or_credentialed_work() -> None:
+    for payload, extra in [
+        ({"include_public_search": True}, {}),
+        ({"include_public_search": True, "public_only": True}, {"credential_reference": {"provider": "crm"}}),
+        ({"include_public_search": True, "public_only": True, "local_fixture_only": True}, {}),
+    ]:
+        task = _task(tenant_id=str(uuid.uuid4()))
+        task.metadata_json = {
+            "task_type": "tool.invoke",
+            "tool_invocation": {"action": "web.research", "input": {"query": "Dallas", **payload}},
+            **extra,
+        }
+        assert ExecutionCoordinator._requires_unapproved_ability_review(task)
+
+
 def test_internal_web_research_requires_manifest_review() -> None:
     tenant_id = str(uuid.uuid4())
     task = _task(tenant_id=tenant_id)

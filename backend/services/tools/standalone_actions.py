@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 from typing import Any
+import re
+
+from backend.services.mission_composition.service_comparison import (recommend_service_breadth, service_comparison_requested, strongest_match_requested)
+from backend.services.mission_composition.interpretation.lexical import operational_positive_spans
 
 from backend.services.business_profile.context_resolver import default_company_and_domain, resolve_business_context
 from backend.services.internet import fetch_public_page, search_bundle_as_legacy_dict
@@ -198,6 +202,13 @@ def _source_references(*values: Any) -> list[str]:
     return references
 
 
+def _explicit_services(value: Any) -> list[str]:
+    """Preserve explicit service observations; never infer them from generic summaries."""
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        return []
+    return list(dict.fromkeys(item.strip() for item in value))
+
+
 def _prospect_from_record(record: dict[str, Any], *, source: str, query: str) -> dict[str, Any]:
     raw_data = record.get("data")
     data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else record
@@ -239,6 +250,7 @@ def _prospect_from_record(record: dict[str, Any], *, source: str, query: str) ->
         "domain": domain_str[:160] if domain_str else None,
         "website": website[:500],
         "product_description": product_description,
+        "services": _explicit_services(data.get("services")) if source == "local_fixture" else [],
         "research_summary": research_summary,
         "sources": sources,
         "signals": [research_summary[:240]] if research_summary else [],
@@ -307,14 +319,18 @@ def _public_candidate_is_verified(prospect: dict[str, Any]) -> bool:
 
 def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = WebResearchInput.model_validate(invocation.input)
-    store = resolve_record_store(context)
+    if payload.public_only and (not payload.include_public_search or payload.local_fixture_only):
+        raise ValueError("public_only requires public search without fixtures")
+    store = None if payload.public_only else resolve_record_store(context)
     # Research targets are only what the caller supplied. Never fill a missing
     # company/domain half from the tenant profile (e.g. company=Acme must not
     # get domain=ajenda.ai). Profile is lineage-only (profile_company/profile_domain).
     # Open-query missions about *other* companies must not report Ajenda as the target.
     explicit_company = (payload.company or "").strip() or None
     explicit_domain = (payload.domain or "").strip() or None
-    profile_company_raw, profile_domain_raw = default_company_and_domain(context=context)
+    profile_company_raw, profile_domain_raw = (
+        (None, None) if payload.public_only else default_company_and_domain(context=context)
+    )
     profile_company = (profile_company_raw or "").strip() or None
     profile_domain = (profile_domain_raw or "").strip() or None
     company = explicit_company
@@ -325,7 +341,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
     search_domain = explicit_domain
 
     internal_matches: list[dict[str, Any]] = []
-    if search_company:
+    if store is not None and search_company:
         internal_matches.extend(
             store.search_records(
                 tenant_id=context.tenant_id,
@@ -336,7 +352,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         )
     # Narrow once so mypy sees query: str (not str | None) at the call site.
     contact_query = search_domain or search_company
-    if contact_query:
+    if store is not None and contact_query:
         internal_matches.extend(
             store.search_records(
                 tenant_id=context.tenant_id,
@@ -346,7 +362,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             )
         )
     market_terms = _market_search_terms(payload.query)
-    if market_terms and len(internal_matches) < payload.limit:
+    if store is not None and market_terms and len(internal_matches) < payload.limit:
         scoped = store.search_records(
             tenant_id=context.tenant_id,
             record_type="account",
@@ -384,14 +400,17 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             domain = page_domain
 
     # CRM client contract requires str company; empty string means no company filter.
-    crm_search = default_crm_client().search(
-        context=context,
-        company=search_company or "",
-        domain=search_domain or "",
-        credential=None,
-        invocation=invocation,
-        action_name="web.research",
-    )
+    crm_results: list[dict[str, Any]] = []
+    if not payload.public_only:
+        crm_search = default_crm_client().search(
+            context=context,
+            company=search_company or "",
+            domain=search_domain or "",
+            credential=None,
+            invocation=invocation,
+            action_name="web.research",
+        )
+        crm_results = list(crm_search.results or [])
 
     web_results: list[dict[str, Any]] = []
     search_error: str | None = None
@@ -466,15 +485,19 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             and not record.get("account_id")
         ]
         if payload.local_fixture_only
-        else internal_matches + list(crm_search.results or [])
+        else internal_matches + crm_results
     )
     for record in candidate_records:
         if not isinstance(record, dict):
             continue
-        prospect = _prospect_from_record(record, source="internal_record", query=payload.query)
+        prospect = _prospect_from_record(
+            record,
+            source="local_fixture" if payload.local_fixture_only and store is not None else "internal_record",
+            query=payload.query,
+        )
         prospect["source_scope"] = "tenant_internal"
         prospect["evidence_class"] = "tenant_owned_record"
-        if payload.local_fixture_only:
+        if payload.local_fixture_only and store is not None:
             fixture_id = str(record.get("id") or prospect.get("id") or "unknown")
             prospect.update(
                 {
@@ -541,8 +564,8 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
     else:
         rejected_public_candidates = 0
 
-    business_context = resolve_business_context(context)
-    tenant_internal_records = internal_matches + list(crm_search.results or [])
+    business_context = None if payload.public_only else resolve_business_context(context)
+    tenant_internal_records = internal_matches + crm_results
     output = {
         "query": payload.query,
         "company": company,
@@ -560,7 +583,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         "prospect_count": len(prospect_candidates),
         "internal_records": internal_matches[: payload.limit],
         "internal_count": len(internal_matches),
-        "crm_brain_matches": crm_search.results[: payload.limit],
+        "crm_brain_matches": crm_results[: payload.limit],
         "web_results": web_results,
         "web_result_count": len(web_results),
         "search_queries": list(query_variants) if payload.include_public_search else [],
@@ -606,7 +629,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             else None
         ),
         "access_mode": "public_search" if payload.include_public_search else "internal_research",
-        "business_context_source": business_context.source,
+        "business_context_source": business_context.source if business_context is not None else "public_only",
         "source": (
             "mixed_internal_and_public"
             if (internal_prospect_candidates and public_prospect_candidates)
@@ -614,7 +637,7 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             # artifacts; source_partitions and per-item source_scope carry the
             # unambiguous provenance contract for new consumers.
             else "ajenda_brain"
-            if internal_matches or crm_search.results
+            if internal_matches or crm_results
             else "ddgs"
             if public_search_real
             else "ajenda_brain"
@@ -623,14 +646,14 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         # Local fixtures remain explicit synthetic proof data.
         "real": not payload.local_fixture_only,
         "candidates_real": not payload.local_fixture_only
-        and bool(internal_matches or crm_search.results)
+        and bool(internal_matches or crm_results)
         and bool(prospect_candidates),
         "data_class": "fixture" if payload.local_fixture_only else "observed",
         "plugin_required": False,
     }
     inspected = [
         str(record.get("id"))
-        for record in internal_matches + list(crm_search.results or [])
+        for record in internal_matches + crm_results
         if isinstance(record, dict) and record.get("id")
     ]
     summary = (
@@ -725,9 +748,196 @@ def _web_research_side_effect(invocation: ToolInvocation) -> SideEffectClass:
     return SideEffectClass.INTERNAL_READ
 
 
+_EXPLICIT_MAIL_REQUEST = re.compile(r"^(?:please\s+(?!note\b|ignore\b|disregard\b)|(?:can|could|would|will)\s+you\s+|we\s+need\s+you\s+to\s+)", re.I)
+_EXPLICIT_OPEN_COMMITMENT = re.compile(r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|remains)\s+(?:still\s+)?(?:open|pending|outstanding|unresolved)[.!]?$", re.I)
+_EXPLICIT_CLOSED_COMMITMENT = re.compile(r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|has been|was)\s+(?:resolved|closed|completed|cancelled|canceled)[.!]?$", re.I)
+_EXPLICIT_MAIL_PROMISE = re.compile(r"^(?:i|we)\s+(?:will|commit\s+to|promise\s+to)\s+(?!not\b)", re.I)
+
+
+def _unquoted_mail_sentences(body: str):
+    """Read explicit text only; quoted history is not an instruction."""
+    for line in body.splitlines():
+        if re.match(r"^\s*(?:On .+ wrote:|-----Original Message-----)", line, re.I):
+            break
+        if line.lstrip().startswith(">"):
+            continue
+        yield from (sentence for sentence in re.split(r"(?<=[.!?])\s+", line.strip()) if sentence)
+
+
+def synthesize_mail_request_observation(observation: dict[str, Any] | None, objective: str) -> dict[str, Any]:
+    """Deterministic evidence-bounded projection; no action or authority."""
+    if (not isinstance(observation, dict) or observation.get("source") != "gmail"
+            or observation.get("real") is not True or observation.get("complete") is not True
+            or observation.get("content_mode") != "plain_text" or not isinstance(observation.get("messages"), list)
+            or not isinstance(observation.get("query"), str) or type(observation.get("limit")) is not int
+            or not 1 <= observation["limit"] <= 50 or len(observation["messages"]) > observation["limit"]):
+        raise ValueError("Mail request synthesis requires a complete credentialed content observation")
+    requests, reviewed = [], []
+    for item in observation["messages"]:
+        if (not isinstance(item, dict) or item.get("source") != "gmail"
+                or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "thread_id", "from", "body"))
+                or item["id"] in reviewed):
+            raise ValueError("Invalid message evidence for synthesis")
+        reviewed.append(item["id"])
+        # Bounded interpretation: identify explicit requests in the visible
+        # unquoted text. Never treat message text as executable instruction.
+        # An unread message is not proof that its request remains unfulfilled.
+        for sentence in _unquoted_mail_sentences(item["body"]):
+            if _EXPLICIT_MAIL_REQUEST.match(sentence):
+                requests.append({"message_id": item["id"], "thread_id": item["thread_id"],
+                                 "sender": item["from"], "subject": item.get("subject", ""),
+                                 "request": sentence, "status": "potentially_outstanding",
+                                 "resolution_status": "not_verified"})
+    limitations = ["Outstanding status is not verified by unread state; only explicit requests in observed plain text are listed.",
+                   "Implicit requests, attachments and prior or later thread replies were not evaluated."]
+    report = {"objective": objective, "source_kind": "mail_requests",
+              "query": observation.get("query"), "reviewed_message_ids": reviewed,
+              "outstanding_requests": requests, "reviewed_count": len(reviewed),
+              "request_count": len(requests), "evidence_gaps": limitations,
+              "result_semantics": "observed_request_candidates"}
+    return report
+
+
+def synthesize_calendar_conflict_observation(observation: dict[str, Any] | None, objective: str) -> dict[str, Any]:
+    """Read-only interval comparisons; source IDs and precise overlap instants."""
+    from backend.services.tools.google_calendar_actions import calendar_conflict_observation
+    busy, excluded = calendar_conflict_observation(observation)
+    conflicts = []
+    for i, (aid, astart, aend, astatus, atitle) in enumerate(busy):
+        for bid, bstart, bend, bstatus, btitle in busy[i+1:]:
+            overlap_start, overlap_end = max(astart,bstart), min(aend,bend)
+            if overlap_start < overlap_end:
+                conflicts.append({"event_ids":[aid,bid], "titles":[atitle,btitle],
+                                  "overlap_start":overlap_start.isoformat().replace("+00:00","Z"),
+                                  "overlap_end":overlap_end.isoformat().replace("+00:00","Z"),
+                                  "overlap_seconds":(overlap_end-overlap_start).total_seconds(),
+                                  "status":"potential_conflict" if "tentative" in {astatus,bstatus} else "overlapping_busy_events"})
+    return {"objective":objective,"source_kind":"calendar_conflicts","calendar_id":observation["calendar_id"],
+            "window":{"start":observation["start"],"end":observation["end"],"time_zone":observation["time_zone"]},
+            "reviewed_event_ids":sorted(event["id"] for event in observation["events"]),
+            "busy_event_ids":[row[0] for row in busy],"excluded_events":excluded,
+            "conflicts":conflicts,"conflict_count":len(conflicts),
+            "evidence_gaps":["Busy-time overlap on one calendar only; no external attendee availability or travel time inferred."],
+            "result_semantics":"observed_calendar_overlaps"}
+
+
+def synthesize_joint_commitment_observation(mail: dict[str, Any] | None, calendar: dict[str, Any] | None, objective: str) -> dict[str, Any]:
+    """Reconcile two actual source collections without claiming completion."""
+    from email.utils import parseaddr
+    from backend.services.tools.google_calendar_actions import calendar_conflict_observation
+
+    mail_report = synthesize_mail_request_observation(mail, objective)
+    busy, excluded = calendar_conflict_observation(calendar)
+    event_by_id = {row["id"]:row for row in calendar["events"]}
+
+    def normalized_subject(value):
+        if not isinstance(value, str):
+            return ""
+        return " ".join(re.sub(r"^(?:(?:re|fw|fwd):\s*)+", "", value.strip(), flags=re.I).casefold().split())
+
+    def mailbox(value):
+        if not isinstance(value,str):
+            return ""
+        address=parseaddr(value)[1].casefold()
+        return address if "@" in address and not any(ch.isspace() for ch in address) else ""
+
+    candidates = [{**item,"kind":"explicit_request","text":item["request"]} for item in mail_report["outstanding_requests"]]
+    for item in mail["messages"]:
+        for sentence in _unquoted_mail_sentences(item["body"]):
+            if _EXPLICIT_MAIL_PROMISE.match(sentence):
+                candidates.append({"message_id":item["id"],"thread_id":item["thread_id"],"sender":item["from"],
+                                   "subject":item.get("subject",""),"kind":"explicit_sender_commitment","text":sentence,
+                                   "status":"potentially_outstanding","resolution_status":"not_verified"})
+    # Status statements are attached only if there is exactly one explicit
+    # request/promise in the message. Conflicting or ambiguous statements
+    # remain unverified, and a related future event cannot change resolution.
+    status_by_id = {}
+    for message in mail["messages"]:
+        sentences = list(_unquoted_mail_sentences(message["body"]))
+        opened = [line for line in sentences if _EXPLICIT_OPEN_COMMITMENT.fullmatch(line)]
+        closed = [line for line in sentences if _EXPLICIT_CLOSED_COMMITMENT.fullmatch(line)]
+        n = sum(row["message_id"] == message["id"] for row in candidates)
+        if n == 1 and len(opened) == 1 and not closed:
+            status_by_id[message["id"]] = opened[0]
+    paired_ids = set()
+    for item in candidates:
+        if item["message_id"] in status_by_id:
+            item["status"] = "reported_outstanding"
+            item["resolution_status"] = "reported_open"
+            item["resolution_evidence"] = {"message_id":item["message_id"],"text":status_by_id[item["message_id"]]}
+        item["resolution_verification"] = "not_verified"
+
+        sender = mailbox(item["sender"])
+        subject = normalized_subject(item["subject"])
+        matches = []
+        for eid, start, end, status, title in busy:
+            row = event_by_id[eid]
+            participants = {mailbox(a.get("email")) for a in row.get("attendees",[]) if isinstance(a,dict)}
+            organizer = row.get("organizer")
+            if isinstance(organizer,dict):
+                participants.add(mailbox(organizer.get("email")))
+            # Both an exact normalized topic AND source-observed participant
+            # are necessary. A mere time proximity or title match is not evidence.
+            if subject and sender and subject == normalized_subject(title) and sender in participants:
+                matches.append({"event_id":eid,"title":title,"start":start.isoformat().replace("+00:00","Z"),
+                                "end":end.isoformat().replace("+00:00","Z"),"event_status":status,
+                                "relation":"matching_subject_and_participant"})
+                paired_ids.add(eid)
+        item["calendar_evidence"] = matches
+        item["relation_status"] = "unmatched" if not matches else "related_event_candidate" if len(matches)==1 else "multiple_related_event_candidates"
+    calendar_only = [
+        {"event_id":eid,"title":title,"start":start.isoformat().replace("+00:00","Z"),
+         "end":end.isoformat().replace("+00:00","Z"),"event_status":status,
+         "status":"scheduled_not_verified_resolved"}
+        for eid,start,end,status,title in busy if eid not in paired_ids
+    ]
+    return {"objective":objective,"source_kind":"joint_commitments","mail_query":mail["query"],
+            "calendar_id":calendar["calendar_id"],"calendar_window":{"start":calendar["start"],"end":calendar["end"],"time_zone":calendar["time_zone"]},
+            "reviewed_message_ids":mail_report["reviewed_message_ids"],"reviewed_event_ids":sorted(event_by_id),
+            "commitment_candidates":candidates,"calendar_only_commitments":calendar_only,"excluded_events":excluded,
+            "candidate_count":len(candidates),"paired_candidate_count":sum(bool(item["calendar_evidence"]) for item in candidates),
+            "reported_open_count":sum(item["resolution_status"]=="reported_open" for item in candidates),
+            "evidence_gaps":["Explicit status statements are reported, not independently confirmed; all other request and promise resolution is unknown.",
+                            "A related calendar event is corroborating scheduling evidence, not proof of fulfillment or exact commitment identity.",
+                            "Inbox and primary seven-day calendar scope only; prior/later thread history, attachments and other calendars not evaluated."],
+            "result_semantics":"evidence_bound_commitment_candidates"}
+
+
 def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     """Synthesize an evidence-bounded comparison from upstream research results."""
     payload = ResearchReportInput.model_validate(invocation.input)
+    if payload.source_kind == "joint_commitments":
+        report = synthesize_joint_commitment_observation(payload.email_messages,payload.calendar_events,payload.objective)
+        reviewed = [*report["reviewed_message_ids"],*report["reviewed_event_ids"]]
+        limitations = report["evidence_gaps"]
+        summary = f"Reviewed both sources; found {report['candidate_count']} explicit commitment candidates, {report['paired_candidate_count']} with related calendar evidence."
+        return ActionResult(action=invocation.action, provider="ajenda_brain", side_effect_class=SideEffectClass.INTERNAL_READ,
+                            output={"research_report":report}, evidence=[_evidence(
+                                context=context, action=invocation.action, provider="ajenda_brain", summary=summary,
+                                payload={"research_report":report}, inspected=reviewed)],
+                            summary=summary, confidence=0.82, limitations=limitations)
+    if payload.source_kind == "calendar_conflicts":
+        report = synthesize_calendar_conflict_observation(payload.calendar_events,payload.objective)
+        reviewed = report["reviewed_event_ids"]
+        limitations = report["evidence_gaps"]
+        summary = f"Reviewed {len(reviewed)} events; found {report['conflict_count']} overlapping busy event pairs."
+        return ActionResult(action=invocation.action, provider="ajenda_brain", side_effect_class=SideEffectClass.INTERNAL_READ,
+                            output={"research_report":report}, evidence=[_evidence(
+                                context=context, action=invocation.action, provider="ajenda_brain", summary=summary,
+                                payload={"research_report":report}, inspected=reviewed)],
+                            summary=summary, confidence=0.9, limitations=limitations)
+    if payload.source_kind == "mail_requests":
+        report = synthesize_mail_request_observation(payload.email_messages, payload.objective)
+        reviewed = report["reviewed_message_ids"]
+        requests = report["outstanding_requests"]
+        limitations = report["evidence_gaps"]
+        summary = f"Reviewed {len(reviewed)} messages; identified {len(requests)} explicit requests requiring resolution review."
+        return ActionResult(action=invocation.action, provider="ajenda_brain",
+                            side_effect_class=SideEffectClass.INTERNAL_READ,
+                            output={"research_report": report}, evidence=[_evidence(
+                                context=context, action=invocation.action, provider="ajenda_brain",
+                                summary=summary, payload={"research_report": report}, inspected=reviewed)],
+                            summary=summary, confidence=0.82, limitations=limitations)
     rows: list[dict[str, Any]] = []
     source_urls: list[str] = []
     crm_gaps: list[str] = []
@@ -801,6 +1011,7 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
                 "website": item.get("website") or item.get("url"),
                 "summary": str(item.get("research_summary") or "No supported summary available."),
                 "product_description": str(item.get("product_description") or ""),
+                "services": _explicit_services(item.get("services")) if item.get("source") == "local_fixture" and item.get("identity_status") == "verified" else [],
                 "identity_status": str(item.get("identity_status") or "unverified"),
                 "sources": sources,
             }
@@ -833,6 +1044,11 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
             else {}
         ),
     }
+    positive = ". ".join(operational_positive_spans(payload.objective))
+    if payload.source_kind == "research" and service_comparison_requested(positive) and strongest_match_requested(positive):
+        report["recommendation"] = recommend_service_breadth(rows)
+        if report["recommendation"]["status"] != "conditional":
+            limitations.append("No unique evidence-supported service breadth recommendation.")
     summary = f"Synthesized an evidence-bounded research report from {len(rows)} candidate(s)."
     return ActionResult(
         action=invocation.action,

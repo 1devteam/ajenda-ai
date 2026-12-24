@@ -624,8 +624,41 @@ def report_uses_internal_crm(intent: MissionIntent | None) -> bool:
     )
 
 
+def report_uses_mail_requests(intent: MissionIntent | None) -> bool:
+    return bool(intent and "mail_request_summary" in intent.context_requirements
+                and "read_email" in intent.requested_outcomes
+                and set(intent.requested_outcomes) <= {"read_email", "synthesize_research_report"})
+
+
+def report_uses_calendar_conflicts(intent: MissionIntent | None) -> bool:
+    return bool(intent and "calendar_conflict_summary" in intent.context_requirements
+                and set(intent.requested_outcomes) == {"read_calendar", "synthesize_research_report"})
+
+
+def report_uses_joint_commitments(intent: MissionIntent | None) -> bool:
+    return bool(intent and "joint_commitment_summary" in intent.context_requirements
+                and set(intent.requested_outcomes) == {"read_email","read_calendar","synthesize_research_report"})
+
+
+def draft_uses_existing_prospects(intent: MissionIntent | None) -> bool:
+    return bool(intent and "existing_prospect_followup" in intent.context_requirements
+                and set(intent.requested_outcomes) == {"read_crm", "prepare_outreach"}
+                and intent.send_policy.mode == "forbid")
+
+
 def job_for_intent(job: BusinessJob, intent: MissionIntent | None) -> BusinessJob:
     """Specialize existing report input/dependency contract, not runtime authority."""
+    if job.job_key == "crm.read_records" and draft_uses_existing_prospects(intent):
+        return job.model_copy(update={"display_name":"Read stored active CRM prospect contacts",
+                                     "candidate_actions":("record.search",),"credential_policy":"none"})
+    if job.job_key == "email.prepare_outreach" and draft_uses_existing_prospects(intent):
+        return job.model_copy(update={
+            "display_name":"Draft follow-ups for existing stored prospects",
+            "required_inputs":("crm_records",),
+            "candidate_actions":("sales.draft_followup",),
+            "dependencies":(JobDependency(job_key="crm.read_records", kind="hard"),),
+            "depends_on_jobs":("crm.read_records",),
+        })
     if (
         job.job_key == "email.prepare_outreach"
         and intent is not None
@@ -643,6 +676,38 @@ def job_for_intent(job: BusinessJob, intent: MissionIntent | None) -> BusinessJo
                 "depends_on_jobs": ("email.read_messages",),
             }
         )
+    if (job.job_key == "crm.pipeline_maintenance" and intent is not None
+        and "research_prospects" in intent.requested_outcomes
+        and not ({"internal_crm_source", "hubspot_source"} & set(intent.context_requirements))):
+        qualified = "qualify_prospects" in intent.requested_outcomes
+        producer = "sales.qualify_prospects" if qualified else "research.verify_public_candidates"
+        return job.model_copy(update={
+            "required_inputs": ("qualified_prospects" if qualified else "verified_prospect_candidates",),
+            "dependencies": (JobDependency(job_key=producer, kind="hard"),),
+            "depends_on_jobs": (producer,),
+        })
+    if job.job_key == "research.synthesize_report" and report_uses_joint_commitments(intent):
+        return job.model_copy(update={
+            "display_name": "Reconcile email and calendar commitment evidence",
+            "required_inputs": ("email_messages", "calendar_events"),
+            "dependencies": (JobDependency(job_key="email.read_messages", kind="hard"),
+                             JobDependency(job_key="ops.calendar_briefing", kind="hard")),
+            "depends_on_jobs": ("email.read_messages", "ops.calendar_briefing"),
+        })
+    if job.job_key == "research.synthesize_report" and report_uses_calendar_conflicts(intent):
+        return job.model_copy(update={
+            "display_name": "Summarize scheduling conflicts",
+            "required_inputs": ("calendar_events",),
+            "dependencies": (JobDependency(job_key="ops.calendar_briefing", kind="hard"),),
+            "depends_on_jobs": ("ops.calendar_briefing",),
+        })
+    if job.job_key == "research.synthesize_report" and report_uses_mail_requests(intent):
+        return job.model_copy(update={
+            "display_name": "Summarize outstanding email requests",
+            "required_inputs": ("email_messages",),
+            "dependencies": (JobDependency(job_key="email.read_messages", kind="hard"),),
+            "depends_on_jobs": ("email.read_messages",),
+        })
     if job.job_key == "research.synthesize_report" and report_uses_internal_crm(intent):
         return job.model_copy(
             update={

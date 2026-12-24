@@ -20,7 +20,7 @@ from backend.services.mission_composition.contracts import (
     JobDependency,
     MissionIntent,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent, list_business_jobs
+from backend.services.mission_composition.job_catalog import draft_uses_existing_prospects, BUSINESS_JOBS_BY_KEY, job_for_intent, list_business_jobs
 from backend.services.operating_charter import (
     OperatingCharter,
     OperatingCharterViolation,
@@ -28,7 +28,11 @@ from backend.services.operating_charter import (
     default_operating_charter,
 )
 from backend.services.tools.action_registry import get_default_action_registry
-from backend.services.tools.schemas import SideEffectClass
+from backend.services.tools.schemas import SideEffectClass, ToolInvocation
+from backend.services.tools.side_effect_resolvers import (
+    credential_reference_external_read,
+    credential_reference_external_write,
+)
 
 # Preferred order when multiple candidates are ready.
 _ACTION_PREFERENCE: dict[str, tuple[str, ...]] = {
@@ -320,8 +324,9 @@ def _side_effect_for_action(action_name: str) -> SideEffectClass:
     return definition.side_effect_class
 
 
-def _charter_allows(*, action_name: str, charter: OperatingCharter) -> tuple[bool, str | None]:
-    side_effect = _side_effect_for_action(action_name)
+def _charter_allows(
+    *, action_name: str, charter: OperatingCharter, side_effect: SideEffectClass
+) -> tuple[bool, str | None]:
     try:
         assert_action_allowed(action_name=action_name, side_effect_class=side_effect, charter=charter)
     except OperatingCharterViolation as exc:
@@ -429,19 +434,6 @@ def evaluate_action_candidate(
             side_effect_class=side_effect.value,
         )
 
-    allowed, charter_message = _charter_allows(action_name=action_name, charter=charter)
-    if not allowed:
-        return AbilitySelection(
-            job_key=job.job_key,
-            ability_id=manifest.ability_id,
-            action_name=action_name,
-            selection_status="rejected",
-            selection_reason=charter_message or "Blocked by operating charter.",
-            readiness="charter_blocked",
-            vertical_role=job.vertical_role,
-            side_effect_class=side_effect.value,
-        )
-
     connected, hint, matched_credential_id, matched_credential_type = _connection_status(
         action_name,
         job_key=job.job_key,
@@ -459,6 +451,38 @@ def evaluate_action_candidate(
         or force_hint_connection
         or (require_connection and action_name in {"sales.research", "crm.research"})
     )
+    credential_reference = None
+    if hint and connected and matched_credential_id:
+        credential_reference = {
+            "schema_version": 1,
+            "credential_id": matched_credential_id,
+            "provider": hint["provider"],
+            "credential_type": matched_credential_type or "api_key",
+        }
+
+    # Only credential-dependent resolvers can be evaluated before action inputs
+    # are compiled. Input-dependent resolvers retain their planning default.
+    definition = registry.get(action_name)
+    if definition.side_effect_resolver in (
+        credential_reference_external_read, credential_reference_external_write
+    ):
+        side_effect = definition.side_effect_for(
+            ToolInvocation(action=action_name, credential_reference=credential_reference)
+        )
+
+    allowed, charter_message = _charter_allows(action_name=action_name, charter=charter, side_effect=side_effect)
+    if not allowed:
+        return AbilitySelection(
+            job_key=job.job_key,
+            ability_id=manifest.ability_id,
+            action_name=action_name,
+            selection_status="rejected",
+            selection_reason=charter_message or "Blocked by operating charter.",
+            readiness="charter_blocked",
+            vertical_role=job.vertical_role,
+            side_effect_class=side_effect.value,
+        )
+
     if connection_required and not connected:
         return AbilitySelection(
             job_key=job.job_key,
@@ -472,15 +496,6 @@ def evaluate_action_candidate(
             requires_connection=True,
             connection_provider=(hint["integration"] if hint else None) or "required_connection",
         )
-
-    credential_reference = None
-    if hint and connected and matched_credential_id:
-        credential_reference = {
-            "schema_version": 1,
-            "credential_id": matched_credential_id,
-            "provider": hint["provider"],
-            "credential_type": matched_credential_type or "api_key",
-        }
 
     return AbilitySelection(
         job_key=job.job_key,
@@ -528,6 +543,8 @@ def resolve_jobs(
 
     for job in jobs:
         preference = list(_ACTION_PREFERENCE.get(job.job_key, job.candidate_actions))
+        if job.job_key == "email.prepare_outreach" and draft_uses_existing_prospects(intent):
+            preference = ["sales.draft_followup"]
         internal_crm_source = "internal_crm_source" in {str(item) for item in intent.context_requirements}
         if internal_crm_source and job.job_key == "crm.read_records":
             # Internal CRM review uses Ajenda's local record authority. Never

@@ -516,6 +516,37 @@ return {1, "ok"}
         except Exception as exc:
             return QueueOperationResult(ok=False, reason=f"heartbeat failed: {exc}")
 
+    _DISCARD_UNOWNED_PROCESSING = """
+if redis.call("EXISTS", KEYS[2]) ~= 0 then
+    return {0, "processing payload still owned"}
+end
+for _, raw in ipairs(redis.call("LRANGE", KEYS[1], 0, -1)) do
+    local ok, item = pcall(cjson.decode, raw)
+    if ok and type(item) == "table" and item.task_id == ARGV[1] and item.tenant_id == ARGV[2] then
+        redis.call("LREM", KEYS[1], 1, raw)
+    end
+end
+return {1, "ok"}
+"""
+
+    def discard_unowned_processing(self, *, tenant_id: str, task_id: uuid.UUID) -> QueueOperationResult:
+        """Atomically refuse any live owner and leave pending deliveries untouched."""
+        try:
+            result = self._execute(
+                [
+                    "EVAL",
+                    self._DISCARD_UNOWNED_PROCESSING,
+                    "2",
+                    self._processing_key(tenant_id),
+                    self._lease_key(tenant_id, task_id),
+                    str(task_id),
+                    tenant_id,
+                ]
+            )
+            return self._operation_result(result, "discard unowned processing")
+        except Exception as exc:
+            return QueueOperationResult(ok=False, reason=f"processing cleanup failed: {exc}")
+
     def complete_task(self, *, tenant_id: str, task_id: uuid.UUID, worker_id: str) -> QueueOperationResult:
         try:
             result = self._execute(

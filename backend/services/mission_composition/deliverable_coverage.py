@@ -61,6 +61,7 @@ def reconcile_deliverable_coverage(intent: MissionIntent) -> MissionIntent:
                 "42",
                 "43",
                 "44",
+                "45",
             },
             refined=intent.interpreter_version
             in {
@@ -88,8 +89,10 @@ def reconcile_deliverable_coverage(intent: MissionIntent) -> MissionIntent:
                 "42",
                 "43",
                 "44",
+                "45",
             },
-            bounded=intent.interpreter_version == "44",
+            bounded=intent.interpreter_version in {"44", "45"},
+            conditional_references=intent.interpreter_version == "45",
             strict=intent.interpreter_version
             in {
                 "20",
@@ -115,6 +118,7 @@ def reconcile_deliverable_coverage(intent: MissionIntent) -> MissionIntent:
                 "42",
                 "43",
                 "44",
+                "45",
             },
         )
         if clause_request is None or not clause_request.fully_understood:

@@ -376,13 +376,16 @@ def extract_deliverable_request(
     refined: bool = True,
     strict: bool = True,
     bounded: bool = True,
+    conditional_references: bool = True,
 ) -> DeliverableRequest | None:
     """Extract an explicit RevOps deliverable list without inventing unsupported fields."""
 
     # Contracts are imported by the interpretation package's eager exports.
     # Acquire the existing lexical observation only when extraction is called.
-    from backend.services.mission_composition.interpretation.lexical import partition_clause_polarity
+    from backend.services.mission_composition.interpretation.lexical import partition_clause_polarity, without_verified_result_reference
 
+    if conditional_references and bounded and strict and not legacy:
+        text = without_verified_result_reference(text)
     excluded: list[tuple[DeliverableFieldKey | None, str]] = []
     if legacy:
         match = _LEGACY_DELIVERABLE_SENTENCE.search(text)

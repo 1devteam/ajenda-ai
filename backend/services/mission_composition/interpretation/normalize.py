@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from backend.services.mission_composition.interpretation.lexical import quoted_spans
 from backend.services.mission_composition.interpretation.spelling import (
     SpellingCorrection,
     apply_spelling_candidates,
@@ -31,18 +32,14 @@ def normalize_instruction_text(
 ) -> NormalizationResult:
     """Preserve meaning while applying safe whitespace + optional spelling fixes.
 
-    URLs and emails are protected (not spelling-corrected). Original instruction
-    is always retained by the caller for audit.
+    Quoted literals, URLs and emails are protected (not spelling-corrected).
+    Whitespace and markdown outside literals may be normalized. Original
+    instruction is always retained by the caller for audit.
     """
 
     original = instruction
     text = instruction.strip()
-    text, quote_prefix_count = _MARKDOWN_QUOTE_PREFIX_RE.subn("", text)
-    text = _WS_RE.sub(" ", text)
-
     components: list[str] = ["regex_core", "normalize_whitespace"]
-    if quote_prefix_count:
-        components.append("strip_markdown_quote_prefix")
     protected: dict[str, str] = {}
     # Allocate an unused bounded-length namespace in one scan. Counting
     # occupied numeric namespaces avoids repeated scans of adversarial text.
@@ -54,13 +51,31 @@ def normalize_instruction_text(
             index += 1
         prefix = f"__PROT{index}_"
 
-    def _protect(match: re.Match[str]) -> str:
+    def _protect_value(value: str) -> str:
         token = f"{prefix}{len(protected)}__"
-        protected[token] = match.group(0)
+        protected[token] = value
         return token
 
-    text = _URL_RE.sub(_protect, text)
-    text = _EMAIL_RE.sub(_protect, text)
+    def _protect(match: re.Match[str]) -> str:
+        return _protect_value(match.group(0))
+
+    # Protect original spans before any rewrite. Resolve URLs/emails only in
+    # the unquoted segments so a protection token never nests inside another.
+    parts: list[str] = []
+    start = 0
+    def protect_unquoted(value: str) -> str:
+        return _EMAIL_RE.sub(_protect, _URL_RE.sub(_protect, value))
+
+    for span in quoted_spans(text):
+        parts.append(protect_unquoted(text[start:span.start]))
+        parts.append(_protect_value(span.text))
+        start = span.end
+    parts.append(protect_unquoted(text[start:]))
+    text = "".join(parts)
+    text, quote_prefix_count = _MARKDOWN_QUOTE_PREFIX_RE.subn("", text)
+    text = _WS_RE.sub(" ", text)
+    if quote_prefix_count:
+        components.append("strip_markdown_quote_prefix")
 
     corrections: list[SpellingCorrection] = []
     if spelling_enabled:

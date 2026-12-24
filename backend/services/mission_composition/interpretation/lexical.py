@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from itertools import pairwise
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from backend.services.mission_composition.semantic_lattice.definitions import (
@@ -159,6 +159,37 @@ _QUALIFICATION_PROHIBITION = re.compile(
 )
 
 
+_NEGATIVE_LIST_PREFIX = re.compile(r"^(?:please\s+)?(?:do\s+not|don['\u2019]?t|never)\s+", re.I)
+_LIST_JOIN = re.compile(r"\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+", re.I)
+_RELATED_OPERATION = re.compile(
+    r"(?:(?:save|write|store|add)\s+(?:records?|contacts?|leads?|prospects?|companies)\s+"
+    r"(?:in|to|into)\s+(?:the\s+)?(?:internal\s+)?crm|"
+    r"send\s+(?:messages?|emails?)|contact\s+(?:anyone|them|prospects?|leads?))",
+    re.I,
+)
+
+
+def _qualification_list_scope(clause: str, patterns: tuple[re.Pattern[str], ...]) -> tuple[bool, bool]:
+    """Return presence and complete scope, retaining the original clause as evidence."""
+    prefix = _NEGATIVE_LIST_PREFIX.match(clause)
+    if not prefix:
+        return False, False
+    operations = _LIST_JOIN.split(clause[prefix.end() :])
+    if len(operations) < 2:
+        return False, False
+    last_join = clause[: -len(operations[-1])].rstrip().lower()
+    complete = last_join.endswith((" and", " or", ",and", ",or"))
+    found = False
+    for operation in operations:
+        directive = prefix.group() + operation
+        if any(pattern.match(directive) for pattern in patterns):
+            found = True
+            complete &= any(pattern.fullmatch(directive) for pattern in patterns)
+        elif not _RELATED_OPERATION.fullmatch(operation):
+            complete = False
+    return found, found and complete
+
+
 def qualification_prohibition_observations(
     text: str, terms: tuple[str, ...] = ()
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -168,7 +199,8 @@ def qualification_prohibition_observations(
     Conditional or qualified exclusions cannot justify a global withdrawal.
     """
     masked = directive_text(text)
-    conditional = bool(conditional_observations(text))
+    conditions = iter(match.span() for match, _ in _conditional_matches(text))
+    condition = next(conditions, None)
     standalone: list[str] = []
     unresolved: list[str] = []
     patterns = (
@@ -184,14 +216,18 @@ def qualification_prohibition_observations(
     for left, right, separator in [*boundaries, (len(masked), len(masked), "")]:
         clause = masked[start:left].strip(" ,")
         original = text[start:left].strip(" ,")
+        while condition and condition[1] <= start:
+            condition = next(conditions, None)
+        conditional = condition is not None and condition[0] < left
         start = right
-        if not any(pattern.match(clause) for pattern in patterns):
+        listed, complete_list = _qualification_list_scope(clause, patterns)
+        if not listed and not any(pattern.match(clause) for pattern in patterns):
             continue
         if (
             not conditional
             and "?" not in separator
             and original == clause
-            and any(pattern.fullmatch(clause) for pattern in patterns)
+            and (complete_list or any(pattern.fullmatch(clause) for pattern in patterns))
         ):
             standalone.append(clause)
         else:
@@ -279,6 +315,330 @@ def source_relation_spans(text: str) -> list[tuple[str, str]]:
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class CrmCollectionRelation:
+    """One understood predicate over the collection identity, with exact evidence."""
+    kind: Literal["contact", "missing", "filter"]
+    span: str
+    values: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class CrmCollectionObservation:
+    """A collection identity and composed dependent predicates, not a grant."""
+
+    source: str
+    object_type: str
+    selection: str
+    span: str
+    relations: tuple[CrmCollectionRelation, ...] = ()
+    requested_quantity: int | None = None
+
+    @property
+    def related_object(self) -> str | None:
+        return next((relation.values[0] for relation in self.relations if relation.kind == "contact"), None)
+
+    @property
+    def missing_attribute_fields(self) -> tuple[str, ...]:
+        return tuple(value for relation in self.relations if relation.kind == "missing" for value in relation.values)
+
+    @property
+    def attribute_filter(self) -> tuple[str, str] | None:
+        return next(((relation.values[0], relation.values[1]) for relation in self.relations if relation.kind == "filter"), None)
+
+    def canonical_attributes(self) -> dict[str, Any]:
+        """Project the shared relation slots into the registered entity contract."""
+        attributes: dict[str, Any] = {
+            "connector": self.source, "object_type": self.object_type,
+            "selection": self.selection, "research_mode": "crm_read",
+        }
+        if self.requested_quantity is not None:
+            attributes["requested_quantity"] = self.requested_quantity
+        if self.related_object:
+            attributes["related_object"] = self.related_object
+        if self.missing_attribute_fields:
+            attributes["missing_attribute_fields"] = list(self.missing_attribute_fields)
+        if self.attribute_filter:
+            field, value = self.attribute_filter
+            attributes["company_attribute_filter"] = {
+                "field": field, "operator": "equals", "value": value,
+            }
+        return attributes
+
+    @property
+    def related_span(self) -> str | None:
+        """Compatibility projection for a single dependent relationship."""
+        return self.relations[0].span if len(self.relations) == 1 else None
+
+
+# Company attribute aliases are resolved once; producer/client consume the
+# canonical provider keys, not natural-language labels.
+CRM_COMPANY_ATTRIBUTE_ALIASES = {
+    "name": "name", "names": "name", "company name": "name", "company names": "name",
+    "website": "website", "websites": "website", "web address": "website", "web addresses": "website",
+    "phone": "phone", "phones": "phone", "phone number": "phone", "phone numbers": "phone",
+    "industry": "industry", "industries": "industry", "industry information": "industry",
+    "domain": "domain", "domains": "domain", "description": "description", "descriptions": "description",
+    "city": "city", "cities": "city", "state": "state", "states": "state",
+}
+
+
+def valid_company_attribute_fields(value: object) -> bool:
+    """Validate the canonical read attribute scope before downstream binding."""
+    return (
+        isinstance(value, (tuple, list)) and 0 < len(value) <= len(set(CRM_COMPANY_ATTRIBUTE_ALIASES.values()))
+        and all(isinstance(field, str) and field in CRM_COMPANY_ATTRIBUTE_ALIASES.values() for field in value)
+        and len(set(value)) == len(value)
+    )
+
+
+_CRM_BARE_ATTRIBUTE_VALUE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}")
+
+
+def valid_company_attribute_filter(value: object) -> bool:
+    """Exact stored-property equality with a bounded, losslessly expressible literal."""
+    if not (
+        isinstance(value, dict) and set(value) == {"field", "operator", "value"}
+        and isinstance(value["field"], str) and value["field"] in CRM_COMPANY_ATTRIBUTE_ALIASES.values()
+        and value["operator"] == "equals" and isinstance(value["value"], str)
+    ):
+        return False
+    literal = value["value"]
+    # Permit printable names and property values, including punctuation and
+    # whitespace inside a literal. Keep bounded scope keys and reject values
+    # whose quoting would require an unsupported escape grammar.
+    return (
+        0 < len(literal) <= 120 and len(literal.casefold()) <= 140
+        and literal == literal.strip() and literal.isprintable()
+        and '"' not in literal and chr(92) not in literal
+    )
+
+
+def express_company_attribute_filter(predicate: dict[str, str]) -> str:
+    """Use the same literal and attribute vocabulary for expression and ingestion."""
+    if not valid_company_attribute_filter(predicate):
+        raise ValueError("invalid CRM company attribute predicate")
+    value = predicate["value"]
+    literal = value if _CRM_BARE_ATTRIBUTE_VALUE.fullmatch(value) else f'"{value}"'
+    return f"with {predicate['field']} recorded as {literal}"
+
+
+def express_crm_collection(attributes: dict[str, Any], *, verb: str = "List") -> str | None:
+    """Compose an expression from canonical slots, not the original wording.
+
+    Each relation contributes its own phrase over the same antecedent. No
+    complete sentence per combination, no scope inference, no execution grant.
+    A lexical round trip rejects unsupported or lossy slot combinations.
+    """
+    if verb not in {"List", "Retrieve", "Review"} or not isinstance(attributes, dict):
+        return None
+    base = {"connector": "hubspot", "object_type": "company",
+            "selection": attributes.get("selection"), "research_mode": "crm_read"}
+    if not isinstance(attributes, dict) or any(attributes.get(key) != value for key, value in base.items()):
+        return None
+    if attributes.get("selection") not in {"all", "bounded"}:
+        return None
+    quantity = attributes.get("requested_quantity")
+    if attributes["selection"] == "bounded":
+        if type(quantity) is not int or not 1 <= quantity <= 50 or attributes.get("company_attribute_filter"):
+            return None
+    elif quantity is not None:
+        return None
+    if set(attributes) - set(base) - {"requested_quantity", "related_object", "missing_attribute_fields", "company_attribute_filter"}:
+        return None
+    subject = f"{verb} {quantity if quantity is not None else 'all'} HubSpot companies"
+    if "company_attribute_filter" in attributes:
+        predicate = attributes["company_attribute_filter"]
+        if not valid_company_attribute_filter(predicate):
+            return None
+        subject += " " + express_company_attribute_filter(predicate)
+    phrases = [subject]
+    if "related_object" in attributes:
+        if attributes["related_object"] != "contact":
+            return None
+        phrases.append("retrieve their contacts")
+    if "missing_attribute_fields" in attributes:
+        fields = attributes["missing_attribute_fields"]
+        if not valid_company_attribute_fields(fields):
+            return None
+        phrases.append("identify missing " + ", ".join(fields))
+    rendered = " and ".join(phrases) + "."
+    replay = crm_collection_observation(rendered)
+    return rendered if replay is not None and replay.canonical_attributes() == attributes else None
+
+
+def _company_attribute_filter(dependent: str) -> tuple[str, str] | None:
+    match = re.fullmatch(
+        r"with\s+(?:the\s+)?(?P<field>[a-z ]+?)\s+(?:recorded\s+as|equal\s+to|set\s+to)\s+(?P<value>.+)",
+        dependent, re.I,
+    )
+    if not match:
+        return None
+    field = CRM_COMPANY_ATTRIBUTE_ALIASES.get(match["field"].casefold().strip())
+    literal = match["value"]
+    if not _CRM_BARE_ATTRIBUTE_VALUE.fullmatch(literal):
+        quotes = quoted_spans(literal)
+        if len(quotes) != 1 or not quotes[0].closed or quotes[0].start != 0 or quotes[0].end != len(literal):
+            return None
+        literal = quotes[0].text[1:-1]
+    predicate = {"field":field, "operator":"equals", "value":literal}
+    return (field, literal) if valid_company_attribute_filter(predicate) else None
+
+
+def _missing_company_attributes(dependent: str) -> tuple[str, ...]:
+    """Recognize a missingness predicate over a coordinated attribute list."""
+    match = re.fullmatch(
+        r"(?:identify|check|inspect|report|show|list)\s+(?:(?:which\s+(?:are|have)|their)\s+)?"
+        r"missing\s+(?P<fields>.+)", dependent.strip(), re.I,
+    )
+    if not match:
+        return ()
+    if match["fields"].casefold().strip() == "information":
+        return tuple(dict.fromkeys(CRM_COMPANY_ATTRIBUTE_ALIASES.values()))
+    labels = re.split(r",\s*(?:and\s+)?|\s+and\s+", match["fields"].lower())
+    keys = tuple(CRM_COMPANY_ATTRIBUTE_ALIASES.get(label.strip(), "") for label in labels)
+    return keys if valid_company_attribute_fields(keys) else ()
+
+
+# A coordination boundary is operational only when another supported relation
+# can begin there. "website and phone" remains one attribute expression.
+_CRM_RELATION_BOUNDARY = re.compile(
+    r"(?:\s*,?\s+(?:and(?:\s+then)?|then)\s+|[.;]\s+|,\s*(?:and\s+)?)"
+    r"(?=(?:read|review|inspect|check|list|show|query|find|search|retrieve|pull|identify|report|their|contacts?|the\s+contacts?)\b)",
+    re.I,
+)
+
+
+def _company_contact_reference(dependent: str) -> bool:
+    """Resolve the contact object against a company collection antecedent."""
+    if _NEGATION.search(dependent):
+        return False
+    words = re.findall(r"[^\W_]+", dependent.casefold())
+    if words and _RETRIEVAL.fullmatch(words[0]):
+        words = words[1:]
+    if words[:1] == ["the"]:
+        words = words[1:]
+    return (
+        words in (["their", "associated", "contacts"], ["their", "contacts"],
+                  ["contacts", "associated", "with", "them"])
+        or (
+            len(words) == 5 and words[0] == "contacts" and words[1:3] == ["associated", "with"]
+            and words[3] in {"those", "these"} and words[4] == "companies"
+        )
+    )
+
+
+def crm_collection_observation(text: str) -> CrmCollectionObservation | None:
+    """Compose supported dependent relationships over one explicit collection.
+
+    Every dependent segment must be understood, and its own source span
+    retained. The collection identity is shared; the attribute list and
+    reference relationship do not become independent provider operations.
+    """
+    if not text.rstrip().endswith("?"):
+        view = text.strip().rstrip(".!")
+        quotations = quoted_spans(view)
+        if any(not span.closed for span in quotations):
+            return None
+        # Preserve source offsets and prevent relation separators inside
+        # literals from becoming operational boundaries.
+        masked = list(view)
+        for span in quotations:
+            masked[span.start:span.end] = "x" * (span.end - span.start)
+        directive = "".join(masked)
+        parts = []
+        start = 0
+        for boundary in _CRM_RELATION_BOUNDARY.finditer(directive):
+            parts.append(view[start:boundary.start()])
+            start = boundary.end()
+        parts.append(view[start:])
+        prefix = parts[0].strip()
+        filter_parts = re.split(r"\s+(?=with\s+)", prefix, maxsplit=1, flags=re.I)
+        antecedent = _unfiltered_company_observation(filter_parts[0])
+        if antecedent and antecedent.span.casefold().strip() == filter_parts[0].casefold().strip():
+            relations: list[CrmCollectionRelation] = []
+            if len(filter_parts) == 2:
+                predicate = _company_attribute_filter(filter_parts[1])
+                if predicate is None:
+                    return None
+                relations.append(CrmCollectionRelation("filter", filter_parts[1], predicate))
+            fields: list[str] = []
+            contact = False
+            for part in parts[1:]:
+                dependent = part.strip()
+                if quoted_spans(dependent):
+                    return None
+                if _company_contact_reference(dependent):
+                    if contact:
+                        # Do not silently discard a second relationship.
+                        return None
+                    contact = True
+                    relations.append(CrmCollectionRelation("contact", dependent, ("contact",)))
+                    continue
+                missing = _missing_company_attributes(dependent)
+                if not missing or _NEGATION.search(dependent) or set(missing).intersection(fields):
+                    return None
+                fields.extend(missing)
+                relations.append(CrmCollectionRelation("missing", dependent, missing))
+            if antecedent.requested_quantity is not None and any(r.kind == "filter" for r in relations):
+                return None
+            if fields and not valid_company_attribute_fields(fields):
+                return None
+            if relations:
+                if len(relations) > 1 and re.search(r"\bthen\b", directive, re.I):
+                    return None
+                return replace(antecedent, relations=tuple(relations))
+    # An unresolved literal or relationship must not be reduced to a bare collection.
+    if quoted_spans(text):
+        return None
+    if re.search(r"\b(?:associated|their)\b[^.!?]*\bcontacts?\b|\bcontacts?\b[^.!?]*\bassociated\b", text, re.I):
+        return None
+    if re.search(r"\bmissing\b", text, re.I):
+        return None
+    return _unfiltered_company_observation(text)
+
+
+def _unfiltered_company_observation(text: str) -> CrmCollectionObservation | None:
+    """Identify positive all-company retrieval with no unrepresented filters.
+
+    The same lexical source, retrieval verb and polarity owners are used.
+    The small neutral vocabulary only accounts for unfiltered collection
+    scope. Any filter, competing object or output requirement remains outside
+    this observation and must not silently broaden the provider query.
+    """
+    observed = []
+    for span in operational_positive_spans(text):
+        bounded = re.fullmatch(r"(?:read|review|inspect|check|list|retrieve)\s+(\w+)\s+(?:existing\s+)?(?:hubspot(?:\s+crm)?|crm)\s+companies", span.strip(), re.I)
+        if bounded:
+            token = bounded[1].casefold()
+            quantity = int(token) if token.isascii() and token.isdigit() and len(token) <= 2 else CARDINAL_WORDS.get(token)
+            if quantity is not None and 1 <= quantity <= 50:
+                observed.append(CrmCollectionObservation("hubspot", "company", "bounded", span, requested_quantity=quantity))
+                continue
+        # Quoted names/literals are not unfiltered collection operations.
+        if quoted_spans(span) or not _HUBSPOT.search(span):
+            continue
+        words = re.findall(r"[^\W_]+", span.casefold())
+        if not words or not _RETRIEVAL.fullmatch(words[0] if words[0]!="please" else (words[1] if len(words)>1 else "")):
+            continue
+        if _WRITE.search(span) or _SEND.search(span) or _QUALIFY.search(span):
+            continue
+        if not {"all", "every"}.intersection(words):
+            continue
+        if "companies" not in words and not ("company" in words and ("every" in words or "record" in words or "records" in words)):
+            continue
+        neutral = {"please","all","every","the","my","our","hubspot","crm",
+                   "company","companies","record","records","currently","current",
+                   "existing","stored","saved","held","recorded","in","from","on",
+                   "already"}
+        if any(word not in neutral and not _RETRIEVAL.fullmatch(word) for word in words):
+            continue
+        if any(_RETRIEVAL.fullmatch(word) for word in words[2:]):
+            continue
+        observed.append(CrmCollectionObservation("hubspot","company","all",span))
+    return observed[0] if len(observed)==1 else None
+
+
 def classify_lexical_frame(text: str) -> LexicalFrame:
     """Classify bounded lexical dimensions without selecting a runtime path."""
 
@@ -352,7 +712,7 @@ class SourceReadObservation:
 
 
 _READ_SOURCE_DOMAINS = (
-    ("mail", re.compile(r"\b(?:gmail|inbox)\b", re.I)),
+    ("mail", re.compile(r"\b(?:gmail|inbox|unread\s+(?:emails?|messages?|mail)|(?:my|our)\s+emails?)\b", re.I)),
     ("calendar", re.compile(r"\b(?:calendar|agenda)\b", re.I)),
     ("profile", re.compile(r"\b(?:approved\s+)?business\s+profile\b", re.I)),
     ("revenue", re.compile(r"\b(?:revenue|stripe)\b", re.I)),
@@ -476,6 +836,46 @@ def _direct_learned_read(
     return matches[0] if len(matches) == 1 else None
 
 
+_JOINT_MAIL_OPERAND = r"(?:(?:my|our|the)\s+)?(?:unread\s+)?(?:emails?|gmail|inbox)"
+_JOINT_CALENDAR_OPERAND = r"(?:(?:my|our|the)\s+)?(?:upcoming\s+)?(?:calendar(?:\s+events?)?|agenda)"
+_JOINT_COMMITMENT_RESULT = r"(?:identify|list|summari[sz]e|report|detect)\s+(?:(?:the|any)\s+)?(?:unresolved|outstanding|pending|open)\s+commitments?"
+_JOINT_SOURCE_READ = re.compile(
+    rf"^(?:please\s+)?(?P<verb>read|review|inspect|check)\s+(?:both\s+)?"
+    rf"(?:(?P<mail>{_JOINT_MAIL_OPERAND})\s+and\s+(?P<cal>{_JOINT_CALENDAR_OPERAND})|"
+    rf"(?P<cal_first>{_JOINT_CALENDAR_OPERAND})\s+and\s+(?P<mail_second>{_JOINT_MAIL_OPERAND}))"
+    rf"(?:\s+together)?(?:\s+(?:to|and)\s+{_JOINT_COMMITMENT_RESULT})?$",
+    re.I,
+)
+
+
+def joint_mail_calendar_read(text: str) -> tuple[SourceReadObservation, ...]:
+    """Recognize a coordinated affirmative read with exactly two named operands."""
+    match = _JOINT_SOURCE_READ.fullmatch(text.strip(" .!?"))
+    if not match:
+        return ()
+    verb = match.group("verb").lower()
+    return (
+        SourceReadObservation("mail", verb, match.group("mail") or match.group("mail_second")),
+        SourceReadObservation("calendar", verb, match.group("cal") or match.group("cal_first")),
+    )
+
+
+def joint_commitment_summary_clause(text: str) -> bool:
+    return bool(re.fullmatch(rf"(?:please\s+)?{_JOINT_COMMITMENT_RESULT}", text.strip(" .!?"), re.I))
+
+
+def joint_commitment_requested(text: str) -> bool:
+    """Bind the result operation to the coordinated read, not source mentions."""
+    spans = operational_positive_spans(text)
+    if conditional_observations(text) or quoted_spans(text):
+        return False
+    reads = [span for span in spans if joint_mail_calendar_read(span)]
+    if len(reads) != 1:
+        return False
+    return bool(re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", reads[0], re.I)
+                or any(joint_commitment_summary_clause(span) for span in spans))
+
+
 def source_read_observations(
     text: str,
     *,
@@ -490,6 +890,10 @@ def source_read_observations(
     observations: list[SourceReadObservation] = []
     for clause in operational_positive_spans(text):
         for span in _OPERATION_JOIN.split(clause):
+            joint = joint_mail_calendar_read(span)
+            if joint:
+                observations.extend(joint)
+                continue
             domains = [name for name, pattern in _READ_SOURCE_DOMAINS if pattern.search(span)]
             # The additional path uses the same positive operation spans and
             # keeps query literals, conditions and unrelated operations out.
@@ -537,6 +941,30 @@ def source_read_observations(
                 if observation not in observations:
                     observations.append(observation)
     return tuple(observations)
+
+
+def mail_request_summary_clause(text: str) -> bool:
+    """An explicit request-analysis deliverable, distinct from merely reading mail."""
+    return bool(re.fullmatch(
+        r"(?:please\s+)?(?:summari[sz]e|identify|list|extract)\s+(?:the\s+)?(?:outstanding|pending|unresolved|open)\s+(?:requests?|action\s+items?)",
+        text.strip(" .!?"), re.I,
+    ))
+
+
+def existing_prospect_followup_clause(text: str) -> bool:
+    """An affirmative draft operation over stored prospects, not discovery."""
+    return bool(re.fullmatch(
+        r"(?:please\s+)?(?:draft|prepare|write)\s+follow[- ]up\s+(?:messages?|emails?|drafts?)\s+for\s+(?:all\s+)?(?:the\s+|my\s+|our\s+)?(?:existing|saved|stored)\s+prospects?",
+        text.strip(" .!?"), re.I,
+    ))
+
+
+def calendar_conflict_summary_clause(text: str) -> bool:
+    """Recognize the result relation, not a calendar mutation or booking."""
+    return bool(re.fullmatch(
+        r"(?:please\s+)?(?:identify|detect|find|list|report|check\s+for|summari[sz]e)\s+(?:any\s+|the\s+)?(?:scheduling\s+conflicts?|calendar\s+conflicts?|overlapping\s+(?:events?|appointments?|meetings?)|double[- ]bookings?)",
+        text.strip(" .!?"), re.I,
+    ))
 
 
 @dataclass(frozen=True, slots=True)
@@ -648,9 +1076,227 @@ def _conditional_occurrences(text: str) -> tuple[ConditionalOccurrence, ...]:
     return tuple(rows)
 
 
+def conditional_occurrences(text: str) -> tuple[ConditionalOccurrence, ...]:
+    """Expose the canonical conditional tree with exact source offsets."""
+    return _conditional_occurrences(text)
+
+
 def conditional_observations(text: str) -> tuple[ConditionalObservation, ...]:
     """Retain condition/branch source values from the shared occurrence tree."""
     return tuple(row.observation for row in _conditional_occurrences(text))
+
+
+# Reuse the existing conditional tree, lexical operation and entity categories.
+# Operators and states are independent slots, not full mission sentences.
+CARDINAL_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "ten": 10,
+    "zero": 0,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+}
+
+_CONDITION_COUNT_OPERATORS = {
+    "fewer than": "lt", "less than": "lt", "at least": "gte",
+    "more than": "gt", "at most": "lte", "no more than": "lte", "exactly": "eq",
+}
+_CONDITION_COUNT_PREFIX = re.compile(
+    r"^(?P<operator>" + "|".join(_CONDITION_COUNT_OPERATORS) + r")\s+(?P<count>\d{1,9}|[a-z]+)\b",
+    re.I,
+)
+_CONDITION_ENTITY_HEADS = {
+    "company": re.compile(r"\bcompan(?:y|ies)\b", re.I),
+    "prospect": re.compile(r"\bprospects?\b", re.I),
+    "lead": re.compile(r"\bleads?\b", re.I),
+    "contact": _CONTACTS,
+    "record": _RECORDS,
+    "deal": re.compile(r"\bdeals?\b", re.I),
+}
+_CONDITION_EVIDENCE_STATE = re.compile(r"\b(?:can be |are |is |have been |has been )?(?:not )?(?:verified|confirmed|validated)\b", re.I)
+_CONDITION_TEMPORAL = re.compile(r"^(?:before|after|until|by)\s+(?:20\d{2}-\d{2}-\d{2}|today|tomorrow)\b", re.I)
+_CONDITION_REFERENCE = re.compile(r"\b(?:(?:those|these|the)\s+)?(?:verified|confirmed|validated)(?:\s+(?:results?|records?|companies|prospects?|contacts?|leads?|deals?))?\b", re.I)
+
+
+def _condition_entity_heads(text: str) -> tuple[str, ...]:
+    return tuple(name for name, pattern in _CONDITION_ENTITY_HEADS.items() if pattern.search(text))
+
+
+def _conditional_antecedent(text: str, row: ConditionalOccurrence, heads: tuple[str, ...]) -> tuple[int, int] | None:
+    """Bind only one independently observed affirmative population occurrence.
+
+    Exact occurrence identity, not a category-wide alias, keeps multiple
+    scopes distinct. Nested, competing or ungrounded candidates abstain.
+    """
+    if row.observation.parent is not None or len(heads) > 1:
+        return None
+    prefix = text[:row.start]
+    if conditional_occurrences(prefix):
+        return None
+    candidates: list[tuple[int, int]] = []
+    for span in operational_positive_spans(prefix):
+        view = directive_text(span).strip()
+        operation = re.match(r"^(?:please\s+)?(?P<verb>\w+)\b", view, re.I)
+        if operation is None or not (_RETRIEVAL.fullmatch(operation["verb"]) or _DISCOVER.fullmatch(operation["verb"])):
+            continue
+        if _WRITE.search(view) or _SEND.search(view) or _NEGATION.search(view) or _QUALIFY.search(view):
+            continue
+        found = _condition_entity_heads(view)
+        if len(found) != 1 or (heads and heads != found):
+            continue
+        occurrences = list(re.finditer(re.escape(span), prefix))
+        if len(occurrences) != 1:
+            return None
+        candidates.append(occurrences[0].span())
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def conditional_predicate_evidence(text: str, *, cardinal_words: dict[str, int] = CARDINAL_WORDS) -> dict[str, tuple[str, str | None]]:
+    """Enrich the existing conditional relationships with grounded diagnostic slots.
+
+    A quantity counts the stated evidence population, not the mission target.
+    Preserve unknown predicates and ambiguous antecedents without compiling
+    them as executable decisions. The interpreter supplies its existing count
+    vocabulary; there is no second quantity parser or acceptance authority.
+    """
+    values: dict[str, tuple[str, str | None]] = {}
+    for index, row in enumerate(conditional_occurrences(text)):
+        relation = row.observation
+        prefix = f"conditional_relations.{index}."
+        view = directive_text(relation.condition).strip()
+        count = _CONDITION_COUNT_PREFIX.match(view)
+        state = _CONDITION_EVIDENCE_STATE.search(view)
+        heads = _condition_entity_heads(view)
+        kind = "unresolved"
+        if count:
+            token = count["count"].casefold()
+            quantity = int(token) if token.isdigit() else cardinal_words.get(token)
+            if quantity is not None and (heads or (state and _CONDITION_EVIDENCE_STATE.fullmatch(view[count.end():].strip()))):
+                kind = "quantity"
+                values[prefix + "operator"] = (_CONDITION_COUNT_OPERATORS[count["operator"].casefold()], None)
+                values[prefix + "threshold"] = (str(quantity), count["count"])
+        elif _CONDITION_TEMPORAL.match(view):
+            kind = "temporal"
+        elif state:
+            kind = "evidence"
+        elif constituent_roles(view).role == "assertion" or re.fullmatch(r"(?:not\s+)?(?:approved|authorized|completed|failed|available|unavailable)", view, re.I):
+            kind = "operation"
+        values[prefix + "predicate_kind"] = (kind, None)
+        if state:
+            values[prefix + "evidence_state"] = (("not_" if "not" in state.group().casefold().split() else "") + state.group().split()[-1].casefold(), state.group())
+        if len(heads) == 1:
+            values[prefix + "subject_type"] = (heads[0], None)
+        # No implicit population inference for a temporal or unrelated event.
+        antecedent = _conditional_antecedent(text, row, heads) if kind in {"quantity", "evidence"} and state else None
+        if antecedent is not None:
+            left, right = antecedent
+            identity = f"e{left}_{right}"
+            values[prefix + "antecedent"] = (identity, None)
+            values[prefix + "antecedent_span"] = (text[left:right][:1000], text[left:right][:1000])
+            resolved_heads = _condition_entity_heads(text[left:right])
+            if len(resolved_heads) == 1 and not heads:
+                values[prefix + "subject_type"] = (resolved_heads[0], None)
+            for branch in ("consequent", "alternative"):
+                fragment = getattr(relation, branch)
+                if fragment and (reference := _CONDITION_REFERENCE.search(directive_text(fragment))):
+                    referenced_heads = _condition_entity_heads(reference.group())
+                    if not referenced_heads or referenced_heads == resolved_heads:
+                        values[prefix + branch + "_reference"] = (identity, reference.group())
+        elif kind in {"quantity", "evidence"}:
+            values[prefix + "antecedent_status"] = ("unresolved", None)
+    return values
+
+
+# The same predicate/reference observation supplies both ingestion and expression.
+# This is a projection of the relation tree, not a new conditional interpreter.
+_RESULT_REPORT = re.compile(
+    r"(?:report|return|include|show|list)\s+only\s+"
+    r"(?:(?:those|these|the)\s+)?(?:verified|confirmed|validated)"
+    r"(?:\s+(?:results?|matches|companies|prospects?|contacts?|leads?|records?|candidates|deals?))?", re.I
+)
+_VERIFIABLE_POPULATION = re.compile(
+    r"\s*(?:companies|prospects|leads|contacts|records|deals)?\s*"
+    r"(?:can be|are|have been)\s+(?:verified|confirmed|validated)", re.I
+)
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedResultSelection:
+    occurrence: ConditionalOccurrence
+    threshold: int
+    antecedent_span: str
+    subject_type: str
+
+
+def verified_result_selection(text: str) -> VerifiedResultSelection | None:
+    """Resolve a shortfall fallback to the very same observed population.
+
+    Other predicates, alternatives, multiple antecedents and conditional
+    operations remain represented but have no verified-selection binding.
+    """
+    rows = conditional_occurrences(text)
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    relation = row.observation
+    if relation.connective != "if" or relation.parent is not None or relation.alternative is not None:
+        return None
+    count = _CONDITION_COUNT_PREFIX.match(relation.condition)
+    if (
+        count is None or _CONDITION_COUNT_OPERATORS[count["operator"].casefold()] != "lt"
+        or not _VERIFIABLE_POPULATION.fullmatch(relation.condition[count.end():])
+        or not _RESULT_REPORT.fullmatch(relation.consequent)
+    ):
+        return None
+    evidence = conditional_predicate_evidence(text)
+    def value(key: str) -> str | None:
+        return evidence.get("conditional_relations.0." + key, (None, None))[0]
+    antecedent = value("antecedent")
+    threshold = value("threshold")
+    subject = value("subject_type")
+    span = value("antecedent_span")
+    if not antecedent or not threshold or not subject or not span:
+        return None
+    if value("consequent_reference") != antecedent:
+        return None
+    # "verified" must mean the same evidence state on both sides.
+    predicate_state = value("evidence_state")
+    state = _CONDITION_EVIDENCE_STATE.search(relation.consequent)
+    if state is None or state.group().split()[-1].casefold() != predicate_state:
+        return None
+    return VerifiedResultSelection(row, int(threshold), span, subject)
+
+
+def express_verified_result_selection(selection: VerifiedResultSelection, *, verb: str = "return") -> str:
+    """Compose the same relationship from the observed predicate and reference."""
+    state = _CONDITION_EVIDENCE_STATE.search(selection.occurrence.observation.condition)
+    assert state is not None
+    evidence = state.group().split()[-1].casefold()
+    return f"If fewer than {selection.threshold} can be {evidence}, {verb} only those {evidence}"
+
+
+def without_verified_result_reference(text: str) -> str:
+    """Remove only a source-resolved result selection from ordinary field/operation extraction."""
+    selection = verified_result_selection(text)
+    if selection is None:
+        return text
+    row = selection.occurrence
+    return text[:row.start] + " " * (row.end - row.start) + text[row.end:]
 
 
 @dataclass(frozen=True, slots=True)

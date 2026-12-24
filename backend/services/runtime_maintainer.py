@@ -485,6 +485,16 @@ class RuntimeMaintainer:
                 if active_lease is not None:
                     continue
 
+                if task.status in {ExecutionTaskState.CANCELLED.value, ExecutionTaskState.PENDING_REVIEW.value}:
+                    result = self._queue.discard_unowned_processing(tenant_id=tenant_id, task_id=task.id)
+                    if not result.ok:
+                        mismatched_state_count += 1
+                        logger.warning(
+                            "withdrawn_processing_cleanup_deferred",
+                            extra={"tenant_id": tenant_id, "task_id": str(task.id), "reason": result.reason},
+                        )
+                    continue
+
                 if task.status in _TERMINAL_QUEUE_CLEANUP_STATES:
                     holder = self._latest_lease_holder(tenant_id=tenant_id, task_id=task.id) or "runtime_maintainer"
                     result = self._queue.complete_task(tenant_id=tenant_id, task_id=task.id, worker_id=holder)

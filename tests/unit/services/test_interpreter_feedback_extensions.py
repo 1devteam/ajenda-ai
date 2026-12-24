@@ -445,18 +445,18 @@ def test_new_trace_reason_strings_are_not_clarification_markers():
     )
 
 
-def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
+def test_explicit_v14_intent_remains_readable_and_new_results_are_v45():
     original = context().intent.model_dump(mode="json")
     original["interpreter_version"] = "14"
     assert MissionIntent.model_validate(original).interpreter_version == "14"
-    assert core.interpret_instruction(TEXT).interpreter_version == "44"
+    assert core.interpret_instruction(TEXT).interpreter_version == "45"
 
 
 @pytest.mark.parametrize(
     ("instruction", "expected_digest"),
     [
         # Local-fixture verification now carries its resolver-backed internal-read envelope.
-        ("Find three roofing companies in Austin.", "f9cf1df3a2d4366887ffcd882e3a1eb9b02392ba00c7421980f5ba996c5bf962"),
+        ("Find three roofing companies in Austin.", "5e47c0001e1d3132a074d8d732c3dd1fc55ad285a68c89e07b6f44004a230fcf"),
         (
             "Assess lead quality for roofing companies in Austin.",
             # Assignment dependency now agrees with the compiler's identity verification edge.
@@ -469,7 +469,7 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
         (
             "Do not assess lead quality. Research roofing companies in Austin.",
             # Explicit negation now appears in the structured forbidden actions.
-            "b290732f610d1ebee964b210611a43f87b008d970efabf8cecd4ab45d5651e29",
+            "7c5efe44b1d4a5b0f490e4b7d0d4d78abf51f2adf8cfbaa7d3da1fe4ac35988a",
         ),
     ],
 )
@@ -739,9 +739,9 @@ def test_composition_and_snapshot_roundtrip_preserve_actual_version_attribution(
     text = "Find three roofing companies in Austin."
     tenant_id = "cb01-attribution-test"
     record = MissionCompositionService(db=None).compose(tenant_id=tenant_id, instruction=text)
-    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "44"
+    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "45"
     assert record.intent.interpretation_evidence
-    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"44"}
+    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"45"}
     assert get_proposal(tenant_id=tenant_id, proposal_id=record.proposal_id) == record
 
     historical = record.model_dump(mode="json")
