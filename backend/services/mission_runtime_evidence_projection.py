@@ -21,10 +21,8 @@ from backend.domain.lineage_record import LineageRecord
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.runtime_queue_dispatch_repository import QueuePublicationObservation
 from backend.services.mission_composition.deliverable_runtime_artifacts import declared_artifact_key
-from backend.services.tools.mission_input_binding import graph_node_key_for_task, handler_output_for_task
-
-
 from backend.services.runtime_information_observation import observe_information
+from backend.services.tools.mission_input_binding import graph_node_key_for_task, handler_output_for_task
 
 
 class RuntimeEvidenceNode(BaseModel):
@@ -349,11 +347,19 @@ def build_mission_runtime_evidence_projection(
             leases_by_task.setdefault(str(lease.task_id), []).append(lease)
     lineage_by_task: dict[str, list[LineageRecord]] = {}
     for lineage_record in lineage:
-        if lineage_record.tenant_id == tenant_id and lineage_record.mission_id == mission_id and str(lineage_record.task_id) in scoped_task_ids:
+        if (
+            lineage_record.tenant_id == tenant_id
+            and lineage_record.mission_id == mission_id
+            and str(lineage_record.task_id) in scoped_task_ids
+        ):
             lineage_by_task.setdefault(str(lineage_record.task_id), []).append(lineage_record)
     evidence_by_task: dict[str, list[EvidenceRecord]] = {}
     for evidence_record in evidence:
-        if evidence_record.tenant_id == tenant_id and evidence_record.mission_id == mission_id and str(evidence_record.execution_task_id) in scoped_task_ids:
+        if (
+            evidence_record.tenant_id == tenant_id
+            and evidence_record.mission_id == mission_id
+            and str(evidence_record.execution_task_id) in scoped_task_ids
+        ):
             evidence_by_task.setdefault(str(evidence_record.execution_task_id), []).append(evidence_record)
 
     queue = _metadata(mission_metadata, "runtime_queue_admission")
@@ -540,7 +546,15 @@ def build_mission_runtime_evidence_projection(
                     )
                     continue
                 if not isinstance(raw_record, dict):
-                    record_flows.append({"task_id": task_id, "artifact_key": str(artifact_key), "record_index": record_index, "record_id": None, "output_summary": _output_summary(raw_record)})
+                    record_flows.append(
+                        {
+                            "task_id": task_id,
+                            "artifact_key": str(artifact_key),
+                            "record_index": record_index,
+                            "record_id": None,
+                            "output_summary": _output_summary(raw_record),
+                        }
+                    )
                     continue
                 record_flows.append(
                     {

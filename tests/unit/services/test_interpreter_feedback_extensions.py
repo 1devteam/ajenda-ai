@@ -459,8 +459,9 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v45():
         ("Find three roofing companies in Austin.", "5e47c0001e1d3132a074d8d732c3dd1fc55ad285a68c89e07b6f44004a230fcf"),
         (
             "Assess lead quality for roofing companies in Austin.",
-            # Assignment dependency now agrees with the compiler's identity verification edge.
-            "08c95bd8599c8b47656802f9a1b1faab6fc92611d60f2649a7276dfce6b5a5d3",
+            # The independent identity verifier owns the prospect set; the
+            # observer supplies contacts, not a second competing prospect list.
+            "614c1a21c0a2177bb864f36cfb8c16f93e93d2bc88980b2ce311cd187f92f715",
         ),
         (
             "Review the lead quality glossary in the approved business profile.",
@@ -498,6 +499,17 @@ def test_default_composition_consumers_preserve_pinned_behavior(instruction: str
             "task_graph_preview",
         )
     }
+    if instruction.startswith("Assess lead quality"):
+        step = next(step for step in projection["planned_steps"] if step["action_name"] == "sales.qualify")
+        bindings = step["input_bindings"]
+        assert [
+            (item["from_step"], item["output_path"]) for item in bindings if item["input_path"] == "$.input.prospects"
+        ] == [("ability-research-verify_public_candidates", "$.verified_prospect_candidates")]
+        assert any(
+            item["from_step"] == "ability-research-observe_contacts"
+            and item["input_path"] == "$.input.context.observed_contacts"
+            for item in bindings
+        )
     assert hashlib.sha256(json.dumps(projection, sort_keys=True).encode()).hexdigest() == expected_digest
 
 

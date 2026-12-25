@@ -593,11 +593,16 @@ def apply_input_bindings(
                 pending_keys=[from_step],
             )
         upstream_output = handler_output_for_task(upstream)
-        if (_action_name_from_metadata(metadata) == "sales.draft_followup"
-                and (bound.get("context") or {}).get("existing_prospect_followup") is True):
-            if (output_path != "$.crm_records" or input_path != "$.input.prospects"
-                    or _action_name_from_metadata(upstream.metadata_json) != "record.search"
-                    or upstream_output.get("complete_active_prospect_collection") is not True):
+        if (
+            _action_name_from_metadata(metadata) == "sales.draft_followup"
+            and (bound.get("context") or {}).get("existing_prospect_followup") is True
+        ):
+            if (
+                output_path != "$.crm_records"
+                or input_path != "$.input.prospects"
+                or _action_name_from_metadata(upstream.metadata_json) != "record.search"
+                or upstream_output.get("complete_active_prospect_collection") is not True
+            ):
                 raise InputBindingError("Existing-prospect drafts require a complete active stored prospect read")
         value = _binding_value(upstream_output, output_path)
         if value is None:
@@ -666,7 +671,7 @@ def apply_input_bindings(
 
     if binding_required and action_needs_prospect_world(metadata):
         if action_name == "sales.draft_followup" and context.get("existing_prospect_followup") is True:
-            if not isinstance(bound.get("prospects"),list) or not bound["prospects"] or len(applied)!=1:
+            if not isinstance(bound.get("prospects"), list) or not bound["prospects"] or len(applied) != 1:
                 raise InputBindingError("Existing prospect follow-ups require exactly one completed CRM read binding")
         elif action_name == "gtm.email_send":
             if not _email_send_has_world_state(bound):
@@ -675,11 +680,15 @@ def apply_input_bindings(
                     "were available for gtm.email_send"
                 )
         elif action_name == "research.synthesize_report" and bound.get("source_kind") == "joint_commitments":
-            for artifact in ("email_messages","calendar_events"):
-                if not isinstance(bound.get(artifact), dict) or sum(
-                    item["output_path"] == f"$.{artifact}" and item["input_path"] == f"$.input.{artifact}"
-                    for item in applied
-                ) != 1:
+            for artifact in ("email_messages", "calendar_events"):
+                if (
+                    not isinstance(bound.get(artifact), dict)
+                    or sum(
+                        item["output_path"] == f"$.{artifact}" and item["input_path"] == f"$.input.{artifact}"
+                        for item in applied
+                    )
+                    != 1
+                ):
                     raise InputBindingError(f"joint commitment review requires one bound {artifact} observation")
         elif action_name == "research.synthesize_report" and bound.get("source_kind") == "calendar_conflicts":
             if not isinstance(bound.get("calendar_events"), dict) or not any(

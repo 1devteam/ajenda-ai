@@ -1,4 +1,5 @@
 """Production-path company/contact relation qualification."""
+
 from __future__ import annotations
 
 import json
@@ -19,24 +20,41 @@ from backend.services.tools.schemas import ActionRuntimeContext, ToolInvocation
 
 
 def context() -> ActionRuntimeContext:
-    return ActionRuntimeContext(tenant_id=str(uuid.uuid4()), task_id=uuid.uuid4(),
-                                mission_id=uuid.uuid4(), worker_id="tgse", lease_id=str(uuid.uuid4()))
+    return ActionRuntimeContext(
+        tenant_id=str(uuid.uuid4()),
+        task_id=uuid.uuid4(),
+        mission_id=uuid.uuid4(),
+        worker_id="tgse",
+        lease_id=str(uuid.uuid4()),
+    )
 
 
 def row() -> dict:
-    return {"id":"101","properties":{"name":"Example"},
-            "contacts":[{"id":"201","properties":{"email":"a@example.com"}}],
-            "contact_association":{"source":"hubspot","from_object_type":"company",
-                "from_id":"101","to_object_type":"contact","complete":True,"page_count":1,
-                "provider_path":"/crm/objects/2026-09/companies/101/associations/contacts",
-                "edges":[{"toObjectId":201,"associationTypes":[{"category":"HUBSPOT_DEFINED","typeId":280}]}]}}
+    return {
+        "id": "101",
+        "properties": {"name": "Example"},
+        "contacts": [{"id": "201", "properties": {"email": "a@example.com"}}],
+        "contact_association": {
+            "source": "hubspot",
+            "from_object_type": "company",
+            "from_id": "101",
+            "to_object_type": "contact",
+            "complete": True,
+            "page_count": 1,
+            "provider_path": "/crm/objects/2026-09/companies/101/associations/contacts",
+            "edges": [{"toObjectId": 201, "associationTypes": [{"category": "HUBSPOT_DEFINED", "typeId": 280}]}],
+        },
+    }
 
 
-@pytest.mark.parametrize("instruction", [
-    "List all HubSpot companies and retrieve the contacts associated with those companies.",
-    "List all HubSpot companies and retrieve their associated contacts.",
-    "List all HubSpot companies and retrieve contacts associated with them.",
-])
+@pytest.mark.parametrize(
+    "instruction",
+    [
+        "List all HubSpot companies and retrieve the contacts associated with those companies.",
+        "List all HubSpot companies and retrieve their associated contacts.",
+        "List all HubSpot companies and retrieve contacts associated with them.",
+    ],
+)
 def test_associated_contact_antecedent_compiles(instruction: str) -> None:
     intent = interpret_instruction(instruction)
     assert intent.interpretation_ready, intent.ambiguity
@@ -67,9 +85,19 @@ def test_native_collection_producer_preserves_association_evidence() -> None:
     client = MagicMock()
     original = row()
     client.list_companies.return_value = CrmSearchResult(
-        [original], 1, "hubspot", True, 200, collection_complete=True, page_count=1)
-    invocation = ToolInvocation(action="sales.research", input={"lead":{},"context":{
-        "require_external_crm":True,"crm_match_mode":"all_companies","include_associated_contacts":True}})
+        [original], 1, "hubspot", True, 200, collection_complete=True, page_count=1
+    )
+    invocation = ToolInvocation(
+        action="sales.research",
+        input={
+            "lead": {},
+            "context": {
+                "require_external_crm": True,
+                "crm_match_mode": "all_companies",
+                "include_associated_contacts": True,
+            },
+        },
+    )
     with patch("backend.services.tools.sales_actions.default_crm_client", return_value=client):
         result = sales_research(invocation, context())
         assert client.list_companies.call_args.kwargs["include_associated_contacts"] is True
@@ -79,20 +107,35 @@ def test_native_collection_producer_preserves_association_evidence() -> None:
         assert result.output["crm_collection"]["associated_contacts_complete"] is True
         assert not validate_artifact_payload(ARTIFACT_SCHEMAS_BY_KEY["crm_records"], [record])
         original["contacts"] = []
-        with pytest.raises(ValueError, match="association|associated"):
+        with pytest.raises(ValueError, match=r"association|associated"):
             sales_research(invocation, context())
 
 
 def test_client_refuses_missing_native_edge_evidence() -> None:
     client = StandardCrmClient()
     authority = MagicMock()
-    credential = {"secret_value":"fixture-only","trusted_destination_hosts":["api.crm.example.com"]}
+    credential = {"secret_value": "fixture-only", "trusted_destination_hosts": ["api.crm.example.com"]}
     original = row()
 
     def response(record: dict) -> tuple:
-        return (None, NetworkEgressResponse(status_code=200, headers={}, body_truncated=False,
-            body_text=json.dumps({"results":[record],"count":1,"source":"hubspot",
-                "object_type":"companies","collection_page":True,"next_cursor":None})))
+        return (
+            None,
+            NetworkEgressResponse(
+                status_code=200,
+                headers={},
+                body_truncated=False,
+                body_text=json.dumps(
+                    {
+                        "results": [record],
+                        "count": 1,
+                        "source": "hubspot",
+                        "object_type": "companies",
+                        "collection_page": True,
+                        "next_cursor": None,
+                    }
+                ),
+            ),
+        )
 
     with patch("backend.services.plugins.crm_client.get_default_network_egress_authority", return_value=authority):
         authority.request.return_value = response(original)

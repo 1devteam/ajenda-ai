@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Any
 import re
-
-from backend.services.mission_composition.service_comparison import (recommend_service_breadth, service_comparison_requested, strongest_match_requested)
-from backend.services.mission_composition.interpretation.lexical import operational_positive_spans
+from collections.abc import Iterator
+from typing import Any
 
 from backend.services.business_profile.context_resolver import default_company_and_domain, resolve_business_context
 from backend.services.internet import fetch_public_page, search_bundle_as_legacy_dict
 from backend.services.internet.search import DuckDuckGoInstantAnswerProvider
+from backend.services.mission_composition.interpretation.lexical import operational_positive_spans
+from backend.services.mission_composition.service_comparison import (
+    recommend_service_breadth,
+    service_comparison_requested,
+    strongest_match_requested,
+)
 from backend.services.network_egress import NetworkEgressError, get_default_network_egress_authority
 from backend.services.plugins.crm_client import default_crm_client
 from backend.services.retry_policy import RetryPolicy
@@ -748,13 +752,21 @@ def _web_research_side_effect(invocation: ToolInvocation) -> SideEffectClass:
     return SideEffectClass.INTERNAL_READ
 
 
-_EXPLICIT_MAIL_REQUEST = re.compile(r"^(?:please\s+(?!note\b|ignore\b|disregard\b)|(?:can|could|would|will)\s+you\s+|we\s+need\s+you\s+to\s+)", re.I)
-_EXPLICIT_OPEN_COMMITMENT = re.compile(r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|remains)\s+(?:still\s+)?(?:open|pending|outstanding|unresolved)[.!]?$", re.I)
-_EXPLICIT_CLOSED_COMMITMENT = re.compile(r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|has been|was)\s+(?:resolved|closed|completed|cancelled|canceled)[.!]?$", re.I)
+_EXPLICIT_MAIL_REQUEST = re.compile(
+    r"^(?:please\s+(?!note\b|ignore\b|disregard\b)|(?:can|could|would|will)\s+you\s+|we\s+need\s+you\s+to\s+)", re.I
+)
+_EXPLICIT_OPEN_COMMITMENT = re.compile(
+    r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|remains)\s+(?:still\s+)?(?:open|pending|outstanding|unresolved)[.!]?$",
+    re.I,
+)
+_EXPLICIT_CLOSED_COMMITMENT = re.compile(
+    r"^(?:this|the)\s+(?:request|commitment|action item)\s+(?:is|has been|was)\s+(?:resolved|closed|completed|cancelled|canceled)[.!]?$",
+    re.I,
+)
 _EXPLICIT_MAIL_PROMISE = re.compile(r"^(?:i|we)\s+(?:will|commit\s+to|promise\s+to)\s+(?!not\b)", re.I)
 
 
-def _unquoted_mail_sentences(body: str):
+def _unquoted_mail_sentences(body: str) -> Iterator[str]:
     """Read explicit text only; quoted history is not an instruction."""
     for line in body.splitlines():
         if re.match(r"^\s*(?:On .+ wrote:|-----Original Message-----)", line, re.I):
@@ -766,17 +778,27 @@ def _unquoted_mail_sentences(body: str):
 
 def synthesize_mail_request_observation(observation: dict[str, Any] | None, objective: str) -> dict[str, Any]:
     """Deterministic evidence-bounded projection; no action or authority."""
-    if (not isinstance(observation, dict) or observation.get("source") != "gmail"
-            or observation.get("real") is not True or observation.get("complete") is not True
-            or observation.get("content_mode") != "plain_text" or not isinstance(observation.get("messages"), list)
-            or not isinstance(observation.get("query"), str) or type(observation.get("limit")) is not int
-            or not 1 <= observation["limit"] <= 50 or len(observation["messages"]) > observation["limit"]):
+    if (
+        not isinstance(observation, dict)
+        or observation.get("source") != "gmail"
+        or observation.get("real") is not True
+        or observation.get("complete") is not True
+        or observation.get("content_mode") != "plain_text"
+        or not isinstance(observation.get("messages"), list)
+        or not isinstance(observation.get("query"), str)
+        or type(observation.get("limit")) is not int
+        or not 1 <= observation["limit"] <= 50
+        or len(observation["messages"]) > observation["limit"]
+    ):
         raise ValueError("Mail request synthesis requires a complete credentialed content observation")
     requests, reviewed = [], []
     for item in observation["messages"]:
-        if (not isinstance(item, dict) or item.get("source") != "gmail"
-                or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "thread_id", "from", "body"))
-                or item["id"] in reviewed):
+        if (
+            not isinstance(item, dict)
+            or item.get("source") != "gmail"
+            or not all(isinstance(item.get(k), str) and item[k].strip() for k in ("id", "thread_id", "from", "body"))
+            or item["id"] in reviewed
+        ):
             raise ValueError("Invalid message evidence for synthesis")
         reviewed.append(item["id"])
         # Bounded interpretation: identify explicit requests in the visible
@@ -784,70 +806,119 @@ def synthesize_mail_request_observation(observation: dict[str, Any] | None, obje
         # An unread message is not proof that its request remains unfulfilled.
         for sentence in _unquoted_mail_sentences(item["body"]):
             if _EXPLICIT_MAIL_REQUEST.match(sentence):
-                requests.append({"message_id": item["id"], "thread_id": item["thread_id"],
-                                 "sender": item["from"], "subject": item.get("subject", ""),
-                                 "request": sentence, "status": "potentially_outstanding",
-                                 "resolution_status": "not_verified"})
-    limitations = ["Outstanding status is not verified by unread state; only explicit requests in observed plain text are listed.",
-                   "Implicit requests, attachments and prior or later thread replies were not evaluated."]
-    report = {"objective": objective, "source_kind": "mail_requests",
-              "query": observation.get("query"), "reviewed_message_ids": reviewed,
-              "outstanding_requests": requests, "reviewed_count": len(reviewed),
-              "request_count": len(requests), "evidence_gaps": limitations,
-              "result_semantics": "observed_request_candidates"}
+                requests.append(
+                    {
+                        "message_id": item["id"],
+                        "thread_id": item["thread_id"],
+                        "sender": item["from"],
+                        "subject": item.get("subject", ""),
+                        "request": sentence,
+                        "status": "potentially_outstanding",
+                        "resolution_status": "not_verified",
+                    }
+                )
+    limitations = [
+        "Outstanding status is not verified by unread state; only explicit requests in observed plain text are listed.",
+        "Implicit requests, attachments and prior or later thread replies were not evaluated.",
+    ]
+    report = {
+        "objective": objective,
+        "source_kind": "mail_requests",
+        "query": observation.get("query"),
+        "reviewed_message_ids": reviewed,
+        "outstanding_requests": requests,
+        "reviewed_count": len(reviewed),
+        "request_count": len(requests),
+        "evidence_gaps": limitations,
+        "result_semantics": "observed_request_candidates",
+    }
     return report
 
 
 def synthesize_calendar_conflict_observation(observation: dict[str, Any] | None, objective: str) -> dict[str, Any]:
     """Read-only interval comparisons; source IDs and precise overlap instants."""
     from backend.services.tools.google_calendar_actions import calendar_conflict_observation
+
+    if observation is None:
+        raise ValueError("Calendar conflict review requires complete credentialed event evidence")
     busy, excluded = calendar_conflict_observation(observation)
     conflicts = []
     for i, (aid, astart, aend, astatus, atitle) in enumerate(busy):
-        for bid, bstart, bend, bstatus, btitle in busy[i+1:]:
-            overlap_start, overlap_end = max(astart,bstart), min(aend,bend)
+        for bid, bstart, bend, bstatus, btitle in busy[i + 1 :]:
+            overlap_start, overlap_end = max(astart, bstart), min(aend, bend)
             if overlap_start < overlap_end:
-                conflicts.append({"event_ids":[aid,bid], "titles":[atitle,btitle],
-                                  "overlap_start":overlap_start.isoformat().replace("+00:00","Z"),
-                                  "overlap_end":overlap_end.isoformat().replace("+00:00","Z"),
-                                  "overlap_seconds":(overlap_end-overlap_start).total_seconds(),
-                                  "status":"potential_conflict" if "tentative" in {astatus,bstatus} else "overlapping_busy_events"})
-    return {"objective":objective,"source_kind":"calendar_conflicts","calendar_id":observation["calendar_id"],
-            "window":{"start":observation["start"],"end":observation["end"],"time_zone":observation["time_zone"]},
-            "reviewed_event_ids":sorted(event["id"] for event in observation["events"]),
-            "busy_event_ids":[row[0] for row in busy],"excluded_events":excluded,
-            "conflicts":conflicts,"conflict_count":len(conflicts),
-            "evidence_gaps":["Busy-time overlap on one calendar only; no external attendee availability or travel time inferred."],
-            "result_semantics":"observed_calendar_overlaps"}
+                conflicts.append(
+                    {
+                        "event_ids": [aid, bid],
+                        "titles": [atitle, btitle],
+                        "overlap_start": overlap_start.isoformat().replace("+00:00", "Z"),
+                        "overlap_end": overlap_end.isoformat().replace("+00:00", "Z"),
+                        "overlap_seconds": (overlap_end - overlap_start).total_seconds(),
+                        "status": "potential_conflict"
+                        if "tentative" in {astatus, bstatus}
+                        else "overlapping_busy_events",
+                    }
+                )
+    return {
+        "objective": objective,
+        "source_kind": "calendar_conflicts",
+        "calendar_id": observation["calendar_id"],
+        "window": {"start": observation["start"], "end": observation["end"], "time_zone": observation["time_zone"]},
+        "reviewed_event_ids": sorted(event["id"] for event in observation["events"]),
+        "busy_event_ids": [row[0] for row in busy],
+        "excluded_events": excluded,
+        "conflicts": conflicts,
+        "conflict_count": len(conflicts),
+        "evidence_gaps": [
+            "Busy-time overlap on one calendar only; no external attendee availability or travel time inferred."
+        ],
+        "result_semantics": "observed_calendar_overlaps",
+    }
 
 
-def synthesize_joint_commitment_observation(mail: dict[str, Any] | None, calendar: dict[str, Any] | None, objective: str) -> dict[str, Any]:
+def synthesize_joint_commitment_observation(
+    mail: dict[str, Any] | None, calendar: dict[str, Any] | None, objective: str
+) -> dict[str, Any]:
     """Reconcile two actual source collections without claiming completion."""
     from email.utils import parseaddr
+
     from backend.services.tools.google_calendar_actions import calendar_conflict_observation
 
+    if mail is None or calendar is None:
+        raise ValueError("Joint commitment synthesis requires both source observations")
     mail_report = synthesize_mail_request_observation(mail, objective)
     busy, excluded = calendar_conflict_observation(calendar)
-    event_by_id = {row["id"]:row for row in calendar["events"]}
+    event_by_id = {row["id"]: row for row in calendar["events"]}
 
-    def normalized_subject(value):
+    def normalized_subject(value: object) -> str:
         if not isinstance(value, str):
             return ""
         return " ".join(re.sub(r"^(?:(?:re|fw|fwd):\s*)+", "", value.strip(), flags=re.I).casefold().split())
 
-    def mailbox(value):
-        if not isinstance(value,str):
+    def mailbox(value: object) -> str:
+        if not isinstance(value, str):
             return ""
-        address=parseaddr(value)[1].casefold()
+        address = parseaddr(value)[1].casefold()
         return address if "@" in address and not any(ch.isspace() for ch in address) else ""
 
-    candidates = [{**item,"kind":"explicit_request","text":item["request"]} for item in mail_report["outstanding_requests"]]
+    candidates = [
+        {**item, "kind": "explicit_request", "text": item["request"]} for item in mail_report["outstanding_requests"]
+    ]
     for item in mail["messages"]:
         for sentence in _unquoted_mail_sentences(item["body"]):
             if _EXPLICIT_MAIL_PROMISE.match(sentence):
-                candidates.append({"message_id":item["id"],"thread_id":item["thread_id"],"sender":item["from"],
-                                   "subject":item.get("subject",""),"kind":"explicit_sender_commitment","text":sentence,
-                                   "status":"potentially_outstanding","resolution_status":"not_verified"})
+                candidates.append(
+                    {
+                        "message_id": item["id"],
+                        "thread_id": item["thread_id"],
+                        "sender": item["from"],
+                        "subject": item.get("subject", ""),
+                        "kind": "explicit_sender_commitment",
+                        "text": sentence,
+                        "status": "potentially_outstanding",
+                        "resolution_status": "not_verified",
+                    }
+                )
     # Status statements are attached only if there is exactly one explicit
     # request/promise in the message. Conflicting or ambiguous statements
     # remain unverified, and a related future event cannot change resolution.
@@ -864,7 +935,7 @@ def synthesize_joint_commitment_observation(mail: dict[str, Any] | None, calenda
         if item["message_id"] in status_by_id:
             item["status"] = "reported_outstanding"
             item["resolution_status"] = "reported_open"
-            item["resolution_evidence"] = {"message_id":item["message_id"],"text":status_by_id[item["message_id"]]}
+            item["resolution_evidence"] = {"message_id": item["message_id"], "text": status_by_id[item["message_id"]]}
         item["resolution_verification"] = "not_verified"
 
         sender = mailbox(item["sender"])
@@ -872,72 +943,145 @@ def synthesize_joint_commitment_observation(mail: dict[str, Any] | None, calenda
         matches = []
         for eid, start, end, status, title in busy:
             row = event_by_id[eid]
-            participants = {mailbox(a.get("email")) for a in row.get("attendees",[]) if isinstance(a,dict)}
+            participants = {mailbox(a.get("email")) for a in row.get("attendees", []) if isinstance(a, dict)}
             organizer = row.get("organizer")
-            if isinstance(organizer,dict):
+            if isinstance(organizer, dict):
                 participants.add(mailbox(organizer.get("email")))
             # Both an exact normalized topic AND source-observed participant
             # are necessary. A mere time proximity or title match is not evidence.
             if subject and sender and subject == normalized_subject(title) and sender in participants:
-                matches.append({"event_id":eid,"title":title,"start":start.isoformat().replace("+00:00","Z"),
-                                "end":end.isoformat().replace("+00:00","Z"),"event_status":status,
-                                "relation":"matching_subject_and_participant"})
+                matches.append(
+                    {
+                        "event_id": eid,
+                        "title": title,
+                        "start": start.isoformat().replace("+00:00", "Z"),
+                        "end": end.isoformat().replace("+00:00", "Z"),
+                        "event_status": status,
+                        "relation": "matching_subject_and_participant",
+                    }
+                )
                 paired_ids.add(eid)
         item["calendar_evidence"] = matches
-        item["relation_status"] = "unmatched" if not matches else "related_event_candidate" if len(matches)==1 else "multiple_related_event_candidates"
+        item["relation_status"] = (
+            "unmatched"
+            if not matches
+            else "related_event_candidate"
+            if len(matches) == 1
+            else "multiple_related_event_candidates"
+        )
     calendar_only = [
-        {"event_id":eid,"title":title,"start":start.isoformat().replace("+00:00","Z"),
-         "end":end.isoformat().replace("+00:00","Z"),"event_status":status,
-         "status":"scheduled_not_verified_resolved"}
-        for eid,start,end,status,title in busy if eid not in paired_ids
+        {
+            "event_id": eid,
+            "title": title,
+            "start": start.isoformat().replace("+00:00", "Z"),
+            "end": end.isoformat().replace("+00:00", "Z"),
+            "event_status": status,
+            "status": "scheduled_not_verified_resolved",
+        }
+        for eid, start, end, status, title in busy
+        if eid not in paired_ids
     ]
-    return {"objective":objective,"source_kind":"joint_commitments","mail_query":mail["query"],
-            "calendar_id":calendar["calendar_id"],"calendar_window":{"start":calendar["start"],"end":calendar["end"],"time_zone":calendar["time_zone"]},
-            "reviewed_message_ids":mail_report["reviewed_message_ids"],"reviewed_event_ids":sorted(event_by_id),
-            "commitment_candidates":candidates,"calendar_only_commitments":calendar_only,"excluded_events":excluded,
-            "candidate_count":len(candidates),"paired_candidate_count":sum(bool(item["calendar_evidence"]) for item in candidates),
-            "reported_open_count":sum(item["resolution_status"]=="reported_open" for item in candidates),
-            "evidence_gaps":["Explicit status statements are reported, not independently confirmed; all other request and promise resolution is unknown.",
-                            "A related calendar event is corroborating scheduling evidence, not proof of fulfillment or exact commitment identity.",
-                            "Inbox and primary seven-day calendar scope only; prior/later thread history, attachments and other calendars not evaluated."],
-            "result_semantics":"evidence_bound_commitment_candidates"}
+    return {
+        "objective": objective,
+        "source_kind": "joint_commitments",
+        "mail_query": mail["query"],
+        "calendar_id": calendar["calendar_id"],
+        "calendar_window": {"start": calendar["start"], "end": calendar["end"], "time_zone": calendar["time_zone"]},
+        "reviewed_message_ids": mail_report["reviewed_message_ids"],
+        "reviewed_event_ids": sorted(event_by_id),
+        "commitment_candidates": candidates,
+        "calendar_only_commitments": calendar_only,
+        "excluded_events": excluded,
+        "candidate_count": len(candidates),
+        "paired_candidate_count": sum(bool(item["calendar_evidence"]) for item in candidates),
+        "reported_open_count": sum(item["resolution_status"] == "reported_open" for item in candidates),
+        "evidence_gaps": [
+            "Explicit status statements are reported, not independently confirmed; all other request and promise resolution is unknown.",
+            "A related calendar event is corroborating scheduling evidence, not proof of fulfillment or exact commitment identity.",
+            "Inbox and primary seven-day calendar scope only; prior/later thread history, attachments and other calendars not evaluated.",
+        ],
+        "result_semantics": "evidence_bound_commitment_candidates",
+    }
 
 
 def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     """Synthesize an evidence-bounded comparison from upstream research results."""
     payload = ResearchReportInput.model_validate(invocation.input)
     if payload.source_kind == "joint_commitments":
-        report = synthesize_joint_commitment_observation(payload.email_messages,payload.calendar_events,payload.objective)
-        reviewed = [*report["reviewed_message_ids"],*report["reviewed_event_ids"]]
+        report = synthesize_joint_commitment_observation(
+            payload.email_messages, payload.calendar_events, payload.objective
+        )
+        reviewed = [*report["reviewed_message_ids"], *report["reviewed_event_ids"]]
         limitations = report["evidence_gaps"]
         summary = f"Reviewed both sources; found {report['candidate_count']} explicit commitment candidates, {report['paired_candidate_count']} with related calendar evidence."
-        return ActionResult(action=invocation.action, provider="ajenda_brain", side_effect_class=SideEffectClass.INTERNAL_READ,
-                            output={"research_report":report}, evidence=[_evidence(
-                                context=context, action=invocation.action, provider="ajenda_brain", summary=summary,
-                                payload={"research_report":report}, inspected=reviewed)],
-                            summary=summary, confidence=0.82, limitations=limitations)
+        return ActionResult(
+            action=invocation.action,
+            provider="ajenda_brain",
+            side_effect_class=SideEffectClass.INTERNAL_READ,
+            output={"research_report": report},
+            evidence=[
+                _evidence(
+                    context=context,
+                    action=invocation.action,
+                    provider="ajenda_brain",
+                    summary=summary,
+                    payload={"research_report": report},
+                    inspected=reviewed,
+                )
+            ],
+            summary=summary,
+            confidence=0.82,
+            limitations=limitations,
+        )
     if payload.source_kind == "calendar_conflicts":
-        report = synthesize_calendar_conflict_observation(payload.calendar_events,payload.objective)
+        report = synthesize_calendar_conflict_observation(payload.calendar_events, payload.objective)
         reviewed = report["reviewed_event_ids"]
         limitations = report["evidence_gaps"]
         summary = f"Reviewed {len(reviewed)} events; found {report['conflict_count']} overlapping busy event pairs."
-        return ActionResult(action=invocation.action, provider="ajenda_brain", side_effect_class=SideEffectClass.INTERNAL_READ,
-                            output={"research_report":report}, evidence=[_evidence(
-                                context=context, action=invocation.action, provider="ajenda_brain", summary=summary,
-                                payload={"research_report":report}, inspected=reviewed)],
-                            summary=summary, confidence=0.9, limitations=limitations)
+        return ActionResult(
+            action=invocation.action,
+            provider="ajenda_brain",
+            side_effect_class=SideEffectClass.INTERNAL_READ,
+            output={"research_report": report},
+            evidence=[
+                _evidence(
+                    context=context,
+                    action=invocation.action,
+                    provider="ajenda_brain",
+                    summary=summary,
+                    payload={"research_report": report},
+                    inspected=reviewed,
+                )
+            ],
+            summary=summary,
+            confidence=0.9,
+            limitations=limitations,
+        )
     if payload.source_kind == "mail_requests":
         report = synthesize_mail_request_observation(payload.email_messages, payload.objective)
         reviewed = report["reviewed_message_ids"]
         requests = report["outstanding_requests"]
         limitations = report["evidence_gaps"]
         summary = f"Reviewed {len(reviewed)} messages; identified {len(requests)} explicit requests requiring resolution review."
-        return ActionResult(action=invocation.action, provider="ajenda_brain",
-                            side_effect_class=SideEffectClass.INTERNAL_READ,
-                            output={"research_report": report}, evidence=[_evidence(
-                                context=context, action=invocation.action, provider="ajenda_brain",
-                                summary=summary, payload={"research_report": report}, inspected=reviewed)],
-                            summary=summary, confidence=0.82, limitations=limitations)
+        return ActionResult(
+            action=invocation.action,
+            provider="ajenda_brain",
+            side_effect_class=SideEffectClass.INTERNAL_READ,
+            output={"research_report": report},
+            evidence=[
+                _evidence(
+                    context=context,
+                    action=invocation.action,
+                    provider="ajenda_brain",
+                    summary=summary,
+                    payload={"research_report": report},
+                    inspected=reviewed,
+                )
+            ],
+            summary=summary,
+            confidence=0.82,
+            limitations=limitations,
+        )
     rows: list[dict[str, Any]] = []
     source_urls: list[str] = []
     crm_gaps: list[str] = []
@@ -1011,7 +1155,9 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
                 "website": item.get("website") or item.get("url"),
                 "summary": str(item.get("research_summary") or "No supported summary available."),
                 "product_description": str(item.get("product_description") or ""),
-                "services": _explicit_services(item.get("services")) if item.get("source") == "local_fixture" and item.get("identity_status") == "verified" else [],
+                "services": _explicit_services(item.get("services"))
+                if item.get("source") == "local_fixture" and item.get("identity_status") == "verified"
+                else [],
                 "identity_status": str(item.get("identity_status") or "unverified"),
                 "sources": sources,
             }
@@ -1045,7 +1191,11 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
         ),
     }
     positive = ". ".join(operational_positive_spans(payload.objective))
-    if payload.source_kind == "research" and service_comparison_requested(positive) and strongest_match_requested(positive):
+    if (
+        payload.source_kind == "research"
+        and service_comparison_requested(positive)
+        and strongest_match_requested(positive)
+    ):
         report["recommendation"] = recommend_service_breadth(rows)
         if report["recommendation"]["status"] != "conditional":
             limitations.append("No unique evidence-supported service breadth recommendation.")

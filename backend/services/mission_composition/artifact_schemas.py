@@ -8,14 +8,17 @@ claim that an artifact has actually been produced.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.services.mission_composition.deliverable_contract import DeliverableFieldKey
 from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY
 from backend.services.plugins.contracts import (
-    company_attribute_observations, company_collection_attribute_scope, company_contacts_observed, partition_company_attribute_matches,
+    company_attribute_observations,
+    company_collection_attribute_scope,
+    company_contacts_observed,
+    partition_company_attribute_matches,
 )
 
 
@@ -109,7 +112,9 @@ VERIFIED_PROSPECT_CANDIDATES_SCHEMA = CompositionArtifactSchema(
             required_when_item_exists=False,
         ),
         ArtifactFieldProjection(deliverable_field="website", json_path="$[].website", scope="per_item"),
-        ArtifactFieldProjection(deliverable_field="services", json_path="$[].services", scope="per_item", required_when_item_exists=False),
+        ArtifactFieldProjection(
+            deliverable_field="services", json_path="$[].services", scope="per_item", required_when_item_exists=False
+        ),
         ArtifactFieldProjection(
             deliverable_field="product_description", json_path="$[].product_description", scope="per_item"
         ),
@@ -426,11 +431,15 @@ CRM_RECORDS_SCHEMA = CompositionArtifactSchema(
         ),
         ArtifactFieldProjection(deliverable_field="research_source", json_path="$[].source", scope="per_item"),
         ArtifactFieldProjection(
-            deliverable_field="contacts", json_path="$[].contacts", scope="per_item",
+            deliverable_field="contacts",
+            json_path="$[].contacts",
+            scope="per_item",
             required_when_item_exists=False,
         ),
         ArtifactFieldProjection(
-            deliverable_field="missing_information", json_path="$[].missing_information", scope="per_item",
+            deliverable_field="missing_information",
+            json_path="$[].missing_information",
+            scope="per_item",
             required_when_item_exists=False,
         ),
     ),
@@ -492,25 +501,36 @@ def _public_prospect_errors(item: dict[str, Any], index: int) -> list[str]:
 
 
 def crm_filtered_collection_evidence(
-    metadata: dict[str, Any], output: dict[str, Any],
+    metadata: dict[str, Any],
+    output: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Retain the bound predicate and provider scan alongside the row artifact."""
     invocation = metadata.get("tool_invocation")
     inp = invocation.get("input") if isinstance(invocation, dict) else None
     context = inp.get("context") if isinstance(inp, dict) else None
-    if not isinstance(context, dict) or ("company_attribute_filter" not in context and context.get("crm_match_mode") != "bounded_companies"):
+    if (
+        not isinstance(invocation, dict)
+        or not isinstance(inp, dict)
+        or not isinstance(context, dict)
+        or ("company_attribute_filter" not in context and context.get("crm_match_mode") != "bounded_companies")
+    ):
         return None
     return {
-        "action":invocation.get("action"), "lead":inp.get("lead"),
-        "require_external_crm":context.get("require_external_crm"),
-        "match_mode":context.get("crm_match_mode"), "predicate":context.get("company_attribute_filter"), "requested_quantity":context.get("requested_quantity"),
-        "include_associated_contacts":context.get("include_associated_contacts"),
-        "missing_attribute_fields":context.get("missing_attribute_fields"),
-        "source":output.get("source"), "plugin_required":output.get("plugin_required"),
-        "external_attempt_failed":output.get("external_attempt_failed"),
-        "real_response":output.get("real_response"),
-        "collection":output.get("crm_collection"),
-        "scan":output.get("crm_scan_records"), "matches":output.get("crm_matches"),
+        "action": invocation.get("action"),
+        "lead": inp.get("lead"),
+        "require_external_crm": context.get("require_external_crm"),
+        "match_mode": context.get("crm_match_mode"),
+        "predicate": context.get("company_attribute_filter"),
+        "requested_quantity": context.get("requested_quantity"),
+        "include_associated_contacts": context.get("include_associated_contacts"),
+        "missing_attribute_fields": context.get("missing_attribute_fields"),
+        "source": output.get("source"),
+        "plugin_required": output.get("plugin_required"),
+        "external_attempt_failed": output.get("external_attempt_failed"),
+        "real_response": output.get("real_response"),
+        "collection": output.get("crm_collection"),
+        "scan": output.get("crm_scan_records"),
+        "matches": output.get("crm_matches"),
     }
 
 
@@ -529,56 +549,81 @@ def validate_crm_filtered_collection(payload: Any, evidence: Any) -> tuple[str, 
     predicate = evidence.get("predicate")
     if (
         evidence.get("action") not in ("sales.research", "crm.research")
-        or evidence.get("lead") != {} or evidence.get("require_external_crm") is not True
-        or evidence.get("match_mode") != "all_companies" or evidence.get("source") != "hubspot"
-        or evidence.get("plugin_required") is not True or evidence.get("external_attempt_failed")
-        or not isinstance(response, dict) or response.get("status_code") != 200
-        or not isinstance(collection, dict) or collection.get("scope") != "all_companies"
+        or evidence.get("lead") != {}
+        or evidence.get("require_external_crm") is not True
+        or evidence.get("match_mode") != "all_companies"
+        or evidence.get("source") != "hubspot"
+        or evidence.get("plugin_required") is not True
+        or evidence.get("external_attempt_failed")
+        or not isinstance(response, dict)
+        or response.get("status_code") != 200
+        or not isinstance(collection, dict)
+        or collection.get("scope") != "all_companies"
         or collection.get("complete") is not True
-        or type(collection.get("page_count")) is not int or collection["page_count"] < 1
+        or type(collection.get("page_count")) is not int
+        or collection["page_count"] < 1
         or collection.get("attribute_filter") != predicate
-        or not isinstance(scan, list) or not isinstance(raw_matches, list)
-        or type(collection.get("scanned_count")) is not int or collection["scanned_count"] != len(scan)
-        or type(collection.get("count")) is not int or collection["count"] != len(payload)
+        or not isinstance(scan, list)
+        or not isinstance(raw_matches, list)
+        or type(collection.get("scanned_count")) is not int
+        or collection["scanned_count"] != len(scan)
+        or type(collection.get("count")) is not int
+        or collection["count"] != len(payload)
     ):
         return ("CRM filtered collection completeness or provider scope invalid",)
     contacts_requested = evidence.get("include_associated_contacts") is True
     missing_fields = evidence.get("missing_attribute_fields")
     try:
         observation_scope = company_collection_attribute_scope(missing_fields, predicate)
-        matches, unknown = partition_company_attribute_matches(scan, predicate, observation_scope=observation_scope)
+        matches, unknown = partition_company_attribute_matches(
+            scan, cast(dict[str, str], predicate), observation_scope=observation_scope
+        )
     except (ValueError, TypeError, KeyError):
         return ("CRM filtered collection scan cannot prove predicate",)
     if (
-        raw_matches != matches or len(matches) != len(payload)
+        raw_matches != matches
+        or len(matches) != len(payload)
         or collection.get("unknown_record_ids") != unknown
-        or type(collection.get("unknown_count")) is not int or collection["unknown_count"] != len(unknown)
+        or type(collection.get("unknown_count")) is not int
+        or collection["unknown_count"] != len(unknown)
         or collection.get("result_status") != ("matches_found" if matches else "no_stored_matches")
     ):
         return ("CRM filtered collection matches or unknown values do not reconcile",)
     if contacts_requested and collection.get("associated_contacts_complete") is not True:
         return ("CRM filtered association collection incomplete",)
-    if missing_fields and (collection.get("attribute_observations_complete") is not True
-                           or collection.get("observed_attribute_fields") != missing_fields):
+    if missing_fields and (
+        collection.get("attribute_observations_complete") is not True
+        or collection.get("observed_attribute_fields") != missing_fields
+    ):
         return ("CRM filtered attribute collection incomplete",)
     matched_ids = {str(raw["id"]) for raw in matches}
-    if any(("contacts" in item or "contact_association" in item) and
-           (not contacts_requested or str(item["id"]) not in matched_ids) for item in scan):
+    if any(
+        ("contacts" in item or "contact_association" in item)
+        and (not contacts_requested or str(item["id"]) not in matched_ids)
+        for item in scan
+    ):
         return ("CRM filtered collection includes out-of-scope contacts",)
     for row, raw in zip(payload, matches, strict=True):
         if (
-            not isinstance(row, dict) or row.get("id") != str(raw["id"])
+            not isinstance(row, dict)
+            or row.get("id") != str(raw["id"])
             or row.get("provider_properties") != raw.get("properties")
-            or row.get("source") != "hubspot" or row.get("real") is not True
+            or row.get("source") != "hubspot"
+            or row.get("real") is not True
             or row.get("company") != str(raw["properties"].get("name") or "").strip()
         ):
             return ("CRM filtered collection canonical record differs from provider identity",)
-        if row.get("observed_attribute_fields") != raw.get("observed_attribute_fields") or row.get("properties") != raw.get("properties"):
+        if row.get("observed_attribute_fields") != raw.get("observed_attribute_fields") or row.get(
+            "properties"
+        ) != raw.get("properties"):
             return ("CRM filtered collection canonical attribute scope differs from provider",)
         if contacts_requested:
-            if (not company_contacts_observed(raw) or not company_contacts_observed(row)
-                    or row.get("contacts") != raw.get("contacts")
-                    or row.get("contact_association") != raw.get("contact_association")):
+            if (
+                not company_contacts_observed(raw)
+                or not company_contacts_observed(row)
+                or row.get("contacts") != raw.get("contacts")
+                or row.get("contact_association") != raw.get("contact_association")
+            ):
                 return ("CRM filtered canonical association differs from provider evidence",)
         elif "contacts" in row or "contact_association" in row:
             return ("CRM filtered canonical record includes unrequested contacts",)
@@ -605,19 +650,30 @@ def validate_crm_bounded_collection(payload: Any, evidence: Any) -> tuple[str, .
     quantity = evidence.get("requested_quantity")
     if (
         evidence.get("action") not in ("sales.research", "crm.research")
-        or evidence.get("lead") != {} or evidence.get("require_external_crm") is not True
-        or evidence.get("match_mode") != "bounded_companies" or evidence.get("predicate") is not None
-        or type(quantity) is not int or not 1 <= quantity <= 50
-        or not isinstance(raw, list) or len(raw) != quantity or len(payload) != quantity
-        or not isinstance(collection, dict) or collection.get("scope") != "bounded_companies"
+        or evidence.get("lead") != {}
+        or evidence.get("require_external_crm") is not True
+        or evidence.get("match_mode") != "bounded_companies"
+        or evidence.get("predicate") is not None
+        or type(quantity) is not int
+        or not 1 <= quantity <= 50
+        or not isinstance(raw, list)
+        or len(raw) != quantity
+        or len(payload) != quantity
+        or not isinstance(collection, dict)
+        or collection.get("scope") != "bounded_companies"
         or collection.get("selection_complete") is not True
         or type(collection.get("complete")) is not bool
-        or type(collection.get("page_count")) is not int or collection["page_count"] < 1
-        or type(collection.get("requested_quantity")) is not int or collection["requested_quantity"] != quantity
-        or type(collection.get("count")) is not int or collection["count"] != quantity
-        or evidence.get("source") != "hubspot" or evidence.get("plugin_required") is not True
+        or type(collection.get("page_count")) is not int
+        or collection["page_count"] < 1
+        or type(collection.get("requested_quantity")) is not int
+        or collection["requested_quantity"] != quantity
+        or type(collection.get("count")) is not int
+        or collection["count"] != quantity
+        or evidence.get("source") != "hubspot"
+        or evidence.get("plugin_required") is not True
         or evidence.get("external_attempt_failed")
-        or not isinstance(response, dict) or response.get("status_code") != 200
+        or not isinstance(response, dict)
+        or response.get("status_code") != 200
     ):
         return ("CRM bounded selection completeness or provider scope invalid",)
     fields = evidence.get("missing_attribute_fields")
@@ -627,7 +683,10 @@ def validate_crm_bounded_collection(payload: Any, evidence: Any) -> tuple[str, .
             observation_scope = company_collection_attribute_scope(fields, None)
         except (ValueError, TypeError):
             return ("CRM bounded attribute scope invalid",)
-        if collection.get("attribute_observations_complete") is not True or collection.get("observed_attribute_fields") != fields:
+        if (
+            collection.get("attribute_observations_complete") is not True
+            or collection.get("observed_attribute_fields") != fields
+        ):
             return ("CRM bounded attribute observations incomplete",)
     if contacts_requested and collection.get("associated_contacts_complete") is not True:
         return ("CRM bounded association observations incomplete",)
@@ -638,10 +697,15 @@ def validate_crm_bounded_collection(payload: Any, evidence: Any) -> tuple[str, .
         rid = str(original.get("id") or "").strip()
         props = original.get("properties")
         if (
-            not rid or rid in ids or not isinstance(props, dict)
-            or row.get("id") != rid or row.get("provider_record_id") != rid
-            or row.get("provider_properties") != props or row.get("properties") != props
-            or row.get("source") != "hubspot" or row.get("real") is not True
+            not rid
+            or rid in ids
+            or not isinstance(props, dict)
+            or row.get("id") != rid
+            or row.get("provider_record_id") != rid
+            or row.get("provider_properties") != props
+            or row.get("properties") != props
+            or row.get("source") != "hubspot"
+            or row.get("real") is not True
             or row.get("company") != (str(props.get("name") or "").strip() or None)
             or row.get("observed_attribute_fields") != original.get("observed_attribute_fields")
         ):
@@ -658,7 +722,8 @@ def validate_crm_bounded_collection(payload: Any, evidence: Any) -> tuple[str, .
             return ("CRM bounded record includes unrequested attribute report",)
         if contacts_requested:
             if (
-                not company_contacts_observed(original) or not company_contacts_observed(row)
+                not company_contacts_observed(original)
+                or not company_contacts_observed(row)
                 or row.get("contacts") != original.get("contacts")
                 or row.get("contact_association") != original.get("contact_association")
             ):
@@ -669,7 +734,10 @@ def validate_crm_bounded_collection(payload: Any, evidence: Any) -> tuple[str, .
 
 
 def validate_artifact_payload(
-    schema: CompositionArtifactSchema, payload: Any, *, crm_collection_evidence: dict[str, Any] | None = None,
+    schema: CompositionArtifactSchema,
+    payload: Any,
+    *,
+    crm_collection_evidence: dict[str, Any] | None = None,
     verified_result_evidence: dict[str, Any] | None = None,
 ) -> tuple[str, ...]:
     """Validate one emitted artifact payload against its declared structural schema."""
@@ -728,11 +796,14 @@ def validate_artifact_payload(
                 if "missing_information" in item:
                     try:
                         fields = item.get("observed_attribute_fields")
-                        observed = company_attribute_observations(item, fields)
-                        if proven_filtered_collection:
+                        observed = company_attribute_observations(item, cast(list[str] | tuple[str, ...], fields))
+                        if proven_filtered_collection and crm_collection_evidence is not None:
                             requested = crm_collection_evidence.get("missing_attribute_fields")
                             observed = {field: observed[field] for field in requested or ()}
-                        if item.get("provider_properties") != item.get("properties") or item["missing_information"] != observed:
+                        if (
+                            item.get("provider_properties") != item.get("properties")
+                            or item["missing_information"] != observed
+                        ):
                             raise ValueError("attribute report differs from provider response")
                     except (ValueError, TypeError):
                         errors.append(f"item {index} invalid CRM missing-attribute evidence")

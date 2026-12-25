@@ -107,9 +107,7 @@ from backend.services.quota_enforcement import (
 
 
 class MissionCompositionError(ValueError):
-    def __init__(
-        self, *, code: str, message: str, violations: list[dict[str, Any]] | None = None
-    ) -> None:
+    def __init__(self, *, code: str, message: str, violations: list[dict[str, Any]] | None = None) -> None:
         self.code = code
         self.message = message
         self.violations = violations
@@ -161,7 +159,9 @@ def _runtime_deliverable_request(intent: MissionIntent) -> DeliverableRequest | 
         crm_collection_scope_key(entity) is not None and entity.attributes.get("missing_attribute_fields")
         for entity in intent.target_entities
     ):
-        fields.append(DeliverableFieldRequirement(field_key="missing_information", source_text="missing company attributes"))
+        fields.append(
+            DeliverableFieldRequirement(field_key="missing_information", source_text="missing company attributes")
+        )
     if "qualify_prospects" in outcomes:
         fields.extend(
             (
@@ -443,7 +443,9 @@ class MissionCompositionService:
                     "instruction_sha256": request.raw_instruction_sha256,
                     "grants_execution_authority": False,
                 }
-                jobs = [job_for_intent(BUSINESS_JOBS_BY_KEY[item.job_key], intent) for item in planner_result.proposal.jobs]
+                jobs = [
+                    job_for_intent(BUSINESS_JOBS_BY_KEY[item.job_key], intent) for item in planner_result.proposal.jobs
+                ]
         selections, missing = resolve_jobs(
             jobs,
             intent=intent,
@@ -742,11 +744,17 @@ class MissionCompositionService:
             (
                 (
                     f"{entity.attributes.get('requested_quantity', 'All')} {entity.attributes['object_type']} records in {entity.attributes['connector']}"
-                    + (" " + express_company_attribute_filter(entity.attributes["company_attribute_filter"])
-                       if entity.attributes.get("company_attribute_filter") else "")
+                    + (
+                        " " + express_company_attribute_filter(entity.attributes["company_attribute_filter"])
+                        if entity.attributes.get("company_attribute_filter")
+                        else ""
+                    )
                     + (" and their associated contacts" if entity.attributes.get("related_object") == "contact" else "")
-                    + ("; inspect missing attributes: " + ", ".join(entity.attributes["missing_attribute_fields"])
-                       if entity.attributes.get("missing_attribute_fields") else "")
+                    + (
+                        "; inspect missing attributes: " + ", ".join(entity.attributes["missing_attribute_fields"])
+                        if entity.attributes.get("missing_attribute_fields")
+                        else ""
+                    )
                     + " only"
                 )
                 if crm_collection_scope_key(entity) is not None

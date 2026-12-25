@@ -9,8 +9,19 @@ from typing import Any
 
 from backend.services.ajenda_demo_fixtures import local_fixture_scope_keys
 from backend.services.mission_composition.contracts import MissionIntent, is_ranking_only_instruction
-from backend.services.mission_composition.interpretation.lexical import positive_clause_text, valid_company_attribute_fields, valid_company_attribute_filter
-from backend.services.mission_composition.job_catalog import report_uses_internal_crm, report_uses_mail_requests, report_uses_calendar_conflicts, report_uses_joint_commitments, draft_uses_existing_prospects
+from backend.services.mission_composition.interpretation.lexical import (
+    positive_clause_text,
+    valid_company_attribute_fields,
+    valid_company_attribute_filter,
+)
+from backend.services.mission_composition.job_catalog import (
+    crm_uses_observed_contact_destination,
+    draft_uses_existing_prospects,
+    report_uses_calendar_conflicts,
+    report_uses_internal_crm,
+    report_uses_joint_commitments,
+    report_uses_mail_requests,
+)
 
 _DEFAULT_PROSPECT_COUNT = 3
 _MONTHS = {
@@ -662,7 +673,17 @@ def build_action_input(
         return {
             "objective": intent.objective[:1000],
             "prospects": [],
-            **({"source_kind": "joint_commitments"} if report_uses_joint_commitments(intent) else {"source_kind": "calendar_conflicts"} if report_uses_calendar_conflicts(intent) else {"source_kind": "mail_requests"} if report_uses_mail_requests(intent) else {"source_kind": "internal_crm"} if report_uses_internal_crm(intent) else {}),
+            **(
+                {"source_kind": "joint_commitments"}
+                if report_uses_joint_commitments(intent)
+                else {"source_kind": "calendar_conflicts"}
+                if report_uses_calendar_conflicts(intent)
+                else {"source_kind": "mail_requests"}
+                if report_uses_mail_requests(intent)
+                else {"source_kind": "internal_crm"}
+                if report_uses_internal_crm(intent)
+                else {}
+            ),
             # A synthesis node is only selected when the graph includes the
             # upstream research job. Never report synthetic success if that
             # dependency artifact is absent at runtime.
@@ -939,13 +960,22 @@ def build_action_input(
         }
         if require_external and primary_entity is not None and primary_entity.type == "company_collection":
             attributes = primary_entity.attributes
-            if (len(intent.target_entities) != 1 or intent.requested_quantity != attributes.get("requested_quantity")
-                    or primary_entity.name or primary_entity.industry or primary_entity.location
-                    or attributes.get("connector") != "hubspot" or attributes.get("object_type") != "company"
-                    or attributes.get("selection") not in {"all", "bounded"}
-                    or (attributes.get("selection") == "bounded") != (intent.requested_quantity is not None)
-                    or (intent.requested_quantity is not None and (type(intent.requested_quantity) is not int or not 1 <= intent.requested_quantity <= 50))
-                    or attributes.get("related_object") not in (None, "contact")):
+            if (
+                len(intent.target_entities) != 1
+                or intent.requested_quantity != attributes.get("requested_quantity")
+                or primary_entity.name
+                or primary_entity.industry
+                or primary_entity.location
+                or attributes.get("connector") != "hubspot"
+                or attributes.get("object_type") != "company"
+                or attributes.get("selection") not in {"all", "bounded"}
+                or (attributes.get("selection") == "bounded") != (intent.requested_quantity is not None)
+                or (
+                    intent.requested_quantity is not None
+                    and (type(intent.requested_quantity) is not int or not 1 <= intent.requested_quantity <= 50)
+                )
+                or attributes.get("related_object") not in (None, "contact")
+            ):
                 raise ValueError("Unsupported HubSpot collection scope")
             missing_fields = attributes.get("missing_attribute_fields")
             if missing_fields is not None and not valid_company_attribute_fields(missing_fields):
@@ -955,13 +985,23 @@ def build_action_input(
                 intent.requested_quantity is not None or not valid_company_attribute_filter(predicate)
             ):
                 raise ValueError("Unsupported company attribute filter scope")
-            return {"lead": {}, "context": {"require_external_crm": True, "crm_source": "hubspot",
+            return {
+                "lead": {},
+                "context": {
+                    "require_external_crm": True,
+                    "crm_source": "hubspot",
                     "crm_match_mode": "bounded_companies" if intent.requested_quantity is not None else "all_companies",
-                    **({"requested_quantity": intent.requested_quantity} if intent.requested_quantity is not None else {}),
+                    **(
+                        {"requested_quantity": intent.requested_quantity}
+                        if intent.requested_quantity is not None
+                        else {}
+                    ),
                     **({"include_associated_contacts": True} if attributes.get("related_object") == "contact" else {}),
-                    **({"missing_attribute_fields":list(missing_fields)} if missing_fields else {}),
-                    **({"company_attribute_filter":dict(predicate)} if predicate else {}),
-                    "objective": intent.objective[:300]}}
+                    **({"missing_attribute_fields": list(missing_fields)} if missing_fields else {}),
+                    **({"company_attribute_filter": dict(predicate)} if predicate else {}),
+                    "objective": intent.objective[:300],
+                },
+            }
         if require_external:
             crm_source = _source_instruction(intent).lower()
             # sales.research only searches by company/domain — reject scopes the adapter drops.
@@ -1074,9 +1114,18 @@ def build_action_input(
         }
     if action_name == "sales.draft_followup":
         if draft_uses_existing_prospects(intent):
-            return {"recipient_name":"", "topic":"Follow-up about possible next steps","tone":"professional",
-                    "prospects":[], "context":{"binding_required":True,"binding_source":"crm_records",
-                    "existing_prospect_followup":True,"objective":intent.objective[:300]}}
+            return {
+                "recipient_name": "",
+                "topic": "Follow-up about possible next steps",
+                "tone": "professional",
+                "prospects": [],
+                "context": {
+                    "binding_required": True,
+                    "binding_source": "crm_records",
+                    "existing_prospect_followup": True,
+                    "objective": intent.objective[:300],
+                },
+            }
         explicit = _explicit_email(intent)
         recipient_name = explicit or "Prospect (pending enrichment)"
         return {
@@ -1105,8 +1154,15 @@ def build_action_input(
             },
         }
     if action_name == "gtm.email_check":
-        return {"query": _gmail_query(intent, source_scope=source_scope), "limit": 50 if report_uses_joint_commitments(intent) else max(limit, 10),
-                **({"include_body": True} if report_uses_mail_requests(intent) or report_uses_joint_commitments(intent) else {})}
+        return {
+            "query": _gmail_query(intent, source_scope=source_scope),
+            "limit": 50 if report_uses_joint_commitments(intent) else max(limit, 10),
+            **(
+                {"include_body": True}
+                if report_uses_mail_requests(intent) or report_uses_joint_commitments(intent)
+                else {}
+            ),
+        }
     if action_name == "salesforce.soql_read":
         return {"soql": _salesforce_soql(intent), "api_version": "v59.0"}
     if action_name == "gtm.crm_upsert":
@@ -1117,17 +1173,34 @@ def build_action_input(
             if entity.name and entity.type in {"company", "person", "contact"}:
                 named = entity.name
                 break
+        if crm_uses_observed_contact_destination(intent):
+            return {
+                "record_type": "contact",
+                "data": {},
+                "context": {
+                    "source": "mission_composition",
+                    "binding_required": True,
+                    "binding_source": "observed_contact_evidence",
+                    "qualification_required": "qualify_prospects" in intent.requested_outcomes,
+                    "requested_quantity": _prospect_count(intent),
+                },
+            }
         verified_only = (
             "research_prospects" in intent.requested_outcomes
             and "qualify_prospects" not in intent.requested_outcomes
             and not ({"internal_crm_source", "hubspot_source"} & set(intent.context_requirements))
         )
         if verified_only:
-            return {"record_type": "company", "data": {}, "context": {
-                "source": "mission_composition", "binding_required": True,
-                "binding_source": "verified_prospect_candidates",
-                "binding_path": "$.verified_prospect_candidates",
-            }}
+            return {
+                "record_type": "company",
+                "data": {},
+                "context": {
+                    "source": "mission_composition",
+                    "binding_required": True,
+                    "binding_source": "verified_prospect_candidates",
+                    "binding_path": "$.verified_prospect_candidates",
+                },
+            }
         return {
             "record_type": "contact",
             "data": {
@@ -1159,7 +1232,7 @@ def build_action_input(
         }
     if action_name == "record.search":
         if draft_uses_existing_prospects(intent):
-            return {"record_type":"contact","query":"","limit":20,"active_prospects_only":True}
+            return {"record_type": "contact", "query": "", "limit": 20, "active_prospects_only": True}
         return {
             "record_type": "account",
             # Internal CRM missions request a bounded record set. Matching the
@@ -1225,14 +1298,24 @@ def build_action_input(
         payload: dict[str, Any] = {"calendar_id": "primary", "limit": max(limit, 20)}
         if report_uses_calendar_conflicts(intent) or report_uses_joint_commitments(intent):
             text = intent.raw_instruction or intent.normalized_instruction or intent.objective
-            if start and end and (len(_NAMED_DAY.findall(text)) + len(_ISO_DAY.findall(text)) != 1
-                    or re.search(r"\b(?:through|until|between|before|after)\b|\b\d{1,2}:\d{2}\b", text, re.I)):
-                raise ValueError("Conflict review currently supports a single named UTC day or the upcoming seven-day window")
+            if (
+                start
+                and end
+                and (
+                    len(_NAMED_DAY.findall(text)) + len(_ISO_DAY.findall(text)) != 1
+                    or re.search(r"\b(?:through|until|between|before|after)\b|\b\d{1,2}:\d{2}\b", text, re.I)
+                )
+            ):
+                raise ValueError(
+                    "Conflict review currently supports a single named UTC day or the upcoming seven-day window"
+                )
             if not (start and end):
                 # Explicit default review horizon for "upcoming". Other dates
                 # are not silently widened. UTC minute precision stabilizes the
                 # planned time window; downstream reads use the pinned bounds.
-                if (not report_uses_joint_commitments(intent) and not re.search(r"\bupcoming\b", text, re.I)) or re.search(r"\b(?:today|tomorrow|next|last|past|until|through|after|before)\b|\d", text, re.I):
+                if (
+                    not report_uses_joint_commitments(intent) and not re.search(r"\bupcoming\b", text, re.I)
+                ) or re.search(r"\b(?:today|tomorrow|next|last|past|until|through|after|before)\b|\d", text, re.I):
                     raise ValueError("Set an explicit calendar review date or request upcoming events")
                 now = datetime.now(UTC).replace(second=0, microsecond=0)
                 start, end = (value.isoformat().replace("+00:00", "Z") for value in (now, now + timedelta(days=7)))

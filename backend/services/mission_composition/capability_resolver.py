@@ -20,7 +20,12 @@ from backend.services.mission_composition.contracts import (
     JobDependency,
     MissionIntent,
 )
-from backend.services.mission_composition.job_catalog import draft_uses_existing_prospects, BUSINESS_JOBS_BY_KEY, job_for_intent, list_business_jobs
+from backend.services.mission_composition.job_catalog import (
+    BUSINESS_JOBS_BY_KEY,
+    draft_uses_existing_prospects,
+    job_for_intent,
+    list_business_jobs,
+)
 from backend.services.operating_charter import (
     OperatingCharter,
     OperatingCharterViolation,
@@ -28,7 +33,7 @@ from backend.services.operating_charter import (
     default_operating_charter,
 )
 from backend.services.tools.action_registry import get_default_action_registry
-from backend.services.tools.schemas import SideEffectClass, ToolInvocation
+from backend.services.tools.schemas import CredentialReference, SideEffectClass, ToolInvocation
 from backend.services.tools.side_effect_resolvers import (
     credential_reference_external_read,
     credential_reference_external_write,
@@ -463,11 +468,14 @@ def evaluate_action_candidate(
     # Only credential-dependent resolvers can be evaluated before action inputs
     # are compiled. Input-dependent resolvers retain their planning default.
     definition = registry.get(action_name)
-    if definition.side_effect_resolver in (
-        credential_reference_external_read, credential_reference_external_write
-    ):
+    if definition.side_effect_resolver in (credential_reference_external_read, credential_reference_external_write):
         side_effect = definition.side_effect_for(
-            ToolInvocation(action=action_name, credential_reference=credential_reference)
+            ToolInvocation(
+                action=action_name,
+                credential_reference=CredentialReference.model_validate(credential_reference)
+                if credential_reference
+                else None,
+            )
         )
 
     allowed, charter_message = _charter_allows(action_name=action_name, charter=charter, side_effect=side_effect)

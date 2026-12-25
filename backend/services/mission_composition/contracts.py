@@ -768,28 +768,42 @@ class MissionIntent(BaseModel):
         Historical records without source-linked predicate evidence abstain.
         """
         from backend.services.mission_composition.interpretation.lexical import (
-            CARDINAL_WORDS, conditional_predicate_evidence, verified_result_selection,
+            CARDINAL_WORDS,
+            conditional_predicate_evidence,
             operational_positive_spans,
+            verified_result_selection,
         )
 
         if (
             self.interpreter_version != "45"
             or self.requested_outcomes != ["research_prospects"]
             or self.quantity_provenance != "explicit"
-            or self.requested_quantity is None or self.requested_quantity > 20
+            or self.requested_quantity is None
+            or self.requested_quantity > 20
             or set(self.context_requirements) != {"conditional_operation_scope"}
-            or self.deliverable_request is not None or self.qualification_quantity is not None
-            or self.ambiguity or self.contradictions or self.unsupported_outcomes
-            or self.unmatched_material_clauses or self.unmatched_material_units
-            or not self.interpretation_ready or self.semantic_evidence_omitted_count
+            or self.deliverable_request is not None
+            or self.qualification_quantity is not None
+            or self.ambiguity
+            or self.contradictions
+            or self.unsupported_outcomes
+            or self.unmatched_material_clauses
+            or self.unmatched_material_units
+            or not self.interpretation_ready
+            or self.semantic_evidence_omitted_count
             or len(self.target_entities) != 1
         ):
             return None
         target = self.target_entities[0]
         if (
-            target.type != "company" or target.provenance != "explicit"
-            or not target.industry or not target.location
-            or target.attributes or target.name or target.domain or target.email or target.url
+            target.type != "company"
+            or target.provenance != "explicit"
+            or not target.industry
+            or not target.location
+            or target.attributes
+            or target.name
+            or target.domain
+            or target.email
+            or target.url
             or target.radius_km is not None
         ):
             return None
@@ -798,7 +812,8 @@ class MissionIntent(BaseModel):
         if selection is None or selection.subject_type != "company" or selection.threshold != self.requested_quantity:
             return None
         evidence = {
-            e.field_path: (e.normalized_value, e.source_text) for e in self.interpretation_evidence
+            e.field_path: (e.normalized_value, e.source_text)
+            for e in self.interpretation_evidence
             if e.rule_id == "lexical.conditional_predicate"
         }
         if not evidence or evidence != conditional_predicate_evidence(text):
@@ -808,11 +823,16 @@ class MissionIntent(BaseModel):
         # The terminal binding must not reinterpret a different population or
         # swallow another positive action outside the result selection.
         if set(operational_positive_spans(text)) != {
-            selection.antecedent_span, selection.occurrence.observation.consequent
+            selection.antecedent_span,
+            selection.occurrence.observation.consequent,
         }:
             return None
         # Use the explicit population count from its own span, not the threshold.
-        match = re.match(r"^(?:please\s+)?(?:find|research|identify|discover|locate|search for)\s+(\w+)\s+", selection.antecedent_span, re.I)
+        match = re.match(
+            r"^(?:please\s+)?(?:find|research|identify|discover|locate|search for)\s+(\w+)\s+",
+            selection.antecedent_span,
+            re.I,
+        )
         if match is None:
             return None
         token = match[1].casefold()
@@ -822,13 +842,16 @@ class MissionIntent(BaseModel):
         scope = f"{target.industry} companies in {target.location}"
         # Refuse population qualifiers that the typed market lookup cannot
         # express, even if the location extractor included them in its string.
-        if re.search(r"\b(?:excluding|except|without|not|unless|only|within|near|with|or|but|having|that|whose)\b",
-                     f"{target.industry} {target.location}", re.I):
+        if re.search(
+            r"\b(?:excluding|except|without|not|unless|only|within|near|with|or|but|having|that|whose)\b",
+            f"{target.industry} {target.location}",
+            re.I,
+        ):
             return None
         if not re.fullmatch(
-            re.escape(scope)
-            + r"(?:,?\s+using\s+(?:public web research|publicly available information))?",
-            selection.antecedent_span[match.end():], re.I,
+            re.escape(scope) + r"(?:,?\s+using\s+(?:public web research|publicly available information))?",
+            selection.antecedent_span[match.end() :],
+            re.I,
         ):
             return None
         try:
@@ -873,13 +896,21 @@ class MissionIntent(BaseModel):
             actual = {e.field_path: (e.normalized_value, e.source_text) for e in predicate_entries}
             if (
                 (bool(predicate_entries) and "conditional_operation_scope" not in self.context_requirements)
-                or any(e.interpreter_version != "45" or e.source != ("explicit" if e.source_text is not None else "inferred_deterministic") for e in predicate_entries)
+                or any(
+                    e.interpreter_version != "45"
+                    or e.source != ("explicit" if e.source_text is not None else "inferred_deterministic")
+                    for e in predicate_entries
+                )
                 or len(actual) != len(predicate_entries)
                 or actual != conditional_predicate_evidence(self.normalized_instruction)
-                or bool(predicate_entries) and self.normalized_instruction not in {
-                    normalize_instruction_text(self.raw_instruction, spelling_enabled=enabled).normalized
-                    for enabled in (False, True)
-                }
+                or (
+                    bool(predicate_entries)
+                    and self.normalized_instruction
+                    not in {
+                        normalize_instruction_text(self.raw_instruction, spelling_enabled=enabled).normalized
+                        for enabled in (False, True)
+                    }
+                )
             ):
                 raise ValueError("conditional predicate evidence must match the source occurrence")
         entries = [
@@ -905,7 +936,8 @@ class MissionIntent(BaseModel):
             in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
             identities=self.interpreter_version
             in {"31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
-            ordinal_bindable=self.interpreter_version in {"33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+            ordinal_bindable=self.interpreter_version
+            in {"33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
             grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
             constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44", "45"},
             scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44", "45"},
@@ -922,7 +954,22 @@ class MissionIntent(BaseModel):
             else []
         )
         quote_expected = {}
-        if self.interpreter_version in {"30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}:
+        if self.interpreter_version in {
+            "30",
+            "31",
+            "32",
+            "33",
+            "35",
+            "36",
+            "38",
+            "39",
+            "40",
+            "41",
+            "42",
+            "43",
+            "44",
+            "45",
+        }:
             from backend.services.mission_composition.interpretation.lexical import quoted_evidence_values
 
             quote_expected = quoted_evidence_values(self.normalized_instruction)
@@ -945,7 +992,8 @@ class MissionIntent(BaseModel):
                 or observed
                 != event_graph_evidence(
                     self.normalized_instruction,
-                    grammatical=self.interpreter_version in {"35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
+                    grammatical=self.interpreter_version
+                    in {"35", "36", "38", "39", "40", "41", "42", "43", "44", "45"},
                     constituents=self.interpreter_version in {"38", "39", "40", "41", "42", "43", "44", "45"},
                     scoped_endpoints=self.interpreter_version in {"40", "41", "42", "43", "44", "45"},
                     learned_terms=terms,

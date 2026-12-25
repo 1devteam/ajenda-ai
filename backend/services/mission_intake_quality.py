@@ -468,8 +468,11 @@ def _has_scope_signal(text: str) -> bool:
     # is not sufficient and this quality signal does not authorize execution.
     if re.search(r"\bupcoming\b", lowered):
         from backend.services.mission_composition.interpretation.lexical import source_read_observations
-        if any(row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
-               for row in source_read_observations(text)):
+
+        if any(
+            row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
+            for row in source_read_observations(text)
+        ):
             return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)
 
@@ -501,8 +504,7 @@ def _has_complete_collection_objective(text: str) -> bool:
 
     observation = crm_collection_observation(text)
     return observation is not None and (
-        _normalize_text(observation.span).casefold()
-        == _normalize_text(text).rstrip(".!").strip().casefold()
+        _normalize_text(observation.span).casefold() == _normalize_text(text).rstrip(".!").strip().casefold()
     )
 
 

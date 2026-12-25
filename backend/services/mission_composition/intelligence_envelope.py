@@ -72,7 +72,10 @@ def collect_layer_gaps(
         # These new meaning fields are not yet guaranteed by a declared artifact
         # contract. Do not silently assert a complete executable proposal.
         for requirement in intent.deliverable_request.fields:
-            if requirement.field_key == "services" and {"research.verify_public_candidates", "research.synthesize_report"} <= {step.action_name for step in planned_steps if not step.compile_gap}:
+            if requirement.field_key == "services" and {
+                "research.verify_public_candidates",
+                "research.synthesize_report",
+            } <= {step.action_name for step in planned_steps if not step.compile_gap}:
                 continue
             if requirement.field_key in {"business_information", "services"}:
                 gaps.append(
@@ -320,21 +323,32 @@ def collect_layer_gaps(
         intent.verified_result_target is not None
         and {step.action_name for step in planned_steps if not step.compile_gap}
         == {"web.research", "research.verify_public_candidates"}
-        and any(step.action_name == "research.verify_public_candidates"
-                and step.tool_input.get("minimum_verified_quantity") == 0 for step in planned_steps)
+        and any(
+            step.action_name == "research.verify_public_candidates"
+            and step.tool_input.get("minimum_verified_quantity") == 0
+            for step in planned_steps
+        )
     )
     if "conditional_operation_scope" in intent.context_requirements and not fallback_bound:
-        conditions = [entry for entry in intent.interpretation_evidence
-                      if entry.rule_id == "lexical.conditional_relation"
-                      and entry.field_path.endswith(".condition")]
-        for entry in conditions or [None]:
-            field = entry.field_path if entry is not None else "planned_steps"
-            predicate = entry.source_text if entry is not None else None
+        conditions = [
+            entry
+            for entry in intent.interpretation_evidence
+            if entry.rule_id == "lexical.conditional_relation" and entry.field_path.endswith(".condition")
+        ]
+        for condition_entry in [*conditions] if conditions else [None]:
+            field = condition_entry.field_path if condition_entry is not None else "planned_steps"
+            predicate = condition_entry.source_text if condition_entry is not None else None
             message = "The conditional relationship has no qualified execution binding."
             if predicate:
                 message += f" Condition: {predicate[:650]}."
-            gaps.append(_gap(layer="planner", code="conditional_plan_unsupported", field=field,
-                             message=message + " Named work is retained as a blocked preview."))
+            gaps.append(
+                _gap(
+                    layer="planner",
+                    code="conditional_plan_unsupported",
+                    field=field,
+                    message=message + " Named work is retained as a blocked preview.",
+                )
+            )
     if quantity_unsupported:
         gaps.append(
             _gap(
@@ -518,7 +532,9 @@ def clarifications_from_layer_gaps(
         question = gap.message
         if gap.code == "conditional_plan_unsupported":
             field = gap.field
-            question = (gap.message + " Restate the complete mission with the intended condition and consequence.")[:1000]
+            question = (gap.message + " Restate the complete mission with the intended condition and consequence.")[
+                :1000
+            ]
         key = (field, question)
         if key in seen:
             continue

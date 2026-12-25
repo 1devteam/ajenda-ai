@@ -12,7 +12,11 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from backend.services.mission_composition.contracts import MAX_INTERPRETATION_OBJECTIVE, MAX_INTERPRETATION_OBSERVATIONS, MissionIntent
+from backend.services.mission_composition.contracts import (
+    MAX_INTERPRETATION_OBJECTIVE,
+    MAX_INTERPRETATION_OBSERVATIONS,
+    MissionIntent,
+)
 from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
 from backend.services.mission_composition.vertical_know_how import VerticalKnowHowContract
 

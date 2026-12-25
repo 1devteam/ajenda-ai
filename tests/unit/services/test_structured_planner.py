@@ -16,7 +16,8 @@ from backend.services.mission_composition.structured_planner import (
     validate_planner_proposal,
 )
 from backend.services.mission_composition.vertical_know_how import (
-    REVOPS_V1_KNOW_HOW, REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
+    REVOPS_V1_KNOW_HOW,
+    REVOPS_V1_PUBLIC_VERIFICATION_KNOW_HOW,
 )
 
 
@@ -74,16 +75,24 @@ def test_crm_binding_uses_mission_contract(qualified: bool) -> None:
             PlannerJobProposal(job_key=producer, reason="Produce requested records."),
             PlannerJobProposal(job_key="crm.pipeline_maintenance", depends_on=(producer,), reason="Save records."),
         ),
-        artifact_bindings=(PlannerArtifactBinding(producer_job=producer, output_name=artifact,
-            consumer_job="crm.pipeline_maintenance", input_name=artifact),),
+        artifact_bindings=(
+            PlannerArtifactBinding(
+                producer_job=producer,
+                output_name=artifact,
+                consumer_job="crm.pipeline_maintenance",
+                input_name=artifact,
+            ),
+        ),
         review_points=("crm.pipeline_maintenance",),
     )
-    kwargs = dict(know_how=know_how, expected_material_clause_ids={"c1", "c2"},
-                  connected_integrations={"hubspot"}, intent=intent)
+    kwargs = dict(
+        know_how=know_how, expected_material_clause_ids={"c1", "c2"}, connected_integrations={"hubspot"}, intent=intent
+    )
     validate_planner_proposal(proposal, **kwargs)
     wrong = "verified_prospect_candidates" if qualified else "qualified_prospects"
-    invalid = proposal.model_copy(update={"artifact_bindings": (proposal.artifact_bindings[0].model_copy(
-        update={"input_name": wrong}),)})
+    invalid = proposal.model_copy(
+        update={"artifact_bindings": (proposal.artifact_bindings[0].model_copy(update={"input_name": wrong}),)}
+    )
     with pytest.raises(ValueError, match="unknown consumer input"):
         validate_planner_proposal(invalid, **kwargs)
 

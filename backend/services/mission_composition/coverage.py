@@ -18,7 +18,11 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     TargetEntity,
 )
-from backend.services.mission_composition.interpretation.lexical import directive_text, positive_clause_text, valid_company_attribute_filter
+from backend.services.mission_composition.interpretation.lexical import (
+    directive_text,
+    positive_clause_text,
+    valid_company_attribute_filter,
+)
 
 COVERAGE_SCHEMA_VERSION = 1
 
@@ -75,8 +79,13 @@ def crm_collection_scope_key(entity: TargetEntity) -> str | None:
         and not any(
             value is not None
             for value in (
-                entity.industry, entity.location, entity.name, entity.radius_km,
-                entity.domain, entity.url, entity.email,
+                entity.industry,
+                entity.location,
+                entity.name,
+                entity.radius_km,
+                entity.domain,
+                entity.url,
+                entity.email,
             )
         )
     ):

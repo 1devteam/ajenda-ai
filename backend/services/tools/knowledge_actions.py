@@ -522,12 +522,16 @@ def knowledge_inform_decision(invocation: ToolInvocation, context: ActionRuntime
             if payload.applicability_context.condition_assertions:
                 raise ValueError("Choose source evidence resolution or explicit assertions, not both")
             required_keys = {
-                key for match in retrieval.matches
+                key
+                for match in retrieval.matches
                 for key in (*match.proposition.scope_conditions, *match.proposition.invalidation_conditions)
             }
             resolved_context = resolve_durable_conditions(
-                session=session, tenant_id=context.tenant_id, mission_id=context.mission_id,
-                context=payload.applicability_context, required_keys=required_keys,
+                session=session,
+                tenant_id=context.tenant_id,
+                mission_id=context.mission_id,
+                context=payload.applicability_context,
+                required_keys=required_keys,
                 evidence_ids=(str(item) for item in payload.condition_source_evidence_ids),
             )
             payload = payload.model_copy(update={"applicability_context": resolved_context})

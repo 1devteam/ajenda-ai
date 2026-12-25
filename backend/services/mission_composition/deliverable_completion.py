@@ -17,8 +17,8 @@ from backend.services.mission_composition.artifact_schemas import (
     validate_crm_filtered_collection,
 )
 from backend.services.mission_composition.deliverable_contract import DeliverableFieldKey
-from backend.services.plugins.contracts import company_contacts_observed
 from backend.services.mission_composition.deliverable_projection import DeliverableProjection
+from backend.services.plugins.contracts import company_contacts_observed
 
 FieldCompletionStatus = Literal[
     "satisfied",
@@ -113,7 +113,9 @@ def validate_materialized_artifact(artifact: MaterializedArtifact) -> ArtifactVa
         )
 
     errors = validate_artifact_payload(
-        schema, artifact.payload, crm_collection_evidence=artifact.crm_collection_evidence,
+        schema,
+        artifact.payload,
+        crm_collection_evidence=artifact.crm_collection_evidence,
         verified_result_evidence=artifact.verified_result_evidence,
     )
     return ArtifactValidation(
@@ -154,7 +156,8 @@ def _typed_field_has_value(*, artifact: MaterializedArtifact, field_key: Deliver
             for field in whole
         )
     if (
-        artifact.artifact_key == "crm_records" and artifact.payload == []
+        artifact.artifact_key == "crm_records"
+        and artifact.payload == []
         and not validate_crm_filtered_collection(artifact.payload, artifact.crm_collection_evidence)
     ):
         # A complete predicate result has no matching antecedents. Only

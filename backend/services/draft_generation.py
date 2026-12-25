@@ -176,21 +176,25 @@ def generate_and_persist_draft(
 
     biz = resolve_business_context(ctx)
     context = extra_context or {}
-    existing_prospect_followup = normalized_type=="follow_up" and context.get("existing_prospect_followup") is True
+    existing_prospect_followup = normalized_type == "follow_up" and context.get("existing_prospect_followup") is True
     # This lane does not assume prior communication or disclose CRM data to
     # a model. Use the existing deterministic draft/persistence mechanism.
-    llm_result = LlmGenerateResult("", "template_fallback", "template", False) if existing_prospect_followup else generate_text(
-        request=LlmGenerateRequest(
-            system_prompt=_llm_system_prompt(artifact_type=normalized_type),
-            user_prompt=_llm_user_prompt(
-                artifact_type=normalized_type,
-                topic=topic,
-                tone=tone,
-                recipient=recipient,
-                recipient_name=recipient_name,
-                extra_context=context,
-                biz=biz,
-            ),
+    llm_result = (
+        LlmGenerateResult("", "template_fallback", "template", False)
+        if existing_prospect_followup
+        else generate_text(
+            request=LlmGenerateRequest(
+                system_prompt=_llm_system_prompt(artifact_type=normalized_type),
+                user_prompt=_llm_user_prompt(
+                    artifact_type=normalized_type,
+                    topic=topic,
+                    tone=tone,
+                    recipient=recipient,
+                    recipient_name=recipient_name,
+                    extra_context=context,
+                    biz=biz,
+                ),
+            )
         )
     )
 
@@ -224,7 +228,11 @@ def generate_and_persist_draft(
             prospect_company=str(context.get("prospect_company") or "") or None,
         )
     elif existing_prospect_followup:
-        content={"draft":f"Hi {recipient_name},\n\nI’m checking in to see whether discussing possible next steps would be useful. If this is not a priority right now, no problem.\n\nBest,\n{_company_line(biz)}","tone":tone,"generation_mode":"template"}
+        content = {
+            "draft": f"Hi {recipient_name},\n\nI\u2019m checking in to see whether discussing possible next steps would be useful. If this is not a priority right now, no problem.\n\nBest,\n{_company_line(biz)}",
+            "tone": tone,
+            "generation_mode": "template",
+        }
     elif normalized_type == "follow_up":
         content = _template_follow_up(
             recipient_name=recipient_name or "there",
@@ -266,9 +274,16 @@ def generate_and_persist_draft(
                 "model": llm_result.model,
                 "used_llm": llm_result.used_llm,
                 "business_context_source": biz.source,
-                **({"prospect_id":context["prospect_id"],"record_source":context["record_source"],
-                    "history_verified":False,"recipient_name":recipient_name} if existing_prospect_followup else {}),
-
+                **(
+                    {
+                        "prospect_id": context["prospect_id"],
+                        "record_source": context["record_source"],
+                        "history_verified": False,
+                        "recipient_name": recipient_name,
+                    }
+                    if existing_prospect_followup
+                    else {}
+                ),
             },
             review_status="pending",
             mission_id=str(ctx.mission_id) if ctx.mission_id else None,

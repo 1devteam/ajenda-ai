@@ -187,10 +187,14 @@ def _validate_declared_output_contract(task: ExecutionTask, task_output: dict[st
     verified_evidence = (
         verified_fallback_evidence(metadata, raw_output) if artifact_key == "verified_prospect_candidates" else None
     )
-    errors = list(validate_artifact_payload(
-        schema, raw_output[artifact_key], crm_collection_evidence=collection_evidence,
-        verified_result_evidence=verified_evidence,
-    ))
+    errors = list(
+        validate_artifact_payload(
+            schema,
+            raw_output[artifact_key],
+            crm_collection_evidence=collection_evidence,
+            verified_result_evidence=verified_evidence,
+        )
+    )
     if errors:
         artifact_payload = raw_output[artifact_key]
         if isinstance(artifact_payload, dict) and isinstance(artifact_payload.get("error"), str):

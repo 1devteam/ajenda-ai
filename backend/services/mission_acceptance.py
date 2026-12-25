@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
@@ -35,8 +36,11 @@ def verified_fallback_evidence(metadata: dict[str, Any], output: dict[str, Any])
     invocation = metadata.get("tool_invocation")
     inp = invocation.get("input") if isinstance(invocation, dict) else None
     if (
-        not isinstance(invocation, dict) or invocation.get("action") != "research.verify_public_candidates"
-        or not isinstance(inp, dict) or type(inp.get("minimum_verified_quantity")) is not int or inp.get("minimum_verified_quantity") != 0
+        not isinstance(invocation, dict)
+        or invocation.get("action") != "research.verify_public_candidates"
+        or not isinstance(inp, dict)
+        or type(inp.get("minimum_verified_quantity")) is not int
+        or inp.get("minimum_verified_quantity") != 0
         or inp.get("collect_contacts") is not False
         or inp.get("local_fixture_only") is True
     ):
@@ -58,30 +62,46 @@ def validate_verified_fallback(payload: Any, evidence: Any) -> tuple[str, ...]:
         return ("verified result selection is missing bound evidence",)
     target = evidence.get("target")
     if (
-        type(target) is not int or not 1 <= target <= 20
+        type(target) is not int
+        or not 1 <= target <= 20
         or evidence.get("requested_quantity") != target
-        or type(evidence.get("minimum_verified_quantity")) is not int or evidence.get("minimum_verified_quantity") != 0
-        or type(evidence.get("observed_count")) is not int or evidence.get("observed_count") != len(payload)
+        or type(evidence.get("minimum_verified_quantity")) is not int
+        or evidence.get("minimum_verified_quantity") != 0
+        or type(evidence.get("observed_count")) is not int
+        or evidence.get("observed_count") != len(payload)
         or evidence.get("accept_met") is not True
         or len(payload) > target
     ):
         return ("verified result selection does not satisfy its bound quantity contract",)
     pages = evidence.get("pages")
-    real_urls = {
-        page["url"] for page in pages
-        if isinstance(page, dict) and page.get("real") is True and isinstance(page.get("url"), str)
-    } if isinstance(pages, list) else set()
+    real_urls = (
+        {
+            page["url"]
+            for page in pages
+            if isinstance(page, dict) and page.get("real") is True and isinstance(page.get("url"), str)
+        }
+        if isinstance(pages, list)
+        else set()
+    )
     if not payload:
         marker = evidence.get("valid_empty_result")
         if (
-            not isinstance(marker, dict) or marker.get("classification") != "valid_empty"
-            or not isinstance(marker.get("reason"), str) or not marker["reason"].strip()
+            not isinstance(marker, dict)
+            or marker.get("classification") != "valid_empty"
+            or not isinstance(marker.get("reason"), str)
+            or not marker["reason"].strip()
             or marker.get("evidence_coverage") == "incomplete"
             or not (
-                (marker.get("source_action") == "web.research"
-                 and isinstance(marker.get("source_task_id"), str) and marker["source_task_id"].strip())
-                or (isinstance(pages, list) and bool(pages)
-                    and all(isinstance(page, dict) and page.get("real") is True for page in pages))
+                (
+                    marker.get("source_action") == "web.research"
+                    and isinstance(marker.get("source_task_id"), str)
+                    and marker["source_task_id"].strip()
+                )
+                or (
+                    isinstance(pages, list)
+                    and bool(pages)
+                    and all(isinstance(page, dict) and page.get("real") is True for page in pages)
+                )
             )
         ):
             return ("zero verified results require attributable, completed observation evidence",)
@@ -89,7 +109,9 @@ def validate_verified_fallback(payload: Any, evidence: Any) -> tuple[str, ...]:
     for row in payload:
         identity = _reported_identity(row)
         if (
-            identity is None or not identity[1] or identity in identities
+            identity is None
+            or not identity[1]
+            or identity in identities
             or row.get("real") is not True
             or not isinstance(row.get("identity_evidence_urls"), list)
             or not any(isinstance(url, str) and url in real_urls for url in row["identity_evidence_urls"])
@@ -196,9 +218,11 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any]) -
             if evidence is not None:
                 observed.append((output.get("verified_prospect_candidates"), evidence))
         if (
-            len(observed) != 1 or observed[0][1]["target"] != fallback_target
+            len(observed) != 1
+            or observed[0][1]["target"] != fallback_target
             or validate_verified_fallback(*observed[0])
-            or candidate_min != 0 or not contract.get("require_verified_identity")
+            or candidate_min != 0
+            or not contract.get("require_verified_identity")
         ):
             reasons.append("required a completed and evidence-bound verified result selection")
     if contract.get("require_verified_identity"):
@@ -232,30 +256,51 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any]) -
     if contract.get("existing_prospect_followup_required"):
         reads, followups = [], []
         for task in tasks:
-            md=getattr(task,"metadata_json",{}) or {}
-            invocation=md.get("tool_invocation") or {}
-            inp=invocation.get("input") or {}
-            out=(md.get("handler_result") or {}).get("output") or {}
-            if getattr(task,"status",None)!="completed":
+            md = getattr(task, "metadata_json", {}) or {}
+            invocation = md.get("tool_invocation") or {}
+            inp = invocation.get("input") or {}
+            out = (md.get("handler_result") or {}).get("output") or {}
+            if getattr(task, "status", None) != "completed":
                 continue
-            if invocation.get("action")=="record.search" and inp.get("active_prospects_only") is True:
-                if out.get("complete_active_prospect_collection") is True and out.get("selection_limit")==inp.get("limit"):
+            if invocation.get("action") == "record.search" and inp.get("active_prospects_only") is True:
+                if out.get("complete_active_prospect_collection") is True and out.get("selection_limit") == inp.get(
+                    "limit"
+                ):
                     reads.append(out.get("crm_records"))
-            if invocation.get("action")=="sales.draft_followup" and (inp.get("context") or {}).get("existing_prospect_followup") is True:
+            if (
+                invocation.get("action") == "sales.draft_followup"
+                and (inp.get("context") or {}).get("existing_prospect_followup") is True
+            ):
                 followups.append(out.get("introduction_drafts"))
-        aligned=False
-        if len(reads)==len(followups)==1 and isinstance(reads[0],list) and isinstance(followups[0],list) and reads[0]:
-            source={row.get("id"):row for row in reads[0] if isinstance(row,dict)}
-            generated=followups[0]
-            artifact_ids={row.get("artifact_id") for row in generated if isinstance(row,dict)}
-            aligned=(len(source)==len(reads[0])==len(generated)==len(artifact_ids)
-                     and {row.get("prospect_id") for row in generated if isinstance(row,dict)}==set(source)
-                     and all(isinstance(row,dict) and isinstance(row.get("artifact_id"),str) and row["artifact_id"]
-                             and row.get("recipient") is None and row.get("recipient_bound") is False
-                             and row.get("review_status")=="pending" and row.get("history_verified") is False
-                             and row.get("recipient_name")== (source[row["prospect_id"]].get("name") or source[row["prospect_id"]].get("company"))
-                             and row.get("source")==source[row["prospect_id"]].get("source")
-                             and isinstance(row.get("draft"),str) and row["draft"].strip() for row in generated))
+        aligned = False
+        if (
+            len(reads) == len(followups) == 1
+            and isinstance(reads[0], list)
+            and isinstance(followups[0], list)
+            and reads[0]
+        ):
+            source = {row.get("id"): row for row in reads[0] if isinstance(row, dict)}
+            generated = followups[0]
+            artifact_ids = {row.get("artifact_id") for row in generated if isinstance(row, dict)}
+            aligned = (
+                len(source) == len(reads[0]) == len(generated) == len(artifact_ids)
+                and {row.get("prospect_id") for row in generated if isinstance(row, dict)} == set(source)
+                and all(
+                    isinstance(row, dict)
+                    and isinstance(row.get("artifact_id"), str)
+                    and row["artifact_id"]
+                    and row.get("recipient") is None
+                    and row.get("recipient_bound") is False
+                    and row.get("review_status") == "pending"
+                    and row.get("history_verified") is False
+                    and row.get("recipient_name")
+                    == (source[row["prospect_id"]].get("name") or source[row["prospect_id"]].get("company"))
+                    and row.get("source") == source[row["prospect_id"]].get("source")
+                    and isinstance(row.get("draft"), str)
+                    and row["draft"].strip()
+                    for row in generated
+                )
+            )
         if not aligned:
             reasons.append("required one pending durable unsent draft for every observed existing prospect")
     report_required = bool(contract.get("research_report_required", False))
@@ -266,19 +311,48 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any]) -
         identities = {key for item in verified if (key := _reported_identity(item)) is not None}
         if not any(_aligned_report(report, identities, candidate_min) for report in reports):
             reasons.append(f"required a research_report matching at least {candidate_min} distinct verified identities")
-    if any(contract.get(key) for key in ("mail_request_summary_required","calendar_conflict_summary_required","joint_commitment_summary_required")):
-        from backend.services.tools.standalone_actions import synthesize_mail_request_observation, synthesize_calendar_conflict_observation, synthesize_joint_commitment_observation
-        mail_source = ("gtm.email_check","include_body","email_messages",("query","limit"))
-        calendar_source = ("google_calendar.events_read","require_complete","calendar_events",("calendar_id","start","end","limit"))
-        lanes = (
+    if any(
+        contract.get(key)
+        for key in (
+            "mail_request_summary_required",
+            "calendar_conflict_summary_required",
+            "joint_commitment_summary_required",
+        )
+    ):
+        from backend.services.tools.standalone_actions import (
+            synthesize_calendar_conflict_observation,
+            synthesize_joint_commitment_observation,
+            synthesize_mail_request_observation,
+        )
+
+        mail_source = ("gtm.email_check", "include_body", "email_messages", ("query", "limit"))
+        calendar_source = (
+            "google_calendar.events_read",
+            "require_complete",
+            "calendar_events",
+            ("calendar_id", "start", "end", "limit"),
+        )
+        lanes: tuple[
+            tuple[str, tuple[tuple[str, str, str, tuple[str, ...]], ...], str, Callable[..., dict[str, Any]]], ...
+        ] = (
             ("mail_request_summary_required", (mail_source,), "mail_requests", synthesize_mail_request_observation),
-            ("calendar_conflict_summary_required", (calendar_source,), "calendar_conflicts", synthesize_calendar_conflict_observation),
-            ("joint_commitment_summary_required", (mail_source,calendar_source), "joint_commitments", synthesize_joint_commitment_observation),
+            (
+                "calendar_conflict_summary_required",
+                (calendar_source,),
+                "calendar_conflicts",
+                synthesize_calendar_conflict_observation,
+            ),
+            (
+                "joint_commitment_summary_required",
+                (mail_source, calendar_source),
+                "joint_commitments",
+                synthesize_joint_commitment_observation,
+            ),
         )
         for required, sources, source_kind, synthesize in lanes:
             if not contract.get(required):
                 continue
-            observations = {source[2]:[] for source in sources}
+            observations: dict[str, list[dict[str, Any]]] = {source[2]: [] for source in sources}
             summaries = []
             for task in tasks:
                 md = getattr(task, "metadata_json", {})
@@ -290,14 +364,19 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any]) -
                 for read_action, flag, artifact, scope_fields in sources:
                     if invocation.get("action") == read_action and inp.get(flag) is True:
                         observation = out.get(artifact)
-                        if isinstance(observation, dict) and all(observation.get(k) == inp.get(k) for k in scope_fields):
+                        if isinstance(observation, dict) and all(
+                            observation.get(k) == inp.get(k) for k in scope_fields
+                        ):
                             observations[artifact].append(observation)
                 if invocation.get("action") == "research.synthesize_report" and inp.get("source_kind") == source_kind:
                     summaries.append((inp.get("objective"), out.get("research_report")))
             try:
-                aligned = (len(summaries) == 1 and all(len(rows)==1 for rows in observations.values())
-                           and isinstance(summaries[0][0], str)
-                           and synthesize(*(rows[0] for rows in observations.values()), summaries[0][0]) == summaries[0][1])
+                aligned = (
+                    len(summaries) == 1
+                    and all(len(rows) == 1 for rows in observations.values())
+                    and isinstance(summaries[0][0], str)
+                    and synthesize(*(rows[0] for rows in observations.values()), summaries[0][0]) == summaries[0][1]
+                )
             except (ValueError, TypeError, KeyError):
                 aligned = False
             if not aligned:

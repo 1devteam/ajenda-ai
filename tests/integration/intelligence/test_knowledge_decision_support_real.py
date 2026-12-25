@@ -237,11 +237,19 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
     # Resolve the same source-owned facts without caller-authored assertions.
     source_input = {**invocation.input, "condition_source_evidence_ids": [str(source_evidence_id)]}
     source_input["applicability_context"] = {**invocation.input["applicability_context"], "condition_assertions": []}
-    source_result = registry.invoke(ToolInvocation(action="knowledge.inform_decision", input=source_input), tenant_context)
+    source_result = registry.invoke(
+        ToolInvocation(action="knowledge.inform_decision", input=source_input), tenant_context
+    )
     assert source_result.output["support"] == first.output["support"]
     assert source_result.output["decision_result"]["recommendation"] == "discovery"
     with pytest.raises(ValueError, match="not both"):
-        registry.invoke(ToolInvocation(action="knowledge.inform_decision", input={**invocation.input, "condition_source_evidence_ids": [str(source_evidence_id)]}), tenant_context)
+        registry.invoke(
+            ToolInvocation(
+                action="knowledge.inform_decision",
+                input={**invocation.input, "condition_source_evidence_ids": [str(source_evidence_id)]},
+            ),
+            tenant_context,
+        )
 
     influences = first.output["support"]["influences"]
     supported = [item for item in influences if item["direction"] == "supports"]

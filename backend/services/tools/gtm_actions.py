@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from email.mime.text import MIMEText
 from typing import Any
 from urllib.parse import quote
@@ -699,7 +700,13 @@ def register_gtm_actions(registry: ActionRegistry) -> None:
                             raise ValueError("Invalid Gmail message reference")
                         continue
                     if not inp.include_body:
-                        emails.append({"id": message.get("id"), "thread_id": message.get("threadId"), "snippet": message.get("snippet")})
+                        emails.append(
+                            {
+                                "id": message.get("id"),
+                                "thread_id": message.get("threadId"),
+                                "snippet": message.get("snippet"),
+                            }
+                        )
                         continue
                     mid = message.get("id")
                     thread = message.get("threadId")
@@ -708,8 +715,13 @@ def register_gtm_actions(registry: ActionRegistry) -> None:
                     ids.add(mid)
                     detail_url = f"https://{trusted_hosts[0]}/gmail/v1/users/{quote(user, safe='')}/messages/{quote(mid, safe='')}?format=full"
                     _, detail = get_default_network_egress_authority().request(
-                        method="GET", url=detail_url, headers=headers, json_body=None,
-                        allowed_hosts=list(trusted_hosts), action_name=inv.action, timeout_seconds=10.0,
+                        method="GET",
+                        url=detail_url,
+                        headers=headers,
+                        json_body=None,
+                        allowed_hosts=list(trusted_hosts),
+                        action_name=inv.action,
+                        timeout_seconds=10.0,
                         response_text_limit=STRUCTURED_API_READ_RESPONSE_LIMIT,
                     )
                     if not _http_is_success(detail.status_code) or detail.body_truncated:
@@ -718,28 +730,54 @@ def register_gtm_actions(registry: ActionRegistry) -> None:
                     if item.get("id") != mid or item.get("threadId") != thread:
                         raise ValueError("Gmail detail identity mismatch")
                     labels = item.get("labelIds", [])
-                    if ("is:unread" in inp.query and "UNREAD" not in labels) or ("in:inbox" in inp.query and "INBOX" not in labels):
+                    if ("is:unread" in inp.query and "UNREAD" not in labels) or (
+                        "in:inbox" in inp.query and "INBOX" not in labels
+                    ):
                         raise ValueError("Gmail detail falls outside requested scope")
                     mime = item.get("payload")
                     if not isinstance(mime, dict):
                         raise ValueError("Gmail message content missing")
-                    headers_by_name = {h["name"].lower(): h["value"] for h in mime.get("headers", [])
-                                       if isinstance(h, dict) and isinstance(h.get("name"), str) and isinstance(h.get("value"), str)}
-                    def plain_text(part: dict) -> list[str]:
+                    headers_by_name = {
+                        h["name"].lower(): h["value"]
+                        for h in mime.get("headers", [])
+                        if isinstance(h, dict) and isinstance(h.get("name"), str) and isinstance(h.get("value"), str)
+                    }
+
+                    def plain_text(part: dict[str, Any]) -> list[str]:
                         if part.get("filename"):
                             return []  # attachments are not part of a mailbox summary
                         if part.get("mimeType") == "text/plain":
                             data = part.get("body", {}).get("data")
                             if not isinstance(data, str):
                                 raise ValueError("Gmail plain-text body unavailable")
-                            return [base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True).decode("utf-8")]
-                        return [text for child in part.get("parts", []) if isinstance(child, dict) for text in plain_text(child)]
+                            return [
+                                base64.b64decode(data + "=" * (-len(data) % 4), altchars=b"-_", validate=True).decode(
+                                    "utf-8"
+                                )
+                            ]
+                        return [
+                            text
+                            for child in part.get("parts", [])
+                            if isinstance(child, dict)
+                            for text in plain_text(child)
+                        ]
+
                     body = "\n".join(plain_text(mime))
                     if not body.strip() or not headers_by_name.get("from"):
                         raise ValueError("Message body or sender unavailable; no complete summary possible")
-                    emails.append({"id": mid, "thread_id": thread, "from": headers_by_name["from"],
-                                   "subject": headers_by_name.get("subject", ""), "date": headers_by_name.get("date", ""),
-                                   "snippet": item.get("snippet"), "body": body, "source": "gmail", "labels": labels})
+                    emails.append(
+                        {
+                            "id": mid,
+                            "thread_id": thread,
+                            "from": headers_by_name["from"],
+                            "subject": headers_by_name.get("subject", ""),
+                            "date": headers_by_name.get("date", ""),
+                            "snippet": item.get("snippet"),
+                            "body": body,
+                            "source": "gmail",
+                            "labels": labels,
+                        }
+                    )
             except Exception as exc:
                 raise ValueError(f"Gmail email check failed on credentialed path: {exc}") from exc
         elif inp.include_body:
@@ -760,10 +798,15 @@ def register_gtm_actions(registry: ActionRegistry) -> None:
             "limit": inp.limit,
             "emails": emails,
             "real": credentialed_path,
-            "email_messages": {"query": inp.query, "limit": inp.limit, "messages": emails,
-                               "source": "gmail", "real": credentialed_path,
-                               "complete": bool(inp.include_body and credentialed_path),
-                               "content_mode": "plain_text" if inp.include_body else "list_metadata"},
+            "email_messages": {
+                "query": inp.query,
+                "limit": inp.limit,
+                "messages": emails,
+                "source": "gmail",
+                "real": credentialed_path,
+                "complete": bool(inp.include_body and credentialed_path),
+                "content_mode": "plain_text" if inp.include_body else "list_metadata",
+            },
         }
         summary = f"Gmail check ({len(emails)} results)" if credentialed_path else "Gmail check (simulated)"
         return ActionResult(
@@ -812,25 +855,92 @@ def register_gtm_actions(registry: ActionRegistry) -> None:
 
         verified_only = inp.context.get("binding_source") == "verified_prospect_candidates"
         verified = inp.context.get("verified_prospect_candidates")
-        if verified_only and (not isinstance(verified, list) or not verified or any(
-            not isinstance(row, dict) or not str(row.get("company") or "").strip()
-            or not str(row.get("website") or "").strip() for row in verified
-        )):
+        if verified_only and (
+            not isinstance(verified, list)
+            or not verified
+            or any(
+                not isinstance(row, dict)
+                or not str(row.get("company") or "").strip()
+                or not str(row.get("website") or "").strip()
+                for row in verified
+            )
+        ):
             raise ValueError("CRM write requires nonempty verified company evidence")
         bound_rows: list[dict[str, Any]] = []
         source_artifact = "direct_data"
-        if verified_only:
+        if inp.context.get("binding_source") == "observed_contact_evidence":
+            # Existing verified-company and contact-observation products must agree.
+            # Never turn a company label or fixture mailbox into a live contact.
+            if inp.record_type != "contact" or inp.data:
+                raise ValueError("Observed contact persistence permits no identity overlays")
+            observed = inp.context.get("observed_contacts")
+            quantity = inp.context.get("requested_quantity")
+            if (
+                not isinstance(verified, list)
+                or not isinstance(observed, list)
+                or not isinstance(quantity, int)
+                or not 1 <= quantity <= 20
+                or len(verified) != quantity
+            ):
+                raise ValueError("Observed contact persistence requires complete verified company evidence")
+
+            def company_key(row: dict[str, Any]) -> tuple[str, str]:
+                return (
+                    str(row.get("company") or "").strip().casefold(),
+                    str(row.get("website") or "").rstrip("/").casefold(),
+                )
+
+            eligible = {
+                company_key(row)
+                for row in verified
+                if isinstance(row, dict)
+                and row.get("identity_status") == "verified"
+                and row.get("real") is True
+                and all(company_key(row))
+            }
+            if len(eligible) != quantity:
+                raise ValueError("Observed contact persistence requires unique real verified companies")
+            if inp.context.get("qualification_required") is True:
+                if not qualified_prospects:
+                    raise ValueError("Requested qualification evidence is missing")
+                eligible &= {company_key(row) for row in qualified_prospects}
+                if not eligible:
+                    raise ValueError("No verified company meets the requested qualification")
+            candidates: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+            for item in observed:
+                if not isinstance(item, dict):
+                    continue
+                contact_key = company_key(item)
+                address = str(item.get("value") or "").strip().lower()
+                if (
+                    contact_key not in eligible
+                    or item.get("kind") != "email"
+                    or item.get("real") is not True
+                    or item.get("identity_status") != "verified"
+                    or not str(item.get("source_url") or "").startswith(("https://", "http://"))
+                    or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", address)
+                ):
+                    continue
+                candidates.setdefault(contact_key, {})[address] = {
+                    "email": address,
+                    "company": item["company"],
+                    "website": item["website"],
+                }
+            if set(candidates) != eligible or any(len(rows) != 1 for rows in candidates.values()):
+                raise ValueError("Each verified company requires exactly one unambiguous observed email")
+            bound_rows = [next(iter(candidates[key].values())) for key in sorted(eligible)]
+            if len({row["email"] for row in bound_rows}) != len(bound_rows):
+                raise ValueError("Observed contacts must have distinct email identities")
+            source_artifact = "observed_contacts"
+        elif verified_only:
+            if not isinstance(verified, list):
+                raise ValueError("CRM company persistence requires verified company identities")
             source_artifact = "verified_prospect_candidates"
             # Translate observed company identity into the existing CRM company
             # property contract. The adapter accepts name, not company.
-            if inp.record_type != "company" or any(
-                row.get("identity_status") != "verified" for row in verified
-            ):
+            if inp.record_type != "company" or any(row.get("identity_status") != "verified" for row in verified):
                 raise ValueError("CRM company persistence requires verified company identities")
-            bound_rows = [
-                {**row, "name": str(row["company"]).strip()}
-                for row in verified
-            ]
+            bound_rows = [{**row, "name": str(row["company"]).strip()} for row in verified]
             if inp.data:
                 raise ValueError("Verified company persistence does not permit identity overlays")
         elif qualified_prospects:

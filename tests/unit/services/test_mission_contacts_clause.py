@@ -96,8 +96,15 @@ def test_add_to_contacts_depends_on_discovery_and_binds() -> None:
     crm = [s for s in steps if s.job_key == "crm.pipeline_maintenance"]
     assert crm and crm[0].depends_on
     payload = build_action_input(action_name="gtm.crm_upsert", intent=intent)
-    assert payload["data"]["company"] == "pending.binding.company"
+    assert payload["record_type"] == "contact"
+    assert payload["data"] == {}
     assert payload["context"]["binding_required"] is True
+    assert payload["context"]["binding_source"] == "observed_contact_evidence"
+    assert "sales.qualify_prospects" not in {j.job_key for j in jobs}
+    assert {binding["output_path"] for binding in crm[0].input_bindings} == {
+        "$.verified_prospect_candidates",
+        "$.observed_contacts",
+    }
 
 
 def test_ajenda_internal_crm_uses_distinct_job_and_record_write_graph() -> None:
@@ -151,3 +158,17 @@ def test_explicit_hubspot_crm_write_still_selects_hubspot_upsert() -> None:
     external = next(item for item in selections if item.job_key == "crm.pipeline_maintenance")
     assert external.action_name == "gtm.crm_upsert"
     assert external.connection_provider == "hubspot"
+
+
+def test_explicit_contacts_destination_preserves_no_qualification_and_no_send():
+    intent = interpret_instruction(
+        "Find three roofing companies in Austin and add them to contacts. Do not qualify prospects or send messages."
+    )
+    assert "crm_contact_destination" in intent.context_requirements
+    jobs = route_jobs_for_intent(intent)
+    assert "research.observe_sources" in {job.job_key for job in jobs}
+    assert "sales.qualify_prospects" not in {job.job_key for job in jobs}
+    assert intent.send_policy.mode == "forbid"
+    denied = interpret_instruction("Find three roofing companies in Austin, but don't add them to contacts")
+    assert "crm_contact_destination" not in denied.context_requirements
+    assert "update_crm" not in denied.requested_outcomes

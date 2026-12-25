@@ -163,6 +163,8 @@ def test_named_profile_object_is_not_general_profile_read(verb: str) -> None:
 
 
 def test_independent_profile_read_is_preserved_with_unresolved_glossary() -> None:
-    intent = interpret_instruction("Review the approved business profile. Inspect the lead quality glossary in the approved business profile.")
+    intent = interpret_instruction(
+        "Review the approved business profile. Inspect the lead quality glossary in the approved business profile."
+    )
     assert "read_business_profile" in intent.requested_outcomes
     assert not intent.interpretation_ready

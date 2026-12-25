@@ -38,7 +38,9 @@ CANONICAL_LIFECYCLE_STAGES: tuple[str, ...] = (
 )
 
 # Active prospect lifecycle is a bounded read policy, not qualification.
-ACTIVE_PROSPECT_LIFECYCLE_STAGES = frozenset({"observed","resolved","qualified","engaging","opportunity","nurture"})
+ACTIVE_PROSPECT_LIFECYCLE_STAGES = frozenset(
+    {"observed", "resolved", "qualified", "engaging", "opportunity", "nurture"}
+)
 
 DEFAULT_OPPORTUNITY_STAGE = "discovery"
 STALE_ACTIVITY_DAYS = 14

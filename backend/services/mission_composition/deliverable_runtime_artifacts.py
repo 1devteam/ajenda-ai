@@ -69,9 +69,13 @@ def materialized_artifact_for_task(task: ExecutionTask) -> MaterializedArtifact 
     evidence = crm_filtered_collection_evidence(metadata, output) if artifact_key == "crm_records" else None
     from backend.services.mission_acceptance import verified_fallback_evidence
 
-    verified_evidence = verified_fallback_evidence(metadata, output) if artifact_key == "verified_prospect_candidates" else None
+    verified_evidence = (
+        verified_fallback_evidence(metadata, output) if artifact_key == "verified_prospect_candidates" else None
+    )
     return MaterializedArtifact(
-        artifact_key=artifact_key, payload=payload, crm_collection_evidence=evidence,
+        artifact_key=artifact_key,
+        payload=payload,
+        crm_collection_evidence=evidence,
         verified_result_evidence=verified_evidence,
     )
 

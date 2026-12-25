@@ -15,7 +15,12 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     PlannedStepPreview,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent, draft_uses_existing_prospects
+from backend.services.mission_composition.job_catalog import (
+    BUSINESS_JOBS_BY_KEY,
+    crm_uses_observed_contact_destination,
+    draft_uses_existing_prospects,
+    job_for_intent,
+)
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.schemas import SideEffectClass
 
@@ -358,7 +363,8 @@ def compile_planned_steps(
         # Only the existing source + identity-verification lane is supported.
         # No conditional writes, sends, or reports are authorized by this binding.
         conditional_hold = len(ready) != 2 or {item.action_name for item in ready} != {
-            "web.research", "research.verify_public_candidates"
+            "web.research",
+            "research.verify_public_candidates",
         }
     selected_keys = {item.job_key for item in ready}
     temporal_binding = _temporal_read_binding(intent)
@@ -373,7 +379,7 @@ def compile_planned_steps(
     for index, selection in enumerate(ready, start=1):
         job = BUSINESS_JOBS_BY_KEY.get(selection.job_key)
         if job is not None and draft_uses_existing_prospects(intent):
-            job=job_for_intent(job,intent)
+            job = job_for_intent(job, intent)
         produced = job.produced_outputs[0] if job and job.produced_outputs else f"{selection.action_name}_result"
         depends_on: list[str] = []
         input_bindings: list[dict[str, str]] = []
@@ -416,9 +422,18 @@ def compile_planned_steps(
                 input_path = _binding_input_path(action_name=selection.action_name, output_name=output_name)
                 if input_path is None:
                     continue
-                if (dep_job == "research.observe_sources"
+                if (
+                    dep_job == "research.observe_sources"
+                    and selection.action_name == "gtm.crm_upsert"
+                    and crm_uses_observed_contact_destination(intent)
+                ):
+                    output_name = "observed_contacts"
+                    input_path = "$.input.context.observed_contacts"
+                if (
+                    dep_job == "research.observe_sources"
                     and selection.action_name in {"sales.qualify", "sales.score_lead"}
-                    and "research.verify_public_candidates" in selected_keys):
+                    and "research.verify_public_candidates" in selected_keys
+                ):
                     # The independent identity verifier owns the company set.
                     output_name = "observed_contacts"
                     input_path = "$.input.context.observed_contacts"
@@ -430,10 +445,15 @@ def compile_planned_steps(
                         "input_path": input_path,
                     }
                 )
-                if dep_job == "research.observe_sources" and "research.verify_public_candidates" not in selected_keys and selection.action_name in {
-                    "sales.qualify",
-                    "sales.score_lead",
-                }:
+                if (
+                    dep_job == "research.observe_sources"
+                    and "research.verify_public_candidates" not in selected_keys
+                    and selection.action_name
+                    in {
+                        "sales.qualify",
+                        "sales.score_lead",
+                    }
+                ):
                     input_bindings.append(
                         {
                             "from_step": dep_step.step_key,
@@ -489,14 +509,25 @@ def compile_planned_steps(
     if has_condition and not conditional_hold:
         discovery = next((step for step in steps if step.action_name == "web.research"), None)
         verifier = next((step for step in steps if step.action_name == "research.verify_public_candidates"), None)
-        if (discovery is None or verifier is None or any(step.compile_gap for step in steps)
-                or discovery.tool_input.get("include_public_search") is not True
-                or verifier.tool_input.get("local_fixture_only") is not False
-                or verifier.tool_input.get("minimum_verified_quantity") != 0
-                or discovery.step_key not in verifier.depends_on):
-            steps = [step.model_copy(update={"compile_gap": (
-                CONDITIONAL_PREVIEW_GAP + (f" Input: {step.compile_gap}" if step.compile_gap else "")
-            )[:500]}) for step in steps]
+        if (
+            discovery is None
+            or verifier is None
+            or any(step.compile_gap for step in steps)
+            or discovery.tool_input.get("include_public_search") is not True
+            or verifier.tool_input.get("local_fixture_only") is not False
+            or verifier.tool_input.get("minimum_verified_quantity") != 0
+            or discovery.step_key not in verifier.depends_on
+        ):
+            steps = [
+                step.model_copy(
+                    update={
+                        "compile_gap": (
+                            CONDITIONAL_PREVIEW_GAP + (f" Input: {step.compile_gap}" if step.compile_gap else "")
+                        )[:500]
+                    }
+                )
+                for step in steps
+            ]
     # Re-number sequences after dependency-preserving order (already catalog-sorted upstream).
     for index, step in enumerate(steps, start=1):
         steps[index - 1] = step.model_copy(update={"sequence": index})

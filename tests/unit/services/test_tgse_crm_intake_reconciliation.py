@@ -1,4 +1,5 @@
 """Native regression for the observed TGSE-014D confirmation failure."""
+
 from __future__ import annotations
 
 import pytest
@@ -15,8 +16,12 @@ from backend.services.mission_intake_quality import (
 
 @pytest.mark.parametrize(
     "instruction",
-    ["List all HubSpot companies.", "Read all HubSpot companies.", "Show every HubSpot company.",
-     "Retrieve all companies currently stored in HubSpot."],
+    [
+        "List all HubSpot companies.",
+        "Read all HubSpot companies.",
+        "Show every HubSpot company.",
+        "Retrieve all companies currently stored in HubSpot.",
+    ],
 )
 def test_collection_objective_passes_native_intake(instruction: str) -> None:
     validate_mission_intake_prompt(
@@ -68,7 +73,8 @@ def test_intake_denial_diagnostics_survive_http_mapping() -> None:
     assert exc.status_code == 422
     assert exc.detail["code"] == "INTAKE_QUALITY"
     assert {v["code"] for v in exc.detail["violations"]} == {
-        "success_criterion_too_vague", "allowed_action_placeholder"
+        "success_criterion_too_vague",
+        "allowed_action_placeholder",
     }
     ordinary = _map_error(MissionCompositionError(code="PROPOSAL_NOT_READY", message="Not ready"))
     assert ordinary.detail == {"code": "PROPOSAL_NOT_READY", "message": "Not ready"}

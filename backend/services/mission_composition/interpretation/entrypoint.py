@@ -191,17 +191,27 @@ def reciprocal_material(intent: MissionIntent) -> dict[str, Any]:
     material = intent.model_dump(
         mode="python",
         exclude={
-            "raw_instruction", "normalized_instruction", "objective",
-            "interpreted_clauses", "semantic_units", "minimum_field_confidence",
-            "interpretation_evidence", "interpretation_passes", "interpretation_stop_reason",
-            "components_available", "components_executed", "components_contributing",
+            "raw_instruction",
+            "normalized_instruction",
+            "objective",
+            "interpreted_clauses",
+            "semantic_units",
+            "minimum_field_confidence",
+            "interpretation_evidence",
+            "interpretation_passes",
+            "interpretation_stop_reason",
+            "components_available",
+            "components_executed",
+            "components_contributing",
             "components_active",
         },
     )
     if intent.verified_result_target is not None:
         material["verified_result_selection"] = {
-            "target": intent.verified_result_target, "minimum": 0,
-            "predicate": "verified_identity_count_lt_target", "reference": "requested_population",
+            "target": intent.verified_result_target,
+            "minimum": 0,
+            "predicate": "verified_identity_count_lt_target",
+            "reference": "requested_population",
         }
     return material
 
@@ -215,8 +225,11 @@ def _reproduce_collection_meaning(intent: MissionIntent, *, profile: Any) -> str
 
     if (
         not intent.interpretation_ready
-        or intent.ambiguity or intent.contradictions or intent.unsupported_outcomes
-        or intent.unmatched_material_clauses or intent.unmatched_material_units
+        or intent.ambiguity
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.unmatched_material_clauses
+        or intent.unmatched_material_units
         or intent.semantic_evidence_omitted_count
     ):
         return None
@@ -266,7 +279,8 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
     except ValueError:
         return None
     if (
-        intent.interpreter_version in {"44", "45"} and intent.requested_outcomes == ["read_crm"]
+        intent.interpreter_version in {"44", "45"}
+        and intent.requested_outcomes == ["read_crm"]
         and len(intent.target_entities) == 1
         and intent.target_entities[0].type == "company_collection"
     ):
@@ -402,7 +416,13 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
             synonym = "inspect" if verb and verb.group().strip().lower().startswith("read") else "read"
             pieces.append(synonym + " " + tail)
             expected.append((nodes[key]["source"], pieces[-1]))
-        rendered = _generated_language("First ") + pieces[0] + _generated_language("; then ") + _generated_language("; then ").join(pieces[1:]) + "."
+        rendered = (
+            _generated_language("First ")
+            + pieces[0]
+            + _generated_language("; then ")
+            + _generated_language("; then ").join(pieces[1:])
+            + "."
+        )
         if verify_order:
             other, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
             observed = temporal_observations(other.normalized_instruction)
@@ -454,7 +474,11 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         if comparison.metric != metric or [comparison.left, comparison.right, *comparison.additional] != operands:
             return None
         concrete_operands = [operand for operand in operands if operand is not None]
-        return _generated_language("Contrast revenue across ") + (", ".join(concrete_operands[:-1]) + " and " + concrete_operands[-1]) + "."
+        return (
+            _generated_language("Contrast revenue across ")
+            + (", ".join(concrete_operands[:-1]) + " and " + concrete_operands[-1])
+            + "."
+        )
     return None
 
 
@@ -508,7 +532,8 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
 
     if intent.verified_result_target is not None:
         from backend.services.mission_composition.interpretation.lexical import (
-            express_verified_result_selection, verified_result_selection,
+            express_verified_result_selection,
+            verified_result_selection,
         )
 
         selection = verified_result_selection(intent.normalized_instruction)
@@ -518,27 +543,34 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
         subject = f"{intent.requested_quantity} {target.industry} companies in {target.location}"
         # The shared source observation may carry more context than this
         # renderer can express. Abstain rather than discard that context.
-        if not re.fullmatch(r"(?:find|research|identify|discover|locate|search for)\s+(?:\w+)\s+"
-                            + re.escape(f"{target.industry} companies in {target.location}"),
-                            selection.antecedent_span, re.I):
+        if not re.fullmatch(
+            r"(?:find|research|identify|discover|locate|search for)\s+(?:\w+)\s+"
+            + re.escape(f"{target.industry} companies in {target.location}"),
+            selection.antecedent_span,
+            re.I,
+        ):
             return None
         excluded = intent.forbidden_canonical_outcomes == ["qualify_prospects"]
         no_send = intent.send_policy.mode == "forbid"
         if (
             intent.forbidden_canonical_outcomes not in ([], ["qualify_prospects"])
             or intent.send_policy.mode not in {"unknown", "forbid"}
-            or intent.constraints != (["Do not qualify prospects"] if excluded else []) + (["Do not send messages"] if no_send else [])
+            or intent.constraints
+            != (["Do not qualify prospects"] if excluded else []) + (["Do not send messages"] if no_send else [])
             or any(getattr(intent, k).mode != "unknown" for k in ("contact_policy", "publish_policy", "write_policy"))
         ):
             return None
-        remaining = (intent.normalized_instruction[:selection.occurrence.start]
-                     + intent.normalized_instruction[selection.occurrence.end:])
+        remaining = (
+            intent.normalized_instruction[: selection.occurrence.start]
+            + intent.normalized_instruction[selection.occurrence.end :]
+        )
         remaining = remaining.replace(selection.antecedent_span, "", 1).strip(" .;")
         # Use established restriction observations, not arbitrary source copying.
         if remaining:
             if not re.fullmatch(
                 r"do not (?:send messages(?: or qualify prospects)?|qualify prospects(?: or send messages)?)(?:[.;]\s*do not (?:send messages|qualify prospects))?",
-                remaining, re.I
+                remaining,
+                re.I,
             ):
                 return None
         original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
@@ -555,8 +587,12 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
             restrictions = ""
         rendered = (
             f"{_generated_language(verb)} {subject}. "
-            + express_verified_result_selection(selection, verb="return" if selection.occurrence.observation.consequent.startswith("report") else "report")
-            + restrictions + "."
+            + express_verified_result_selection(
+                selection,
+                verb="return" if selection.occurrence.observation.consequent.startswith("report") else "report",
+            )
+            + restrictions
+            + "."
         )
         replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
         return rendered if reciprocal_material(replay) == reciprocal_material(intent) else None
@@ -618,7 +654,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     ):
         return None
     overrides, conflicts = _tenant_semantic_overrides(profile)
-    selection = build_semantic_selection(
+    concept_selection = build_semantic_selection(
         instruction=source,
         requested_outcomes=(),
         selected_job_keys=(),
@@ -626,7 +662,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
         tenant_override_conflicts=conflicts,
         validate_job_bindings=False,
     )
-    spans, unresolved = qualification_prohibition_observations(source, qualification_concept_terms(selection))
+    spans, unresolved = qualification_prohibition_observations(source, qualification_concept_terms(concept_selection))
     if excluded:
         if unresolved or spans != (parts[1],):
             return None
@@ -635,7 +671,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     elif parts[1].casefold() != "qualify prospects":
         # Require the existing semantic and lexical owners to account for
         # the entire source clause. Do not introduce renderer-only aliases.
-        terms = qualification_terms_for_selection(source, selection)
+        terms = qualification_terms_for_selection(source, concept_selection)
         if not affirmative_evaluation_terms(parts[1], terms, complete=True):
             return None
     if no_send and parts[2].casefold() != "do not send messages":
@@ -673,9 +709,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     # Alternate the expression instead of replaying the prompt. Qualification
     # and send restrictions come only from the final corrected contract.
     verb = "Find" if re.match(r"research\b", parts[0], re.I) else "Research"
-    qualification = _generated_language(
-        "do not qualify prospects" if excluded else "qualify prospects"
-    )
+    qualification = _generated_language("do not qualify prospects" if excluded else "qualify prospects")
     if not _generated_qualification_matches(qualification, excluded=excluded):
         return None
     rendered = f"{_generated_language(verb)} {subject}; " + qualification

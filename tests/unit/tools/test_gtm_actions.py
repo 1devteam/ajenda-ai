@@ -547,3 +547,71 @@ def test_gtm_crm_upsert_simulated_without_credential(mock_complete: MagicMock) -
     assert result.output["source"] == "ajenda_brain"
     assert result.side_effect_class.value == "internal_write"
     mock_complete.assert_called_once()
+
+
+def _observed_contact_write_input():
+    company = {
+        "company": "Verified Roofing",
+        "website": "https://verifiedroof.example",
+        "identity_status": "verified",
+        "real": True,
+    }
+    observed = {**company, "kind": "email", "value": "office@verifiedroof.example", "source_url": company["website"]}
+    return {
+        "record_type": "contact",
+        "data": {},
+        "context": {
+            "binding_required": True,
+            "binding_source": "observed_contact_evidence",
+            "requested_quantity": 1,
+            "verified_prospect_candidates": [company],
+            "observed_contacts": [observed],
+            "qualification_required": False,
+        },
+    }
+
+
+@patch("backend.services.tools.gtm_actions.default_crm_client")
+def test_observed_contact_write_uses_observed_email_not_company_label(mock_client):
+    from backend.services.plugins.crm_client import CrmUpsertResult
+
+    client = mock_client.return_value
+    client.upsert.side_effect = lambda **kwargs: CrmUpsertResult(
+        record_type="contact",
+        record_id="observed-1",
+        data=kwargs["data"],
+        source="ajenda_brain",
+        real=True,
+        status="upserted_internal",
+    )
+    result = get_default_action_registry(rebuild=True).invoke(
+        ToolInvocation(action="gtm.crm_upsert", input=_observed_contact_write_input()), _context()
+    )
+    assert client.upsert.call_args.kwargs["data"] == {
+        "email": "office@verifiedroof.example",
+        "company": "Verified Roofing",
+        "website": "https://verifiedroof.example",
+    }
+    assert result.output["pipeline_records"][0]["source_artifact"] == "observed_contacts"
+
+
+@pytest.mark.parametrize("bad", ["missing", "not_real", "unrelated", "ambiguous", "overlay"])
+@patch("backend.services.tools.gtm_actions.default_crm_client")
+def test_observed_contact_write_fails_before_provider_on_missing_or_untrusted_evidence(mock_client, bad):
+    payload = _observed_contact_write_input()
+    contacts = payload["context"]["observed_contacts"]
+    if bad == "missing":
+        contacts.clear()
+    elif bad == "not_real":
+        contacts[0]["real"] = False
+    elif bad == "unrelated":
+        contacts[0]["company"] = "Unrelated Firm"
+    elif bad == "ambiguous":
+        contacts.append({**contacts[0], "value": "other@verifiedroof.example"})
+    else:
+        payload["data"]["email"] = "invented@verifiedroof.example"
+    with pytest.raises(ValueError):
+        get_default_action_registry(rebuild=True).invoke(
+            ToolInvocation(action="gtm.crm_upsert", input=payload), _context()
+        )
+    mock_client.assert_not_called()

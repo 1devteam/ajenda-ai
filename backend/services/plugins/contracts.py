@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-
 PluginCategory = Literal["brain", "crm", "email", "calendar", "social", "http", "webhook", "devtools"]
 PluginMode = Literal["standalone", "plugin", "hybrid"]
 
@@ -222,7 +221,10 @@ BUILTIN_PLUGIN_CONTRACTS: tuple[PluginContract, ...] = (
     ),
 )
 
-def company_attribute_observations(row: dict[str, Any], fields: list[str] | tuple[str, ...]) -> dict[str, dict[str, Any]]:
+
+def company_attribute_observations(
+    row: dict[str, Any], fields: list[str] | tuple[str, ...]
+) -> dict[str, dict[str, Any]]:
     """Classify observed property values, never unreturned keys, as missing."""
     from backend.services.mission_composition.interpretation.lexical import valid_company_attribute_fields
 
@@ -239,18 +241,20 @@ def company_attribute_observations(row: dict[str, Any], fields: list[str] | tupl
         if value is not None and not isinstance(value, str):
             raise ValueError(f"CRM property {field} has an invalid provider value")
         missing = value is None or not value.strip()
-        observations[field] = {"status":"missing" if missing else "present", "value":value}
+        observations[field] = {"status": "missing" if missing else "present", "value": value}
     return observations
 
 
-
 def company_collection_attribute_scope(
-    missing_fields: list[str] | tuple[str, ...] | None, predicate: dict[str, str] | None,
+    missing_fields: list[str] | tuple[str, ...] | None,
+    predicate: dict[str, str] | None,
 ) -> tuple[str, ...]:
     """Union the fields owed by all relations without dropping either scope."""
     from backend.services.mission_composition.interpretation.lexical import (
-        valid_company_attribute_fields, valid_company_attribute_filter,
+        valid_company_attribute_fields,
+        valid_company_attribute_filter,
     )
+
     if missing_fields is not None and not valid_company_attribute_fields(missing_fields):
         raise ValueError("invalid CRM requested attribute scope")
     if predicate is not None and not valid_company_attribute_filter(predicate):
@@ -259,7 +263,9 @@ def company_collection_attribute_scope(
 
 
 def partition_company_attribute_matches(
-    rows: list[dict[str, Any]], predicate: dict[str, str], *,
+    rows: list[dict[str, Any]],
+    predicate: dict[str, str],
+    *,
     observation_scope: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Select exact stored-value matches and retain rows with unknown values."""
@@ -300,9 +306,12 @@ def company_contacts_observed(row: dict[str, Any]) -> bool:
     if not isinstance(relation, dict) or not isinstance(contacts, list) or not company_id.isdigit():
         return False
     if (
-        relation.get("source") != "hubspot" or relation.get("from_object_type") != "company"
-        or relation.get("from_id") != company_id or relation.get("to_object_type") != "contact"
-        or relation.get("complete") is not True or type(relation.get("page_count")) is not int
+        relation.get("source") != "hubspot"
+        or relation.get("from_object_type") != "company"
+        or relation.get("from_id") != company_id
+        or relation.get("to_object_type") != "contact"
+        or relation.get("complete") is not True
+        or type(relation.get("page_count")) is not int
         or relation["page_count"] < 1
         or relation.get("provider_path") != f"/crm/objects/2026-09/companies/{company_id}/associations/contacts"
         or not isinstance(relation.get("edges"), list)
@@ -310,7 +319,11 @@ def company_contacts_observed(row: dict[str, Any]) -> bool:
         return False
     edge_ids: set[str] = set()
     for edge in relation["edges"]:
-        if not isinstance(edge, dict) or not isinstance(edge.get("associationTypes"), list) or not edge["associationTypes"]:
+        if (
+            not isinstance(edge, dict)
+            or not isinstance(edge.get("associationTypes"), list)
+            or not edge["associationTypes"]
+        ):
             return False
         target = str(edge.get("toObjectId", ""))
         if not target.isdigit() or target in edge_ids:

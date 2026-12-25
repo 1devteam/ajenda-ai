@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import json
-from typing import Any
 from datetime import UTC, date, datetime, time
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from typing import Any
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -99,7 +99,7 @@ def _simulated_events() -> list[dict[str, Any]]:
     ]
 
 
-def _utc_timestamp(value: str) -> datetime:
+def _utc_timestamp(value: object) -> datetime:
     """A provider window/instant must be explicitly offset-aware."""
     if not isinstance(value, str) or "T" not in value:
         raise ValueError("Calendar instant missing date and time")
@@ -121,14 +121,21 @@ def _event_endpoint(value: dict[str, Any], zone: ZoneInfo) -> datetime:
     return datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
 
 
-def calendar_conflict_observation(observation: dict[str, Any]) -> tuple[list, list]:
+def calendar_conflict_observation(
+    observation: dict[str, Any],
+) -> tuple[list[tuple[str, datetime, datetime, str, str]], list[dict[str, str]]]:
     """Validate the scoped collection and project busy half-open intervals."""
-    if (not isinstance(observation, dict) or observation.get("source") != "google_calendar_api"
-            or observation.get("real") is not True or observation.get("complete") is not True
-            or not isinstance(observation.get("calendar_id"), str)
-            or not isinstance(observation.get("events"), list)
-            or type(observation.get("limit")) is not int or not 1 <= observation["limit"] <= 50
-            or len(observation["events"]) > observation["limit"]):
+    if (
+        not isinstance(observation, dict)
+        or observation.get("source") != "google_calendar_api"
+        or observation.get("real") is not True
+        or observation.get("complete") is not True
+        or not isinstance(observation.get("calendar_id"), str)
+        or not isinstance(observation.get("events"), list)
+        or type(observation.get("limit")) is not int
+        or not 1 <= observation["limit"] <= 50
+        or len(observation["events"]) > observation["limit"]
+    ):
         raise ValueError("Calendar conflict review requires complete credentialed event evidence")
     start, end = _utc_timestamp(observation.get("start")), _utc_timestamp(observation.get("end"))
     if start >= end:
@@ -137,30 +144,64 @@ def calendar_conflict_observation(observation: dict[str, Any]) -> tuple[list, li
         zone = ZoneInfo(observation.get("time_zone", ""))
     except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
         raise ValueError("Calendar time zone missing or invalid") from exc
-    seen, busy, excluded = set(), [], []
+    seen: set[str] = set()
+    busy: list[tuple[str, datetime, datetime, str, str]] = []
+    excluded: list[dict[str, str]] = []
     for event in observation["events"]:
-        if not isinstance(event, dict) or not isinstance(event.get("id"), str) or not event["id"].strip() or event["id"] in seen:
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("id"), str)
+            or not event["id"].strip()
+            or event["id"] in seen
+        ):
             raise ValueError("Missing or duplicate calendar event identity")
-        eid = event["id"]; seen.add(eid)
+        eid = event["id"]
+        seen.add(eid)
         status = event.get("status", "confirmed")
         transparency = event.get("transparency", "opaque")
         attendees = event.get("attendees", [])
-        if status not in {"confirmed", "tentative", "cancelled"} or transparency not in {"opaque", "transparent"} or not isinstance(attendees, list):
+        if (
+            status not in {"confirmed", "tentative", "cancelled"}
+            or transparency not in {"opaque", "transparent"}
+            or not isinstance(attendees, list)
+        ):
             raise ValueError("Invalid calendar event status")
-        declined = any(isinstance(a, dict) and a.get("self") is True and a.get("responseStatus") == "declined" for a in attendees)
-        reason = "cancelled" if status == "cancelled" else "transparent" if transparency == "transparent" else "declined" if declined else None
+        declined = any(
+            isinstance(a, dict) and a.get("self") is True and a.get("responseStatus") == "declined" for a in attendees
+        )
+        reason = (
+            "cancelled"
+            if status == "cancelled"
+            else "transparent"
+            if transparency == "transparent"
+            else "declined"
+            if declined
+            else None
+        )
         if reason:
-            excluded.append({"event_id":eid,"reason":reason})
+            excluded.append({"event_id": eid, "reason": reason})
             continue
         raw_start, raw_end = event.get("start"), event.get("end")
-        if not isinstance(raw_start, dict) or not isinstance(raw_end, dict) or ("date" in raw_start) != ("date" in raw_end):
+        if (
+            not isinstance(raw_start, dict)
+            or not isinstance(raw_end, dict)
+            or ("date" in raw_start) != ("date" in raw_end)
+        ):
             raise ValueError("Calendar event endpoint types do not match")
         a, b = _event_endpoint(raw_start, zone), _event_endpoint(raw_end, zone)
         if a >= b:
             raise ValueError("Calendar event interval must increase")
         if b <= start or a >= end:
             raise ValueError("Calendar event outside pinned review scope")
-        busy.append((eid, max(a,start), min(b,end), status, event.get("summary") if isinstance(event.get("summary"),str) else ""))
+        busy.append(
+            (
+                eid,
+                max(a, start),
+                min(b, end),
+                status,
+                str(event["summary"]) if isinstance(event.get("summary"), str) else "",
+            )
+        )
     return sorted(busy, key=lambda row: row[0]), sorted(excluded, key=lambda row: row["event_id"])
 
 
@@ -215,8 +256,11 @@ def google_calendar_events_read(invocation: ToolInvocation, context: ActionRunti
             raw_items = parsed.get("items")
             if not isinstance(raw_items, list):
                 raise ValueError("Google Calendar API response missing items list")
-            if payload.require_complete and (parsed.get("nextPageToken") or len(raw_items) > payload.limit
-                    or any(not isinstance(item, dict) for item in raw_items)):
+            if payload.require_complete and (
+                parsed.get("nextPageToken")
+                or len(raw_items) > payload.limit
+                or any(not isinstance(item, dict) for item in raw_items)
+            ):
                 raise ValueError("Calendar event collection incomplete or malformed; narrower window required")
             events = [item for item in raw_items if isinstance(item, dict)]
             time_zone = parsed.get("timeZone")
@@ -235,9 +279,17 @@ def google_calendar_events_read(invocation: ToolInvocation, context: ActionRunti
         "real": real,
         "source": "google_calendar_api" if real else "simulated",
     }
-    collection = {"calendar_id": payload.calendar_id, "start":payload.start, "end":payload.end,
-                  "limit":payload.limit, "events":events, "time_zone":time_zone,
-                  "real":real, "source":output["source"], "complete":complete}
+    collection = {
+        "calendar_id": payload.calendar_id,
+        "start": payload.start,
+        "end": payload.end,
+        "limit": payload.limit,
+        "events": events,
+        "time_zone": time_zone,
+        "real": real,
+        "source": output["source"],
+        "complete": complete,
+    }
     if payload.require_complete:
         calendar_conflict_observation(collection)
     output["calendar_events"] = collection

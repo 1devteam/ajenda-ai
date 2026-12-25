@@ -1213,16 +1213,19 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         and all(page.get("real") is True for page in pages)
     )
     empty_evidence = (
-        (not raw_prospects and bool(valid_empty_upstream)
-         and all(item.get("evidence_coverage") != "incomplete"
-                 and item.get("source_action") == "web.research"
-                 and item["source_task_id"].strip() for item in valid_empty_upstream))
-        or (
-            completed_identity_rejection
-            and all(
-                prospect_source_url(prospect) in {page.get("url") for page in pages if page.get("real") is True}
-                for prospect in raw_prospects
-            )
+        not raw_prospects
+        and bool(valid_empty_upstream)
+        and all(
+            item.get("evidence_coverage") != "incomplete"
+            and item.get("source_action") == "web.research"
+            and item["source_task_id"].strip()
+            for item in valid_empty_upstream
+        )
+    ) or (
+        completed_identity_rejection
+        and all(
+            prospect_source_url(prospect) in {page.get("url") for page in pages if page.get("real") is True}
+            for prospect in raw_prospects
         )
     )
     if not payload.collect_contacts and minimum == 0 and not verified_prospect_candidates:
@@ -1293,7 +1296,10 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     else {}
                 ),
             }
-            if not raw_prospects and valid_empty_upstream and not payload.collect_contacts and (minimum != 0 or empty_evidence)
+            if not raw_prospects
+            and valid_empty_upstream
+            and not payload.collect_contacts
+            and (minimum != 0 or empty_evidence)
             else {
                 "classification": "valid_empty",
                 "reason": "completed public identity verification rejected all candidate sources",

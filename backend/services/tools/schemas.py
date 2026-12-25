@@ -255,7 +255,9 @@ class ResearchReportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     objective: str = Field(min_length=1, max_length=1000)
-    source_kind: Literal["research", "internal_crm", "mail_requests", "calendar_conflicts", "joint_commitments"] = "research"
+    source_kind: Literal["research", "internal_crm", "mail_requests", "calendar_conflicts", "joint_commitments"] = (
+        "research"
+    )
     email_messages: dict[str, Any] | None = None
     calendar_events: dict[str, Any] | None = None
     prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=100)

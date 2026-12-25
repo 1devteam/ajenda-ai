@@ -63,11 +63,12 @@ def normalize_instruction_text(
     # the unquoted segments so a protection token never nests inside another.
     parts: list[str] = []
     start = 0
+
     def protect_unquoted(value: str) -> str:
         return _EMAIL_RE.sub(_protect, _URL_RE.sub(_protect, value))
 
     for span in quoted_spans(text):
-        parts.append(protect_unquoted(text[start:span.start]))
+        parts.append(protect_unquoted(text[start : span.start]))
         parts.append(_protect_value(span.text))
         start = span.end
     parts.append(protect_unquoted(text[start:]))

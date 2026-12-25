@@ -382,7 +382,10 @@ def extract_deliverable_request(
 
     # Contracts are imported by the interpretation package's eager exports.
     # Acquire the existing lexical observation only when extraction is called.
-    from backend.services.mission_composition.interpretation.lexical import partition_clause_polarity, without_verified_result_reference
+    from backend.services.mission_composition.interpretation.lexical import (
+        partition_clause_polarity,
+        without_verified_result_reference,
+    )
 
     if conditional_references and bounded and strict and not legacy:
         text = without_verified_result_reference(text)
