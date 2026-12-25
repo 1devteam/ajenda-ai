@@ -6,7 +6,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
@@ -50,6 +50,8 @@ class KnowledgeLifecycleHistoryItem(BaseModel):
         artifact = self.knowledge_artifact
         if qualification.proposition is None:
             raise ValueError("lifecycle history requires proposition-bearing qualification")
+        if self.evaluation_watermark is not None and self.evaluation_watermark.utcoffset() is None:
+            raise ValueError("evaluation watermark requires a timezone-aware instant")
         if self.evaluation_watermark != qualification.evidence_summary.latest_evaluated_at:
             raise ValueError("evaluation watermark disagrees with qualification payload")
         if qualification.status == KnowledgeQualificationStatus.QUALIFIED:
@@ -118,6 +120,8 @@ def _resolve(
     history: Sequence[KnowledgeLifecycleHistoryItem], *, proposition_key: str | None = None
 ) -> CurrentKnowledgeState:
     items = tuple(KnowledgeLifecycleHistoryItem.model_validate(item) for item in history)
+    if any(item.evaluation_watermark is not None and item.evaluation_watermark.utcoffset() is None for item in items):
+        raise ValueError("evaluation watermark requires a timezone-aware instant")
     if not items:
         if proposition_key is None:
             raise ValueError("proposition_key is required when lifecycle history is empty")
@@ -163,7 +167,11 @@ def _resolve(
     reason_codes: set[str] = set()
     epistemic_limits: set[str] = set()
     if known:
-        frontier_time = max(item.evaluation_watermark for item in known if item.evaluation_watermark is not None)
+        # PostgreSQL may express the same instant in the session timezone.
+        # Authority and projection identity must not depend on that display offset.
+        frontier_time = max(
+            item.evaluation_watermark for item in known if item.evaluation_watermark is not None
+        ).astimezone(UTC)
         frontier = [item for item in known if item.evaluation_watermark == frontier_time]
         if unordered:
             epistemic_limits.add("undated_history_not_authoritative")

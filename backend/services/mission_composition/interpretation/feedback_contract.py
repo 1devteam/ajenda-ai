@@ -13,6 +13,7 @@ from typing import Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from backend.services.mission_composition.contracts import CANONICAL_OUTCOMES, MissionIntent
+from backend.services.mission_composition.interpretation.normalize import verified_normalization
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.tenant_overlays import (
     matched_tenant_terms,
@@ -74,6 +75,23 @@ def _contains_phrase(text: str, phrase: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(phrase)}(?![a-z0-9])", text) is not None
 
 
+def feedback_language_source(context: FeedbackContext) -> str:
+    """Read a normalized source only when bound to the original instruction."""
+    if context.instruction != context.intent.raw_instruction:
+        raise FeedbackContractError("feedback_raw_source_mismatch")
+    verified = verified_normalization(
+        context.instruction,
+        context.intent.normalized_instruction,
+        protect_identifiers=context.intent.interpreter_version in {"46", "47", "48", "49", "50"},
+        contextual_correction=context.intent.interpreter_version in {"47", "48", "49", "50"},
+        fragment_binding=context.intent.interpreter_version in {"49", "50"},
+        named_crm_binding=context.intent.interpreter_version == "50",
+    )
+    if verified is None:
+        raise FeedbackContractError("feedback_normalized_source_not_grounded")
+    return verified.normalized
+
+
 def grounded_qualification_terms(context: FeedbackContext) -> tuple[str, ...]:
     """Reciprocal lattice-to-lexical grounding of one existing outcome.
 
@@ -81,7 +99,7 @@ def grounded_qualification_terms(context: FeedbackContext) -> tuple[str, ...]:
     permission to qualify arbitrary entities. Private aliases must come from
     a validated tenant overlay and a currently matched qualification term.
     """
-    return qualification_terms_for_selection(context.instruction, context.semantic_selection)
+    return qualification_terms_for_selection(feedback_language_source(context), context.semantic_selection)
 
 
 def qualification_concept_terms(selection: SemanticSelection) -> tuple[str, ...]:
@@ -115,8 +133,9 @@ def validated_hints(
         return frozenset()
     if not proposal.source_text or not proposal.evidence_concept_id:
         raise FeedbackContractError("feedback_missing_provenance")
+    language = feedback_language_source(context)
     source = normalize_concept_text(proposal.source_text)
-    if not source or not _contains_phrase(normalize_concept_text(context.instruction), source):
+    if not source or not _contains_phrase(normalize_concept_text(language), source):
         raise FeedbackContractError("feedback_source_not_in_instruction")
     if proposal.evidence_concept_id not in context.semantic_selection.concepts:
         raise FeedbackContractError("feedback_concept_not_grounded")
@@ -141,7 +160,7 @@ def validated_hints(
         raise FeedbackContractError("feedback_source_not_grounded_in_selection")
     from backend.services.mission_composition.interpretation.lexical import affirmative_evaluation_terms
 
-    canonical_terms = qualification_terms_for_selection(context.instruction, selection)
+    canonical_terms = qualification_terms_for_selection(language, selection)
     # A canonical affirmative request and a prohibition may coexist. Preserve
     # the contradiction as meaning; readiness and planning must still block
     # qualification. Provider-only extensions cannot introduce new work in
@@ -149,9 +168,7 @@ def validated_hints(
     terms = (
         canonical_terms
         if "qualify_prospects" in context.intent.forbidden_canonical_outcomes
-        else affirmative_evaluation_terms(
-            context.instruction, qualification_concept_terms(selection), include_audit=True
-        )
+        else affirmative_evaluation_terms(language, qualification_concept_terms(selection), include_audit=True)
     )
     if not any(_contains_phrase(source, term) for term in terms):
         raise FeedbackContractError("feedback_source_not_affirmative_operation")
@@ -173,16 +190,11 @@ def validated_withdrawals(proposal: FeedbackProposal, *, context: FeedbackContex
         raise FeedbackContractError("feedback_invalid_withdrawal_contract")
     if proposal.evidence_concept_id != "qualification" or "qualification" not in context.semantic_selection.concepts:
         raise FeedbackContractError("feedback_withdrawal_concept_not_grounded")
-    spans = qualification_prohibition_spans(
-        context.intent.normalized_instruction, qualification_concept_terms(context.semantic_selection)
-    )
-    if (
-        not proposal.source_text
-        or proposal.source_text not in spans
-        or proposal.source_text.casefold() not in context.instruction.casefold()
-    ):
+    language = feedback_language_source(context)
+    spans = qualification_prohibition_spans(language, qualification_concept_terms(context.semantic_selection))
+    if not proposal.source_text or proposal.source_text not in spans:
         raise FeedbackContractError("feedback_withdrawal_source_not_grounded")
-    expected = qualification_withdrawal_targets(context.intent.normalized_instruction, context.semantic_selection)
+    expected = qualification_withdrawal_targets(language, context.semantic_selection)
     expected = expected.intersection(context.intent.requested_outcomes)
     actual = frozenset(proposal.outcome_withdrawals)
     if (

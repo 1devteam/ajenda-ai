@@ -1,7 +1,7 @@
 # Ajenda AI — System Architecture (Code-Aligned)
 
-**Status:** Active  
-**Last verified against the 2026-08-18 V1 Path 3 working tree based on `d8a786c383d79f985663ebc1c0428d819f2d6b4a`:** 2026-08-18
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
+
 **Source of truth:** implementation files, migrations, tests — not aspirational product docs.
 
 This document is the canonical visual and narrative map of what exists in the repository today. When docs conflict with code, code wins.
@@ -53,7 +53,9 @@ flowchart TB
     Ingress --> MW --> API
     Public --> Data
     Protected --> Data
-    Protected --> QAdapter
+    Protected --> Dispatch["Durable dispatch intent"]
+    Dispatch -->|After commit| QAdapter
+    Runtime --> Assurance["Assurance observations"]
     QAdapter --> WL --> Disp
     WL --> Data
     Disp --> Data
@@ -73,7 +75,12 @@ sequenceDiagram
 
     C->>TC: Request + X-Tenant-Id + X-Api-Key or Bearer JWT
     alt Public path prefix
-        TC->>R: skip tenant requirement
+        TC->>AC: no tenant header required
+        AC->>R: public ingress checks apply
+    else Admin or global recovery
+        TC->>AC: no tenant header required
+        AC->>R: authenticated principal
+        R->>R: check platform permission
     else Protected path
         TC->>TC: validate UUID, load tenant, reject suspended
         TC->>AC: request.state.tenant_id set
@@ -86,13 +93,9 @@ sequenceDiagram
     end
 ```
 
-**Public path prefixes (no auth, no tenant header):**
+[Path classification](../../backend/middleware/public_paths.py) distinguishes public prefixes from tenant-header exemptions. Public examples include the health and readiness probes, metrics, Stripe webhook ingress, password login, OIDC, session refresh, signup, verification and resend. Route-specific checks such as webhook signatures still apply.
 
-- `/health`, `/readiness`, `/metrics`, `/v1/observability/metrics`
-- `/v1/admin/*` (admin auth handled in routes)
-- `/v1/billing/webhook/*`
-- `/v1/onboarding/signup`, `/verify-email`, `/resend-verification`
-- `/docs`, `/openapi.json`, `/redoc`
+Admin and global recovery bypass the tenant header but require authentication. [Global recovery](../../backend/api/routes/operations.py) requires `platform:operate` and binds the actor’s tenant for audit. A tenant’s `runtime:operate` permission is insufficient.
 
 ---
 
@@ -108,8 +111,8 @@ flowchart TD
 
     F --> G["POST /v1/onboarding/verify-email<br/>{ token }"]
     G --> H["activate member"]
-    H --> I["ApiKeyService.create_key<br/>role: signup_bootstrap<br/>TTL: 72h, purpose: bootstrap"]
-    I --> J["Returns api_key once<br/>NOT exposed in prod API body"]
+    H --> I["ApiKeyService.create_key<br/>role: signup_bootstrap<br/>Configured TTL, purpose: bootstrap"]
+    I --> J["Verification response returns bootstrap api_key and expiry"]
 
     J --> K["Customer uses bootstrap key<br/>X-Tenant-Id + X-Api-Key"]
     K --> L["Limited permissions:<br/>mission create, execution queue,<br/>NO api_keys:create"]
@@ -123,7 +126,7 @@ flowchart TD
 
 ---
 
-## 4. Billing and plan upgrade flow (implemented — API only)
+## 4. Billing and plan upgrade flow (customer UI and API)
 
 ```mermaid
 flowchart TD
@@ -152,13 +155,13 @@ flowchart TD
 | Plan | `ability_runtime` | `gtm` | Notes |
 |------|-------------------|-------|-------|
 | free | no | no | Default signup plan |
-| starter | no | no | webhooks only |
+| starter | no | no | API checkout option |
 | pro | yes | yes | Required for most side-effect ability paths |
 | enterprise | yes | yes | unlimited quotas |
 
-**Product alignment:** Customer `/billing` sells **Pro only** (unlocks `ability_runtime`). Starter remains a webhook-only admin/sales tier; self-serve checkout must not target starter.
+**Product alignment:** Customer `/billing` sells **Pro only** (unlocks `ability_runtime`). The checkout API accepts Starter and Pro.
 
-**RBAC:** Checkout and portal require `billing:manage`. Account billing status is read-only via `GET /v1/account/billing` (`account:read`); bootstrap keys are blocked until promote.
+**RBAC:** Checkout and portal require `billing:manage`. Account billing status is read-only via `GET /v1/account/billing` (`billing:read`); bootstrap keys are blocked until promote.
 
 ---
 
@@ -180,9 +183,9 @@ flowchart TD
     A1 -->|yes| I["ExecutionCoordinator<br/>mission + task admission"]
     I --> R{"Side-effecting action?"}
     R -->|yes| V["pending_review<br/>tenant reviewer issues V2 task/payload-bound grant"]
-    V --> J
-    R -->|no| J
-    I --> J["Redis queue message<br/>tenant_id in payload"]
+    V --> P[Publish after commit]
+    R -->|no| P
+    P --> J["Redis queue message<br/>tenant_id in payload"]
     J --> K["WorkerLoop.claim_next_task<br/>single: one tenant_id<br/>multi: round-robin active tenants"]
     K --> L["TaskDispatcher.run<br/>tool.invoke, evidence, audit"]
     L --> M["GET /v1/ability-runtime/tasks/{id}<br/>status, lineage, evidence"]
@@ -190,8 +193,7 @@ flowchart TD
 
 **Worker tenancy:** `AJENDA_WORKER_TENANT_MODE=multi` (default in staging/prod templates) round-robins active tenants via `tenant_scheduler`. `single` mode polls one `AJENDA_WORKER_TENANT_ID` only.
 
-**Queue/DB convergence:** queue publication and the surrounding database transaction have separate
-visibility timing. If a worker claims a newly enqueued payload before its task row is visible,
+**Queue/DB convergence:** Eligible dispatches publish after the outer commit. RuntimeMaintainer retries due dispatches. If a worker claims a newly enqueued payload before its task row is visible,
 `WorkerRuntimeService` releases it during a bounded 30-second commit-visibility grace window. An
 older payload with no matching tenant-owned task is quarantined to dead letter instead of released
 into an infinite claim loop. A tenant mismatch never receives the visibility grace and cannot
@@ -208,7 +210,7 @@ invocation hash before execution. See
 [Mission Runtime Authorization and Binding Analysis](MISSION_RUNTIME_AUTHORIZATION_BINDING_ANALYSIS.md).
 The code-aligned CRM surface, target ingestion path, and remaining completion gaps are tracked in
 [Internal CRM Completion Map](INTERNAL_CRM_COMPLETION_MAP.md).
-The composed-mission contract-to-runtime boundaries and missing orchestration edge are mapped in
+The composed-mission contract-to-runtime boundaries and explicit launch sequence are mapped in
 [Composed Mission Implementation Map](COMPOSED_MISSION_IMPLEMENTATION_MAP.md).
 
 ### 5.1 RevOps mission deliverable read path
@@ -308,11 +310,11 @@ providers. The compatibility manifest is
 
 ---
 
-## 6. End-to-end paid customer loop (staging-ready)
+## 6. End-to-end paid customer loop (staging workflow)
 
 ```mermaid
 flowchart LR
-    subgraph Product["Implemented (staging-ready)"]
+    subgraph Product["Implemented (staging workflow)"]
         P1[Customer UI signup/verify]
         P2[promote + dashboard]
         P3[account /me /usage /billing]
@@ -325,7 +327,7 @@ flowchart LR
         G1[Resend email in prod]
         G2[live Stripe + webhook URL]
         G3[prod hostnames + CORS]
-        G4[Terraform frontend module]
+        G4[Verify deployment identities]
     end
 
     P1 --> P2 --> P3 --> P4 --> P5 --> P6
@@ -337,7 +339,7 @@ flowchart LR
 - Compose HTTP: `deploy/scripts/paid-customer-loop-staging-proof.sh`
 - Runbook: `ops/runbooks/paid-customer-loop-staging.md`
 
-**Stranger completion:** full path on local/staging Compose (`:8080`). Production requires cutover checklist in runbook §5.
+**Scope:** local signup and account proof on Compose (`:8080`) excludes live payment and email delivery. Production requires cutover checklist in runbook §5.
 
 ---
 
@@ -358,7 +360,7 @@ Onboarding routes use IP-keyed rate limits and body-hash idempotency when `AJEND
 
 ---
 
-## 8. API route inventory (`/v1`)
+## 8. API route families (`/v1`)
 
 | Prefix | Auth | Purpose |
 |--------|------|---------|
@@ -371,8 +373,8 @@ Onboarding routes use IP-keyed rate limits and body-hash idempotency when `AJEND
 | `/v1/review-queue/*` | tenant | Draft/artifact review approve/reject queue |
 | `/v1/api-keys/*` | tenant | Key lifecycle |
 | `/v1/missions/*`, `/v1/tasks/*` | tenant | Mission/task queue authority plus read-only assembled RevOps deliverable |
-| `/v1/workforce/*`, `/v1/branches/*` | tenant | Fleet and branch management |
-| `/v1/runtime/*`, `/v1/operations/*` | tenant | Governor and ops controls |
+| `/v1/workforces/*`, `/v1/branches/*` | tenant | Fleet and branch management |
+| `/v1/runtime/*`, `/v1/operations/*` | tenant or platform for global recovery | Governor and ops controls |
 | `/v1/capabilities/*`, `/v1/capability-adapters/*` | tenant | Declaration contracts |
 | `/v1/business-profile/*` | tenant | Durable tenant context |
 | `/v1/evidence/*`, `/v1/outcome-reviews/*` | tenant | Governance records |
@@ -380,7 +382,8 @@ Onboarding routes use IP-keyed rate limits and body-hash idempotency when `AJEND
 | `/v1/webhooks/*` | tenant | Outbound webhook management |
 | `/v1/observability/*` | tenant / metrics | Lineage, metrics |
 | `/v1/admin/*` | admin | Cross-tenant control plane |
-| `/v1/system/*` | tenant | Status and diagnostics |
+| `/v1/system/*` | mixed | Public health and readiness, protected status |
+| `/v1/plugins/*`, `/v1/vertical-ops/*` | tenant | Plugin discovery and vertical operations |
 
 Root (unversioned): `/health`, `/readiness`
 
@@ -388,7 +391,7 @@ Root (unversioned): `/health`, `/readiness`
 
 ## 9. Database migrations (Alembic head)
 
-**Head revision:** `0038_knowledge_retrieval`
+**Head revision:** `0052_stripe_receipt_isolation`
 
 | Rev | Description |
 |-----|-------------|
@@ -410,6 +413,20 @@ Root (unversioned): `/health`, `/readiness`
 | 0036 | interpretation thread/proposal-kind fields and tenant/actor/thread index |
 | 0037 | tenant-scoped durable Knowledge qualification and artifact ledger tables |
 | 0038 | JSONB GIN index for Knowledge Retrieval candidate discovery |
+| 0039 | Password login |
+| 0040 | Durable onboarding and integration |
+| 0041 | Restore tenant RLS boundaries |
+| 0042 | HTTP idempotency receipts |
+| 0043 | Pricing tier capacity |
+| 0044 | Composition and onboarding RLS |
+| 0045 | Stripe revenue payload |
+| 0046 | Knowledge change proposals |
+| 0047 | Knowledge application |
+| 0048 | Business profile reversion states |
+| 0049 | Continuous Assurance snapshots |
+| 0050 | Durable runtime queue dispatches |
+| 0051 | Primary tenant isolation |
+| 0052 | Stripe receipt isolation |
 
 ---
 
@@ -418,8 +435,8 @@ Root (unversioned): `/health`, `/readiness`
 | Item | Status |
 |------|--------|
 | Location | `frontend/src/` — pages, components, auth session, API client |
-| Framework | React 19 + Vite + `react-router` 8.3.0 (client-only SPA) |
-| Customer routes | `/signup`, `/verify-email`, `/promote`, `/dashboard`, `/billing`, `/tasks` |
+| Framework | React 19 + Vite + `react-router` (see `frontend/package.json`) (client-only SPA) |
+| Customer routes | `/signup`, `/signin`, `/verify-email`, `/promote`, `/dashboard`, `/business`, `/missions`, `/approvals`, `/records`, `/connections`, `/billing`, `/tasks` and others in `frontend/src/App.tsx` |
 | Dev route | `/dev` — Runtime Ability Console (ability-runtime + billing test buttons) |
 | Auth model | sessionStorage session (bootstrap vs operational API keys + tenant id) |
 | API integration | onboarding, account, billing, ability-runtime, CRM records/pipeline/relationships/timelines, authorized record edits |
@@ -447,9 +464,9 @@ Root (unversioned): `/health`, `/readiness`
 
 | Target | Ships | Does not ship |
 |--------|-------|---------------|
-| `deploy/compose/docker-compose.prod.yml` | api, worker, **frontend**, migrate, db, redis, prometheus, otel, hubspot-crm-ingress (optional plugin TLS) | per-tenant dedicated worker pools |
-| `deploy/k8s/*` | api, worker, **frontend**, ingress (`/v1` → API, `/` → frontend) | — |
-| `infra/` (Terraform/AWS) | VPC, RDS, Redis, ECS patterns | customer frontend module |
+| `deploy/compose/docker-compose.prod.yml` | api, worker, assurance, **frontend**, migrate, db, redis, prometheus, otel, hubspot-crm-ingress (optional plugin TLS) | per-tenant dedicated worker pools |
+| `deploy/k8s/*` | api, worker, **frontend**, ingress (`/v1` → API, `/` → frontend) | Separate process secrets |
+| `infra/` (Terraform/AWS) | VPC, RDS, Redis, ECS and frontend module | Restricted process lifecycle |
 
 ---
 
@@ -459,7 +476,7 @@ Root (unversioned): `/health`, `/readiness`
 2. Live Stripe keys, price IDs, and webhook endpoint on production API URL
 3. Production `AJENDA_SIGNUP_VERIFY_URL_BASE` and `AJENDA_CORS_ALLOWED_ORIGINS`
 4. Plan/feature alignment (starter checkout vs `ability_runtime` on pro)
-5. Terraform/AWS frontend hosting (if production edge is ECS/ALB-only today)
+5. Verify [process identity isolation](../deployment/production-env-contract.md) before selecting a deployment target. Kubernetes and ECS remain unqualified.
 6. Run staging runbook + E2E proof against production-like hostnames before launch
 
 ---

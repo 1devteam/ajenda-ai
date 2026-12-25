@@ -10,9 +10,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 if TYPE_CHECKING:
+    from backend.services.mission_composition.interpretation.spelling import SpellingCorrection
     from backend.services.mission_composition.semantic_lattice.definitions import (
         SemanticSelection,
         TenantSemanticOverride,
@@ -250,6 +251,37 @@ _RELATED_OPERATION = re.compile(
     r"send\s+(?:messages?|emails?)|contact\s+(?:anyone|them|prospects?|leads?))",
     re.I,
 )
+
+
+def uncertain_negative_operations(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Observe likely misspelled operation heads in explicit prohibitions.
+
+    The shared polarity grammar owns the clause boundary. Approximate lexical
+    matches remain unresolved material, never positive operations or inferred
+    permissions. Quoted values, normal entity names, and complete known verbs
+    are not inspected as operation heads.
+    """
+    from backend.services.mission_composition.contracts import CANONICAL_OUTCOMES
+    from backend.services.mission_composition.interpretation.spelling import single_edit_candidates
+
+    verbs = {outcome.split("_", 1)[0] for outcome in CANONICAL_OUTCOMES}
+    verbs.update(get_args(LexicalVerb))
+    # Reuse established operation terms that can introduce a prohibition.
+    verbs.update(("save", "store", "add", "modify", "contact", "delete", "browse", "score", "rank", "grade", "reply"))
+    observations: list[tuple[str, tuple[str, ...]]] = []
+    for clause in partition_clause_polarity(directive_text(text))[1]:
+        prefix = _NEGATIVE_LIST_PREFIX.match(clause)
+        if prefix is None:
+            continue
+        for operation in _LIST_JOIN.split(clause[prefix.end() :]):
+            head = re.match(r"[A-Za-z]+\b", operation.strip())
+            if head is None:
+                continue
+            token = head.group()
+            candidates = single_edit_candidates(token, verbs)
+            if candidates:
+                observations.append((token, candidates))
+    return tuple(dict.fromkeys(observations))
 
 
 def _qualification_list_scope(clause: str, patterns: tuple[re.Pattern[str], ...]) -> tuple[bool, bool]:
@@ -711,13 +743,117 @@ def _result_first_company_observation(text: str) -> CrmCollectionObservation | N
     )
 
 
-def crm_collection_observation(text: str) -> CrmCollectionObservation | None:
+def _crm_positive_collection_text(text: str) -> str:
+    """Partition only independently stated, complete global send exclusions.
+
+    Keep the original text for the policy owner. Unknown tails, conditional
+    instructions, quotations containing directives and other actions are not
+    removed. This function does not grant or infer any permission.
+    """
+    view = text.strip().rstrip(".!")
+    masked = directive_text(view)
+    if conditional_observations(view) or "?" in masked:
+        return text
+    suffix = re.search(
+        r"[.;]\s+(?P<policy>(?:do not|don't|never)\s+send\s+(?:any\s+)?(?:messages|emails))$",
+        masked,
+        re.I,
+    )
+    if suffix and masked[suffix.start("policy") :] == view[suffix.start("policy") :]:
+        positive, negative = partition_clause_polarity(view)
+        if negative and negative[-1].casefold() == suffix["policy"].casefold() and positive:
+            return view[: suffix.start()].strip()
+    return text
+
+
+_NAMED_CRM_READ_PREFIX = re.compile(
+    r"^(?:please\s+)?(?:research|read|review|inspect|retrieve)\s+(?:the\s+)?hubspot(?:\s+crm)?\s+company\b",
+    re.I,
+)
+
+
+def explicit_named_crm_request(text: str) -> bool:
+    """Identify the explicitly named provider lane even if the target is unresolved."""
+    return _NAMED_CRM_READ_PREFIX.match(directive_text(text).strip()) is not None
+
+
+def bind_named_crm_read(text: str) -> str:
+    """Project an explicit singular provider record into the canonical read relation.
+
+    A complete bounded name is required; no new target, scope or action is
+    inferred. Literal name spelling and capitalization are copied unchanged.
+    """
+    match = re.fullmatch(
+        r"(?i:(?:please\s+)?(?:research|read|review|inspect|retrieve)\s+(?:the\s+)?hubspot(?:\s+crm)?\s+company\s+)"
+        r"(?P<name>[A-Za-z0-9][A-Za-z0-9&'\u2019\-]*(?: [A-Za-z0-9][A-Za-z0-9&'\u2019\-]*){0,5})[.]?",
+        text.strip(),
+    )
+    if not match or any(
+        word.casefold()
+        in {
+            "all",
+            "every",
+            "any",
+            "some",
+            "unknown",
+            "a",
+            "the",
+            "company",
+            "companies",
+            "records",
+            "contacts",
+            "and",
+            "then",
+            "from",
+            "in",
+            "on",
+            "with",
+            "for",
+            "send",
+            "qualify",
+            "research",
+            "read",
+            "find",
+            "review",
+            "inspect",
+            "write",
+            "update",
+            "delete",
+            "report",
+            "verify",
+            "compare",
+            "named",
+            "called",
+            "about",
+            "or",
+            "without",
+        }
+        for word in match["name"].split()
+    ):
+        return text
+    return f"Read the HubSpot CRM record for {match['name']}."
+
+
+def crm_collection_scope_missing(text: str) -> bool:
+    """Recognize an otherwise expressible nominal collection without selecting all."""
+    view = _crm_positive_collection_text(text)
+    match = re.match(r"^(?:hubspot(?:\s+crm)?|crm)\s+companies\s*,\s*(?P<tail>.+)$", view, re.I)
+    if not match:
+        return False
+    # Hypothetical projection is diagnostic only, never used as intent.
+    candidate = "List all HubSpot companies with " + match["tail"]
+    return crm_collection_observation(candidate) is not None
+
+
+def crm_collection_observation(text: str, *, policy_suffix: bool = True) -> CrmCollectionObservation | None:
     """Compose supported dependent relationships over one explicit collection.
 
     Every dependent segment must be understood, and its own source span
     retained. The collection identity is shared; the attribute list and
     reference relationship do not become independent provider operations.
     """
+    if policy_suffix:
+        text = _crm_positive_collection_text(text)
     result_first = _result_first_company_observation(text)
     if result_first is not None:
         return result_first
@@ -951,6 +1087,23 @@ _REFERENCE_DIRECTIVE = re.compile(
 )
 
 
+# Shared explicit identifier syntax; callers protect the value, never treat its
+# constituent words as directives. The bounded reference form is not work.
+OPAQUE_IDENTIFIER_PATTERN = r"(?<![A-Za-z0-9_])(?:[A-Za-z0-9_-]+[./])+[A-Za-z0-9_-]+\b"
+_LITERAL_IDENTIFIER_REFERENCE = re.compile(
+    r"(?:please\s+)?(?:document|describe|explain|define|identify)\s+(?:the\s+)?"
+    r"(?:(?:literal\s+)?(?:identifier|token|code)\s+)?(?:"
+    + OPAQUE_IDENTIFIER_PATTERN
+    + r")(?:\s+as\s+(?:a\s+)?(?:literal\s+)?(?:identifier|token|code))\s*[.!?]?",
+    re.I,
+)
+
+
+def literal_identifier_reference(text: str) -> bool:
+    """A complete, explicitly referential identifier request; not an action grant."""
+    return _LITERAL_IDENTIFIER_REFERENCE.fullmatch(text.strip()) is not None
+
+
 def reference_language_spans(text: str) -> tuple[str, ...]:
     """Distinguish tested explanation/translation directives from source access."""
     return tuple(
@@ -1023,16 +1176,26 @@ def _direct_learned_read(
     for term, domain, canonical in terms:
         match = re.fullmatch(
             r"\s*(?:please\s+)?(?P<verb>" + verbs + r")\s+"
-            r"(?:(?:the|my|our)\s+)?(?P<term>" + re.escape(term) + r")(?P<tail>.*)",
+            r"(?:(?:the|my|our)\s+)?(?:(?P<modifier>unread|upcoming)\s+)?(?P<term>"
+            + re.escape(term)
+            + r")(?P<tail>.*)",
             span,
             re.I,
         )
         if not match:
             continue
+        modifier = match.group("modifier")
+        if modifier and (
+            temporal or (modifier.casefold(), domain) not in {("unread", "mail"), ("upcoming", "calendar")}
+        ):
+            continue
         tail = match.group("tail")
         tail_ok = not tail.strip()
         if domain == "calendar":
-            tail_ok = tail_ok or bool(re.fullmatch(r"\s+on\s+20\d{2}-\d{2}-\d{2}", tail, re.I))
+            tail_ok = tail_ok or bool(re.fullmatch(r"\s+(?:events?|on\s+20\d{2}-\d{2}-\d{2})", tail, re.I))
+            if modifier and modifier.casefold() == "upcoming":
+                result = re.fullmatch(r"(?:\s+events?)?\s+and\s+(.+)", tail, re.I)
+                tail_ok = tail_ok or bool(result and calendar_conflict_summary_clause(result[1]))
         if domain == "mail":
             tail_ok = tail_ok or bool(
                 re.fullmatch(
@@ -1074,17 +1237,54 @@ _JOINT_RESULT_FIRST = re.compile(
 )
 
 
-def joint_mail_calendar_read(text: str) -> tuple[SourceReadObservation, ...]:
+def _joint_read_patterns(learned_terms: tuple[tuple[str, str, str], ...]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    if not learned_terms:
+        return _JOINT_SOURCE_READ, _JOINT_RESULT_FIRST
+    substitutions = {}
+    for domain, primary in (("mail", r"emails?|gmail|inbox"), ("calendar", r"calendar(?:\s+events?)?|agenda")):
+        aliases = [
+            re.escape(term) + (r"(?:\s+events?)?" if domain == "calendar" else "")
+            for term, role, _ in learned_terms
+            if role == domain
+        ]
+        if aliases:
+            substitutions[primary] = primary + "|" + "|".join(aliases)
+
+    def extend(pattern: re.Pattern[str]) -> re.Pattern[str]:
+        view = pattern.pattern
+        for original, replacement in substitutions.items():
+            view = view.replace(original, replacement)
+        return re.compile(view, re.I)
+
+    return extend(_JOINT_SOURCE_READ), extend(_JOINT_RESULT_FIRST)
+
+
+def joint_mail_calendar_read(
+    text: str, *, learned_terms: tuple[tuple[str, str, str], ...] = ()
+) -> tuple[SourceReadObservation, ...]:
     """Recognize a coordinated affirmative read with exactly two named operands."""
-    match = _JOINT_SOURCE_READ.fullmatch(text.strip(" .!?")) or _JOINT_RESULT_FIRST.fullmatch(text.strip(" .!?"))
+    source_pattern, result_pattern = _joint_read_patterns(learned_terms)
+    match = source_pattern.fullmatch(text.strip(" .!?")) or result_pattern.fullmatch(text.strip(" .!?"))
     if not match:
         return ()
     verb = match.group("verb").lower()
     if verb == "use" and not re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", text.strip(" .!?"), re.I):
         return ()
+
+    def observation(domain: str, operand: str) -> SourceReadObservation:
+        for term, role, canonical in learned_terms:
+            if role != domain:
+                continue
+            alias = re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", operand, re.I)
+            if alias:
+                return SourceReadObservation(
+                    domain, verb, operand, operand[: alias.start()] + canonical + operand[alias.end() :], term
+                )
+        return SourceReadObservation(domain, verb, operand)
+
     return (
-        SourceReadObservation("mail", verb, match.group("mail") or match.group("mail_second")),
-        SourceReadObservation("calendar", verb, match.group("cal") or match.group("cal_first")),
+        observation("mail", match.group("mail") or match.group("mail_second")),
+        observation("calendar", match.group("cal") or match.group("cal_first")),
     )
 
 
@@ -1092,16 +1292,16 @@ def joint_commitment_summary_clause(text: str) -> bool:
     return bool(re.fullmatch(rf"(?:please\s+)?{_JOINT_COMMITMENT_RESULT}", text.strip(" .!?"), re.I))
 
 
-def joint_commitment_requested(text: str) -> bool:
+def joint_commitment_requested(text: str, *, learned_terms: tuple[tuple[str, str, str], ...] = ()) -> bool:
     """Bind the result operation to the coordinated read, not source mentions."""
     spans = operational_positive_spans(text)
     if conditional_observations(text) or quoted_spans(text):
         return False
-    reads = [span for span in spans if joint_mail_calendar_read(span)]
+    reads = [span for span in spans if joint_mail_calendar_read(span, learned_terms=learned_terms)]
     if len(reads) != 1:
         return False
     return bool(
-        _JOINT_RESULT_FIRST.fullmatch(reads[0].strip(" .!?"))
+        _joint_read_patterns(learned_terms)[1].fullmatch(reads[0].strip(" .!?"))
         or re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", reads[0], re.I)
         or any(joint_commitment_summary_clause(span) for span in spans)
     )
@@ -1121,7 +1321,7 @@ def source_read_observations(
     observations: list[SourceReadObservation] = []
     for clause in operational_positive_spans(text):
         for span in _OPERATION_JOIN.split(clause):
-            joint = joint_mail_calendar_read(span)
+            joint = joint_mail_calendar_read(span, learned_terms=learned_terms)
             if joint:
                 observations.extend(joint)
                 continue
@@ -2223,6 +2423,29 @@ def _evaluation_object_pattern(term: str, *, include_audit: bool = False) -> str
     )
 
 
+def unresolved_negative_evaluation_operands(text: str, terms: tuple[str, ...]) -> tuple[str, ...]:
+    """Observe explicit negated evaluations whose operand has no grounded meaning.
+
+    A known operation head does not make its unknown object a known restriction.
+    Keep the negative clause visible for the existing interpretation clarification
+    path; do not infer qualification or grant/deny runtime authority here.
+    """
+    patterns = tuple(re.compile(_evaluation_object_pattern(term), re.I) for term in terms if term)
+    observations: list[str] = []
+    for clause in _CLAUSE_BOUNDARY.split(directive_text(text)):
+        view = clause.strip(" ,")
+        prefix = _NEGATIVE_LIST_PREFIX.match(view)
+        if prefix is None:
+            continue
+        for operand in _LIST_JOIN.split(view[prefix.end() :]):
+            operand = operand.strip()
+            if not _EVALUATION_DIRECTIVE.match(operand):
+                continue
+            if not any(pattern.fullmatch(operand) for pattern in patterns):
+                observations.append(operand)
+    return tuple(dict.fromkeys(observations))
+
+
 def affirmative_evaluation_terms(
     text: str, terms: tuple[str, ...], *, complete: bool = False, include_audit: bool = False
 ) -> tuple[str, ...]:
@@ -2503,3 +2726,423 @@ def terminology_definition(text: str) -> tuple[str, str] | None:
     if not match:
         return None
     return match.group("alias").casefold(), match.group("definition").casefold()
+
+
+def contextual_spelling_candidates(text: str) -> tuple[str, list[SpellingCorrection]]:
+    """Acquire only unique lexical candidates in explicitly bounded operand slots.
+
+    This is lexical normalization, not an alternative interpreter. The existing
+    clause/operation owners still decide polarity, meaning and coverage.
+    Unknown proper names, quantities, locations, negation markers, positive
+    effect verbs and unscoped words are not inferred. Protected values have
+    already been masked by the normalization owner.
+    """
+    from backend.services.mission_composition.interpretation.spelling import (
+        SpellingCorrection,
+        single_edit_candidates,
+    )
+    from backend.services.mission_composition.semantic_lattice.definitions import industry_lexical_terms
+
+    # Not yet sufficient evidence to correct conditional or questioned scope.
+    if "?" in text or conditional_observations(text):
+        return text, []
+    corrections: list[SpellingCorrection] = []
+    cardinal = r"(?:[1-9]\d?|all|" + "|".join(CARDINAL_WORDS) + r")"
+    word = r"(?P<word>[A-Za-z]{4,})"
+    entities = (
+        "company",
+        "companies",
+        "prospect",
+        "prospects",
+        "contact",
+        "contacts",
+        "record",
+        "records",
+        "lead",
+        "leads",
+        "business",
+        "businesses",
+    )
+    fields = (*CRM_COMPANY_ATTRIBUTE_ALIASES, "services", "service")
+    # Entry roles are independent of action registration. Positive verb
+    # acquisition is restricted to read/review operations and their explicit
+    # data source; effect-creating verbs cannot be acquired here.
+    read_heads = ("read", "review", "inspect", "check", "list", "query", "retrieve", "search", "fetch")
+    read_head_pattern = "(?:" + "|".join(read_heads) + ")"
+    explicit_source = (
+        r"(?:(?:unread|upcoming|my|our|the)\s+(?:emails?|messages?|mail|calendar(?:\s+events?)?)"
+        r"|(?:[A-Za-z0-9]+\s+){0,4}(?:CRM|HubSpot|Salesforce)\s+(?:companies|records|contacts|prospects))"
+    )
+
+    def repair(value: str, pattern: str, vocabulary: tuple[str, ...], role: str, *, head: bool = False) -> str:
+        def substitute(match: re.Match[str]) -> str:
+            token = match["word"]
+            # Never interpret proper-case or uppercase content as a typo;
+            # sentence-initial read verbs are the sole capitalization exception.
+            if not token.islower() and not (head and token.istitle()):
+                return match.group()
+            # Reject substitution-only candidates before uniqueness checking.
+            # Calendar followed by an explicit event noun is a bounded exception.
+            candidates = tuple(
+                candidate
+                for candidate in single_edit_candidates(token, vocabulary)
+                if role == "calendar_source"
+                or len(token) != len(candidate)
+                or sum(left != right for left, right in zip(token.casefold(), candidate, strict=True)) != 1
+            )
+            if len(candidates) != 1:
+                return match.group()
+            replacement = candidates[0]
+            if head and token.istitle():
+                replacement = replacement.capitalize()
+            corrections.append(SpellingCorrection(token, replacement, 0.95, "contextual." + role))
+            a, b = match.span("word")
+            return match.group()[: a - match.start()] + replacement + match.group()[b - match.start() :]
+
+        return re.sub(pattern, substitute, value, flags=re.I)
+
+    def correct_clause(clause: str) -> str:
+        # A masked literal/identifier must not provide grammatical evidence.
+        if "__PROT" in clause:
+            return clause
+        prefix = _NEGATIVE_LIST_PREFIX.match(clause.strip(" ,"))
+        if prefix:
+            # A coordinated restriction is atomic: commit no edit if its
+            # established grammar cannot bind the entire corrected list.
+            mark = len(corrections)
+            candidate = repair(
+                clause,
+                r"(?:\bdo\s+not\s+|\bnever\s+|\b(?:and|or)\s+)"
+                + word
+                + r"(?=\s+(?:prospects?|leads?|companies|records|messages?|emails?|them)\b)",
+                ("qualify", "score", "grade", "rank", "send"),
+                "negative_operation",
+            )
+            candidate = repair(
+                candidate,
+                r"\b(?:send|qualify|score|grade|rank)\s+" + word + r"(?=\s*(?:$|,|\band\b|\bor\b))",
+                (
+                    "message",
+                    "messages",
+                    "email",
+                    "emails",
+                    "prospect",
+                    "prospects",
+                    "company",
+                    "companies",
+                    "record",
+                    "records",
+                    "lead",
+                    "leads",
+                ),
+                "negative_operand",
+            )
+            if qualification_prohibition_spans(candidate) or _RELATED_OPERATION.fullmatch(
+                candidate.strip()[prefix.end() :]
+            ):
+                return candidate
+            del corrections[mark:]
+            return clause
+
+        # Do not infer positive operations or nouns inside assertion,
+        # definition, reference, or uncertain negation language.
+        if _REFERENCE_DIRECTIVE.search(clause) or constituent_roles(clause).role in {"assertion", "status_question"}:
+            return clause
+        if _NEGATION.search(clause) and not re.search(r"\bwithout\s+sending\s+them\b", clause, re.I):
+            return clause
+        clause = repair(
+            clause,
+            r"^\s*(?:please\s+)?" + word + r"(?=\s+" + explicit_source + r"\b)",
+            read_heads,
+            "read_operation",
+            head=True,
+        )
+        if not re.match(
+            r"^\s*(?:please\s+)?(?:"
+            + read_head_pattern
+            + r"|find|research|discover|draft|prepare|produce|provide|return)\b",
+            clause,
+            re.I,
+        ):
+            return clause
+        # Entity slot: a quantified collection, not arbitrary name text.
+        clause = repair(
+            clause,
+            r"^\s*(?:please\s+)?(?:"
+            + read_head_pattern
+            + r"|find|research|discover)\s+"
+            + cardinal
+            + r"\s+(?:[A-Za-z-]+\s+){0,4}?"
+            + word
+            + r"(?=\s*(?:$|,|\bin\b|\bfrom\b|\band\b|\bwith\b|\bwhose\b))",
+            entities,
+            "collection",
+        )
+        # Domain slot: only existing lattice aliases, immediately before a
+        # quantified public collection; the following location is untouched.
+        clause = repair(
+            clause,
+            r"^\s*(?:please\s+)?(?:find|research|discover|search)\s+"
+            + cardinal
+            + r"\s+"
+            + word
+            + r"(?=\s+(?:companies|businesses|prospects)\s+in\b)",
+            industry_lexical_terms(),
+            "industry",
+        )
+        # Source noun slots require read framing and explicit plural/temporal
+        # context; no approximation of connector names.
+        clause = repair(
+            clause,
+            r"^\s*(?:please\s+)?" + read_head_pattern + r"\s+(?:unread|my|our)\s+" + word + r"(?=\s*(?:$|\band\b|,))",
+            ("email", "emails", "message", "messages", "mail"),
+            "mail_source",
+        )
+        if re.match(r"^\s*(?:please\s+)?" + read_head_pattern + r"\b", clause, re.I):
+            clause = repair(
+                clause,
+                r"(?:^\s*(?:please\s+)?"
+                + read_head_pattern
+                + r"\s+(?:upcoming\s+)?|\band\s+)"
+                + word
+                + r"(?=\s+events?\b)",
+                ("calendar",),
+                "calendar_source",
+            )
+        # Only existing result roles: attribute, evidence-state and summary
+        # modifiers inside an already explicit output request. Their actual
+        # semantics are determined by the native deliverable and lexical owners.
+        clause = repair(
+            clause,
+            r"\b(?:produce|prepare|create|return|save|report|provide|identify)\s+(?:(?:a|only|the|any)\s+)?"
+            + word
+            + r"(?=\s+(?:reports?|results?|matches?|information|conflicts?)\b)",
+            ("verified", "missing", "scheduling"),
+            "result_modifier",
+        )
+        clause = repair(
+            clause,
+            r"\b(?:containing|including|with|identify\s+missing|compare\s+their)\s+" + word + r"(?=\s*(?:$|,|\band\b))",
+            fields,
+            "attribute",
+        )
+        clause = repair(
+            clause,
+            r"\band\s+" + word + r"(?=\s+(?:outstanding|pending|unresolved|open)\s+(?:requests?|action\s+items?)\b)",
+            ("summarize", "summarise", "identify", "list", "extract"),
+            "summary_operation",
+        )
+        clause = repair(
+            clause,
+            r"\b(?:identify|find|list|report)\s+(?:unresolved|outstanding|pending|open)\s+" + word + r"(?=\s*$)",
+            ("commitment", "commitments", "request", "requests"),
+            "summary_operand",
+        )
+        clause = repair(
+            clause,
+            r"(?:,\s*|\band\s+)" + word + r"(?=\s+their\s+(?:information|identity)\b)",
+            ("verify",),
+            "verification_operation",
+        )
+        # Drafting is explicitly requested already; infer only a bounded
+        # message noun and split population noun within the existing relation.
+        if re.match(r"^\s*(?:draft|prepare|write)\s+follow[- ]up\s+", clause, re.I):
+            mark = len(corrections)
+            candidate = repair(
+                clause,
+                r"\bfollow[- ]up\s+" + word + r"(?=\s+for\b)",
+                ("message", "messages", "email", "emails", "draft", "drafts"),
+                "draft_operand",
+            )
+            candidate = re.sub(
+                r"\b(existing|stored|saved)\s+([a-z]{3,}) ([a-z]{2,})(?=\s+(?:without\s+sending\s+them)|\s*$)",
+                lambda m: _join_population(m, corrections),
+                candidate,
+            )
+            draft = re.split(r"\bwithout\s+sending\s+them\b", candidate, flags=re.I)[0].strip()
+            if existing_prospect_followup_clause(draft):
+                clause = candidate
+            else:
+                del corrections[mark:]
+        return clause
+
+    def _join_population(match: re.Match[str], observed: list[SpellingCorrection]) -> str:
+        joined = match[2] + match[3]
+        if joined not in ("prospects", "prospect"):
+            return match.group()
+        observed.append(SpellingCorrection(match[2] + " " + match[3], joined, 0.95, "contextual.population_boundary"))
+        return match[1] + " " + joined
+
+    parts: list[str] = []
+    start = 0
+    for boundary in _CLAUSE_BOUNDARY.finditer(text):
+        parts.extend((correct_clause(text[start : boundary.start()]), boundary.group()))
+        start = boundary.end()
+    parts.append(correct_clause(text[start:]))
+    return "".join(parts), corrections
+
+
+def bind_fragment_relations(text: str) -> str:
+    """Re-express a bounded set of explicit adjacent constituent roles.
+
+    This is a lexical relation projection, not a second interpreter. Only a
+    fully consumed collection/source, an explicit operation or deliverable,
+    and unambiguous quantity/location may be reordered. All other input is
+    returned unchanged. The versioned normalizer retains original text.
+    """
+    if (
+        len(text) > 1200
+        or quoted_spans(text)
+        or conditional_observations(text)
+        or reference_language_spans(text)
+        or re.search(r"\?|https?://|@|__PROT|\b(?:if|except|unless|instead|either|maybe)\b", text, re.I)
+    ):
+        return text
+
+    # Canonicalize an explicit negative nominal/gerund list, not arbitrary
+    # unknown words after "no". No positive operation may be introduced.
+    def negative_list(match: re.Match[str]) -> str:
+        return "Do not qualify prospects or send messages"
+
+    text = re.sub(
+        r"\bno\s+(?:prospect qualification|qualifying prospects)\s+or\s+"
+        r"(?:outbound messages|sending messages)\b",
+        negative_list,
+        text,
+        flags=re.I,
+    )
+    # Bind an explicit result to its one named antecedent, including an
+    # anaphoric determiner or review-for construction.
+    mail_ref = re.fullmatch(
+        r"(review|read|inspect)\s+unread\s+emails?\s+and\s+summari[sz]e\s+their\s+outstanding\s+requests[.]?",
+        text,
+        re.I,
+    )
+    if mail_ref:
+        return "Review unread emails and summarize outstanding requests."
+    joint_ref = re.fullmatch(
+        r"(review|read|inspect)\s+both\s+emails?\s+and\s+calendar events(?:\s+together)?\s+for\s+unresolved commitments[.]?",
+        text,
+        re.I,
+    )
+    if joint_ref:
+        return "Review emails and calendar events together to identify unresolved commitments."
+    existing_ref = re.fullmatch(
+        r"(inspect|review)\s+([a-z]+|[1-9]\d?)\s+existing CRM companies\s+for\s+missing information[.]?", text, re.I
+    )
+    if existing_ref and (existing_ref[2].isdigit() or CARDINAL_WORDS.get(existing_ref[2].lower(), 0) > 0):
+        return f"Review {existing_ref[2].lower()} existing CRM companies and identify missing information."
+    pieces = [part.strip() for part in re.split(r"[.;:]\s*", text.strip(" .;")) if part.strip()]
+    if len(pieces) < 2 or len(pieces) > 8:
+        return text
+    counts = r"(?:[1-9]\d?|" + "|".join(k for k, v in CARDINAL_WORDS.items() if v > 0) + r")"
+    city = r"[A-Z][a-z]+(?:[ -][A-Z][a-z]+){0,3}"
+    from backend.services.mission_composition.semantic_lattice.definitions import industry_lexical_terms
+
+    industries = "|".join(re.escape(i) for i in sorted(industry_lexical_terms(), key=len, reverse=True))
+    # A location can occur on either side of the collection noun. A cardinal
+    # can occur adjacent to the noun, at its end, or as its own constituent.
+    collection = re.compile(
+        rf"^(?:(?P<pre>(?!(?i:{counts})\b){city})\s+)?(?:(?P<count>(?i:{counts}))\s+)?"
+        rf"((?P<industry>(?i:{industries})(?:\s+[a-z][a-z-]*){{0,2}}))\s+(?i:companies)"
+        rf"(?:\s*,?\s*(?:in\s+)?(?P<post>(?!(?i:{counts})\b){city}))?"
+        rf"(?:\s*,?\s*(?P<end>(?i:{counts})))?$"
+    )
+    city_token: str | None = None
+    count_token: str | None = None
+    market: str | None = None
+    consumed = 0
+    for part in pieces[:3]:
+        match = collection.fullmatch(part)
+        if match and market is None:
+            names = [v for v in (match["pre"], match["post"]) if v]
+            numbers = [v for v in (match["count"], match["end"]) if v]
+            if len(names) > 1 or len(numbers) > 1 or (names and city_token) or (numbers and count_token):
+                return text
+            market = match["industry"]
+            if re.search(r"\b(?:not|no|never|without|and|or|except)\b", market, re.I):
+                return text
+            city_token = names[0] if names else city_token
+            count_token = numbers[0] if numbers else count_token
+        elif re.fullmatch(city, part) and city_token is None and not re.fullmatch(counts, part, re.I):
+            city_token = part
+        elif (n := re.fullmatch(rf"(?:need\s+)?({counts})", part, re.I)) and count_token is None:
+            count_token = n[1]
+        else:
+            break
+        consumed += 1
+        if market and city_token and count_token:
+            break
+    if market and city_token and count_token and consumed < len(pieces):
+        tail = ". ".join(pieces[consumed:])
+        scope = f"{count_token.lower()} {market} companies in {city_token}"
+        # Explicit discovery verb with anaphoric binding to the only collection.
+        # A verified market report is an existing explicit discovery deliverable.
+        if re.fullmatch(
+            r"(?:find|locate)(?: them)?(?:,?\s+(?:but\s+)?do not qualify prospects or send messages)?", tail, re.I
+        ):
+            rest = " Do not qualify prospects or send messages." if re.search(r"do not", tail, re.I) else ""
+            return f"Find {scope}." + rest
+        if re.fullmatch(r"find(?: them)?\. (?:do not|dont|don.t) qualify prospects or send messages", tail, re.I):
+            return f"Find {scope}. Do not qualify prospects or send messages."
+        if re.fullmatch(
+            r"(?:find(?: them)?(?:\. | and | then ))?(?:need |produce |provide )?(?:a )?verified report\. websites and services",
+            tail,
+            re.I,
+        ):
+            return f"Find {scope} and produce a verified report containing websites and services."
+        if re.fullmatch(
+            r"find(?: them)?(?:,?\s+and|\s+then|\.)(?:\s+)save verified results to (?:the )?CRM", tail, re.I
+        ):
+            return f"Find {scope} and save verified results to the CRM."
+        if re.fullmatch(
+            r"(?:find(?: them)?(?:\. | and ))?report (?:only )?verified matches with websites(?: only)?", tail, re.I
+        ):
+            return f"Find {scope} and report only verified matches with websites."
+        comparison = re.fullmatch(
+            r"find(?: them)?,?\s+verify (?:their )?(?:information|info),?\s+compare (?:their )?services,?\s+(?:and )?recommend (?:the )?strongest match(?P<criterion> by breadth of verified services)?",
+            tail,
+            re.I,
+        )
+        if comparison:
+            criterion = comparison["criterion"] or ""
+            return f"Find {scope}, verify their information, compare their services and recommend the strongest match{criterion}."
+
+    # A source or existing collection can be the first constituent. Match
+    # its exact scope once; bind a following read and independently requested
+    # result. No source, result, or scope modifier is inferred.
+    crm = re.fullmatch(
+        rf"(?:(?P<pre>{counts})\s+)?existing CRM companies(?:\s*,?\s+(?P<post>{counts}))?", pieces[0], re.I
+    )
+    if crm and bool(crm["pre"]) != bool(crm["post"]):
+        count = (crm["pre"] or crm["post"]).lower()
+        remainder = ". ".join(pieces[1:])
+        if re.fullmatch(
+            r"(?:review|inspect)(?: them)?(?:\. | for | and )(?:identify )?missing information", remainder, re.I
+        ):
+            return f"Review {count} existing CRM companies and identify missing information."
+    source = pieces[0]
+    rest = ". ".join(pieces[1:])
+    if re.fullmatch(r"unread (?:emails?|messages?)", source, re.I) and re.fullmatch(
+        r"(?:review|read|inspect)(?: them)?\. (?:summari[sz]e (?:their )?outstanding requests|outstanding requests\. summari[sz]e)",
+        rest,
+        re.I,
+    ):
+        return "Review unread emails and summarize outstanding requests."
+    if re.fullmatch(r"upcoming calendar events", source, re.I) and re.fullmatch(
+        r"(?:review|read|inspect)(?: them)?(?:\. | for )(?:identify scheduling conflicts|scheduling conflicts\. identify|scheduling conflicts)",
+        rest,
+        re.I,
+    ):
+        return "Review upcoming calendar events and identify scheduling conflicts."
+    if re.fullmatch(
+        r"(?:emails? (?:and|plus) calendar events|calendar events (?:and|plus) emails?)", source, re.I
+    ) and re.fullmatch(
+        r"(?:together,? )?review(?: together)?(?:\. | for )(?:identify )?unresolved commitments", rest, re.I
+    ):
+        return "Review emails and calendar events together to identify unresolved commitments."
+    if re.fullmatch(r"existing prospects", source, re.I) and re.fullmatch(
+        r"(?:draft follow-ups|follow-up drafts) only\. (?:do not|don.t) send(?: them)?", rest, re.I
+    ):
+        return "Draft follow-up messages for existing prospects without sending them."
+    return text

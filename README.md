@@ -1,8 +1,10 @@
 # Ajenda AI — v1.2.0
 
-Ajenda AI is a governed, multi-tenant execution platform built for enterprise-grade runtime control, tenant isolation, compliance-aware task admission, authoritative queue-backed execution, bounded recovery, and evidence-based release decisions.
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
 
-This repository contains both the application runtime and the runtime-proof layer used to validate whether the build is promotion-worthy.
+Ajenda turns a business instruction into a reviewable proposal. A tenant can confirm the plan, launch authorized work and inspect the resulting evidence. A worker completing its tasks and the mission satisfying the requested deliverable are separate checks.
+
+Start with the [mission path](docs/architecture/COMPOSED_MISSION_IMPLEMENTATION_MAP.md), [verified project state](docs/PROJECT_STATE_REPORT.md) or [local setup](#local-development).
 
 **Canonical architecture (code-aligned, with Mermaid flowcharts):** [`docs/architecture/SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md)
 
@@ -11,23 +13,20 @@ This repository contains both the application runtime and the runtime-proof laye
 ## System flow (summary)
 
 ```mermaid
-flowchart LR
-    subgraph Product["Customer product (staging-ready)"]
-        UI["Customer UI :8080<br/>signup → verify → dashboard"]
-        API["FastAPI /v1<br/>onboarding + account + billing + runtime"]
-    end
-    subgraph Runtime["Runtime authority"]
-        DB["PostgreSQL + RLS"]
-        Q["Redis queue"]
-        W["WorkerLoop<br/>single or multi-tenant"]
-    end
-    Dev["Dev console /dev"] --> UI
-    UI --> API
-    API --> DB
-    API --> Q --> W --> DB
+flowchart TD
+    A[Compose proposal] --> B[Confirm mission and plan]
+    B --> C[Launch and compile]
+    C --> D[Admit graph and materialize tasks]
+    D --> E{Review required?}
+    E -->|Yes| F[Hold for approval]
+    F -->|Approved| G[Publish after commit]
+    E -->|No| G
+    G --> H[Redis and leased worker]
+    H --> I[Task outputs and evidence]
+    I --> J[Deliverable and acceptance]
 ```
 
-**Paid customer loop:** signup → verify → bootstrap key → promote → account reads → Stripe checkout → webhook plan sync → ability-runtime task → worker execution. **Staging-ready** on Compose (`:8080`); **production cutover** still requires Resend, live Stripe, and GHCR frontend deploy — see [`ops/runbooks/paid-customer-loop-staging.md`](ops/runbooks/paid-customer-loop-staging.md) and [`docs/architecture/SYSTEM_ARCHITECTURE.md`](docs/architecture/SYSTEM_ARCHITECTURE.md) §6.
+The diagram follows the successful mission path. A blocked compilation stops before queue admission. The [customer staging runbook](ops/runbooks/paid-customer-loop-staging.md) covers signup, verification and account access separately.
 
 ---
 
@@ -35,7 +34,7 @@ flowchart LR
 
 | Surface | Status |
 |---------|--------|
-| Backend platform | Production-grade runtime, tenant isolation, queue/lease authority, recovery |
+| Backend platform | Governed runtime, tenant isolation, queue/lease authority, recovery |
 | Self-serve onboarding API | Implemented (`/v1/onboarding/*`) — signup, verify, resend, promote |
 | Account self-service API | Implemented (`/v1/account/me`, `/plan`, `/usage`, `/billing`) |
 | Provider credentials API | Implemented (`/v1/account/provider-credentials` + revoke/delete) |
@@ -58,7 +57,7 @@ flowchart LR
 | Verify-email landing page | Implemented at `/verify-email` (Compose/K8s when frontend is deployed) |
 | Frontend in deploy | Implemented — Compose `:8080`, K8s `ajenda-frontend`, GHCR image in release CI |
 | E2E paid-customer proof | Implemented — `tests/integration/saas/test_paid_customer_loop_real.py` + staging curl script |
-| Production stranger-ready | **Partial** — needs Resend, live Stripe, `AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN=false`, prod hostnames |
+| Production cutover | **Partial** — needs Resend, live Stripe, `AJENDA_SIGNUP_EXPOSE_VERIFICATION_TOKEN=false`, prod hostnames |
 
 New signups provision on the **free** plan. `ability_runtime` (required for most side-effect abilities) is on **pro/enterprise** only. Workers support **`single`** (one `AJENDA_WORKER_TENANT_ID`) or **`multi`** (round-robin across active tenants); production defaults to **`multi`** — see ADR-0004.
 
@@ -220,7 +219,7 @@ Application startup is fail-fast:
 1. load settings
 2. validate runtime contract
 3. configure logging
-4. initialize database runtime
+4. initialize the API database runtime and check the vector schema when enabled
 5. build queue adapter
 6. ping queue adapter
 7. refuse startup if the queue is unreachable
@@ -341,7 +340,7 @@ That ledger is normative for authority-class intent and required proof surfaces 
 | Business Profile | business-profile routes, models, repositories, migrations | Business Profile stores durable tenant-approved reusable context and profile update suggestions; it is not a mission, does not replace `MissionCreate`, does not generate Mission Briefs, and has no runtime authority | contract/API/repository/migration tests |
 | Mission Brief read model | mission-brief route and mission-brief service | Mission Brief drafts combine approved Business Profile context, current mission intent, and request context into structured read-only readiness output with Missing Info, MissionCreate prefill suggestions, provenance, conflicts, and authority flags; they do not create missions, runtime work, profile truth, or memory | unit/API/service tests |
 | Task graph contracts | mission metadata normalizer and task-graph routes | task graphs are normalized metadata contracts; legacy v1 shape requires explicit `allow_legacy_v1` on mission create or pre-existing stored legacy graphs | unit/API/domain tests |
-| Mission-to-runtime bridge contracts | mission materialization/admission/readiness/preview/worker admission endpoints and mission metadata keys | mission graphs move toward runtime through explicit, tenant-scoped bridge stages; those stages must not be collapsed into one implicit execution path; each stage records metadata or performs one bounded mutation and does not skip queue, lease, dispatcher, or recovery authority | unit/API/domain tests |
+| Mission-to-runtime bridge contracts | mission materialization/admission/readiness/preview/historical worker readbacks and mission metadata keys | mission graphs move toward runtime through explicit, tenant-scoped bridge stages; those stages must not be collapsed into one implicit execution path; each stage records metadata or performs one bounded mutation and does not skip queue, lease, dispatcher, or recovery authority | unit/API/domain tests |
 | Evidence records | evidence routes, models, repositories, migrations | evidence records store tenant-owned proof/provenance for missions, graph nodes, materializations, tasks, capabilities, adapters, artifacts, trust, and collection state without executing work or scoring outcomes | unit/API/repository/migration contract tests |
 | Outcome reviews | outcome-review routes, models, repositories, migrations | outcome review records store review decisions, findings, confidence, gaps, and human-approval fields for mission result claims; they do not autonomously generate decisions or mutate runtime state unless a future explicit reviewer/scoring layer exists | unit/API/repository/migration contract tests |
 | Retrieval and recall contracts | retrieval-contract routes, models, repositories, migrations | retrieval contracts govern future memory retrieval requests, filters, provenance, status, supersession, and revocation without generating embeddings, running vector search, or mutating runtime state | unit/API/repository/migration contract tests |
@@ -349,7 +348,7 @@ That ledger is normative for authority-class intent and required proof surfaces 
 | Mission deliverable result semantics | `WorkerRuntimeService`, `revops_deliverable.py`, goal evaluation action | mission acceptance describes runtime execution and requested-deliverable completion; `result_semantics.business_outcome_status` independently reports the evaluated goal result. Without durable Goal/KPI authority, evaluation remains instruction-only and reports explicit evidence gaps | unit/service tests, live mission artifacts |
 | Fixture and browser evidence truth | `standalone_actions.py`, `web_actions.py`, evidence bridge | local fixtures remain `real=false` with `source=local_fixture` and `fixture://` identities; browser observations preserve governed network provenance in artifacts and evidence | tool unit tests, live mission artifacts |
 | Webhook delivery and replay | webhook routes, models, repositories, services, migrations | tenants can manage endpoints, delivery records, replay flows, reliability summaries, signing, and encrypted signing-secret storage | unit/contract/integration tests |
-| Deployment runtime contract | Compose/K8s manifests, production env contract, live proof script | deployment surfaces use canonical `AJENDA_*` env aliases, supported entrypoints, probes, metrics path, and prod-like proof stack | deployment tests, live-runtime proof |
+| Deployment runtime contract | Compose/K8s manifests, production env contract, live proof script | restricted Compose uses process credentials. See the deployment contract for K8s and ECS gaps | deployment tests, live-runtime proof |
 | Observability contract | observability route, Prometheus config, live proof | metrics are exposed at `/v1/observability/metrics` and scraped by Prometheus | contract/deployment tests, live proof |
 | Validation matrix and artifacts | validation docs, runner scripts, artifact schema, release-gating scenarios | release-gating scenarios define expected evidence, dynamic run truth, artifact provenance, safety classes, and promotion-blocking semantics | validation docs, runner, tests |
 
@@ -398,66 +397,28 @@ Each scenario can capture combinations of:
 
 ### Prod-like live runtime proof
 
-The prod-like live runtime proof is documented in:
-
-- `docs/validation/live-runtime-proof-release-gate.md`
-
-The executable proof script is:
-
-- `deploy/scripts/live-runtime-proof.sh`
-
-This proof validates a running Compose stack (including HubSpot ingress TLS cert generation when missing), root and versioned health/readiness probes, real queue-backed worker completion, released lease state, task output lineage, worker completion audit evidence, live Prometheus metrics at `/v1/observability/metrics`, Prometheus scrape-target health, Redis lease cleanup, GTM `gtm.lead_enrich`, and the brain capstone slice.
-
-On every push to `main`, `.github/workflows/ci.yml` runs this proof after integration tests and docker build succeed. Operators can also dispatch `.github/workflows/live-runtime-proof.yml` manually.
+The [proof contract](docs/validation/live-runtime-proof-release-gate.md) describes the main-push CI job. It checks blocked requests and a five-record fixture mission through the deployed API, worker, evidence and acceptance paths. It also runs Assurance and checks metrics and Prometheus. External provider calls, standalone echo diagnostics and paid checkout require separate evidence.
 
 ### Paid customer loop staging proof
 
-For the stranger-ready product path (customer UI + onboarding + account APIs):
-
-- Runbook: [`ops/runbooks/paid-customer-loop-staging.md`](ops/runbooks/paid-customer-loop-staging.md)
-- Env template: `deploy/compose/.env.staging.example` → copy to `.env.staging`, then sync to `deploy/compose/.env.prod`
-- Script: `deploy/scripts/paid-customer-loop-staging-proof.sh`
-- Integration test: `tests/integration/saas/test_paid_customer_loop_real.py`
-
-```bash
-cp deploy/compose/.env.staging.example deploy/compose/.env.staging
-# edit secrets, then:
-cp deploy/compose/.env.staging deploy/compose/.env.prod
-docker compose --env-file deploy/compose/.env.prod \
-  -f deploy/compose/docker-compose.prod.yml up -d --build
-bash deploy/scripts/paid-customer-loop-staging-proof.sh
-```
-
-Customer UI: http://localhost:8080 — API (direct): http://localhost:8000
-
-GHCR images (including frontend) publish on merge to `main` via `.github/workflows/release.yml`. Local pull:
-
-```bash
-docker login ghcr.io -u <github-username> --password-stdin   # paste PAT with read:packages
-```
+Follow the [staging runbook](ops/runbooks/paid-customer-loop-staging.md) with separate API, worker, Assurance and migrator credentials. The HTTP script checks signup through account reads. Stripe billing and production delivery have separate prerequisites.
 
 ---
 
 ## Local development
 
-Docker Compose is optional — use it when you need Postgres, Redis, or the worker locally. Unit and contract tests run without a running stack (integration tests use Testcontainers).
+Use Python 3.12 or later from the repository root. The focused unit test below runs without Compose. Some contract tests use Docker via Testcontainers.
 
 ```bash
-# 1. Copy environment template
-cp .env.example .env
-
-# 2. Install project in editable mode
-pip install -e ".[dev]"
-
-# 3. (Optional) Start infrastructure
-docker compose up -d
-
-# 4. (Optional) Run migrations — use localhost when invoking alembic from the host:
-#    AJENDA_DATABASE_URL=postgresql+psycopg://ajenda:ajenda@localhost:5432/ajenda alembic upgrade head
-
-# 5. Start the API (requires DB/queue if exercising runtime paths)
-uvicorn backend.main:app --reload
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[dev]'
+alembic heads
+python scripts/validation/contract_drift_check.py
+python -m pytest tests/unit/services/test_tgse_advancement_reconciliation.py
 ```
+
+For a fresh isolated Docker stack follow [the proof setup](docs/validation/live-runtime-proof-release-gate.md#local-reproduction). Root `docker-compose.yml` is a separate development configuration with permissive egress settings. A copied `.env.example` does not provision process roles. Never use the bootstrap database identity for serving traffic.
 
 ### Testing
 
@@ -551,7 +512,7 @@ Ajenda currently has strong foundations in:
 
 ## Current hardening focus
 
-Backend runtime, SaaS plumbing, customer frontend, account APIs, deploy wiring, and E2E paid-loop proof are in place for **staging**. Production guards and hostname contracts are enforced at startup and in deployment tests. Before launch:
+Before production cutover, verify the target deployment supports the [process credential contract](docs/deployment/production-env-contract.md). Kubernetes and Terraform/ECS manifests still lack that isolation. For a qualified target:
 
 1. Replace placeholder host `ajenda.example.com` with your real domain across ingress, ConfigMap, and `.env.prod`
 2. Set live Stripe (`sk_live_`, `price_` IDs) and Resend secrets; register webhook at `https://<domain>/v1/billing/webhook/stripe`
@@ -570,7 +531,7 @@ Recent milestones:
 - **Mission plans (Phase 4):** durable `mission_plans` table is canonical; `PUT /plan` writes table only; legacy metadata read-only + `0031` backfill migration; `allow_legacy_v1` opt-in on mission create (default false)
 - **Worker tenancy (Phase 5):** `AJENDA_WORKER_TENANT_MODE=multi` round-robin across active tenants (ADR-0004); production deploy defaults updated
 - **Paid customer product:** account APIs, customer frontend (router + pages), Compose/K8s frontend deploy, GHCR frontend image CI, E2E integration test + staging curl proof
-- **Alembic head:** `0036_composition_thread`
+- **Queue durability:** dispatch intent is stored with task state. Publication follows commit and the maintainer retries due deliveries.
 - **Live proof CI:** `main` push runs Live Runtime Proof after integration + docker build (see `docs/validation/live-runtime-proof-release-gate.md`)
 - **Outcome-loop intelligence:** deterministic coverage/applicability assessment, epistemic context, deliverable lifecycle reconciliation, and semantic lattice provenance are implemented before and alongside governed runtime execution
 - **Semantic lattice:** shared GTM/business concepts now compose with local-service, field-service, professional-services, healthcare, SaaS, e-commerce, and industry overlays including HVAC, roofing, plumbing, electrical, landscaping, pest control, legal, dental, recruiting, and advertising
@@ -717,9 +678,7 @@ tenant scope, credentials, approvals, and provider effects remain authoritative 
 The current semantic layer is intentionally bounded. Multi-parent merge semantics, tenant-private
 terminology overrides, and epistemic budgets are implemented as read-only composition inputs. Budget
 status and excess reasons now flow into deliverable lifecycle reconciliation; exceeded budgets remain
-blocked and visible without changing runtime authority. Recurring cross-stage reconciliation remains
-subsequent work; governed tenant-private application is limited to the explicit profile-service owner
-described above.
+blocked and visible without changing runtime authority. Approved facts enter through the business-profile API or accepted knowledge application. Durable learning across restarts still requires separate proof.
 
 ---
 
@@ -788,20 +747,32 @@ Run integration tests, migration round-trip checks, and live runtime proof when 
 | 0034 | email_send_idempotency_receipts (SMTP send replay protection) |
 | 0035 | mission_composition_proposals (durable compose history; no execution authority) |
 | 0036 | interpretation thread/proposal-kind fields and tenant/actor/thread index |
+| 0037 | Knowledge qualification and artifact ledger |
+| 0038 | Knowledge retrieval index |
+| 0039 | Password login |
+| 0040 | Durable onboarding and integration |
+| 0041 | Restore tenant RLS boundaries |
+| 0042 | HTTP idempotency receipts |
+| 0043 | Pricing tier capacity |
+| 0044 | Composition and onboarding RLS |
+| 0045 | Stripe revenue payload |
+| 0046 | Knowledge change proposals |
+| 0047 | Knowledge application |
+| 0048 | Business profile reversion states |
+| 0049 | Continuous Assurance snapshots |
+| 0050 | Durable runtime queue dispatches |
+| 0051 | Primary tenant isolation |
+| 0052 | Stripe receipt isolation |
 
-**Alembic head:** `0036_composition_thread`
+**Alembic head:** `0052_stripe_receipt_isolation`
 
 ### Mission composition (plain language → plan)
 
-```text
-raw instruction → interpret (canonical outcomes, send_policy, quantity)
-  → route jobs → resolve abilities → proposal
-  → confirm → intake + plan + task graph
-  → runtime queue admission (separate)
-```
+Composition schema 8 uses interpreter 44. In “Find 3 HVAC companies in Dallas. Do not qualify prospects,” validated feedback can withdraw qualification while retaining research and quantity. Conflicting evidence can still block readiness. See the [qualification record](docs/architecture/tgse-s1c20-qualification.md).
 
-- Compose is read-only / declarative; incomplete input returns **full-mission restatement** requirements (not fragment Q&A merge).
-- Proposals may be stored durably in `mission_composition_proposals` when a DB session is present (audit / supersession / loop escalation only).
+- Compose may persist proposal history. Confirm persists the mission, plan and graph metadata with `runtime_queued=false`.
+- Launch uses the [existing bridge](docs/architecture/COMPOSED_MISSION_IMPLEMENTATION_MAP.md) to compile, admit and materialize work. Pending review can delay publication.
+- The worker owns claim, start and execution under lease. The legacy POST worker bridge endpoints return 410 after permission checks.
 - See [`docs/architecture/ADR-0008-mission-composition-engine.md`](docs/architecture/ADR-0008-mission-composition-engine.md).
 
 ---
@@ -832,11 +803,9 @@ Start here when working on product direction and current runtime behavior.
 
 ---
 
-## Contract audit status
+## Historical contract audit
 
-**Last audited:** August 1, 2026 (`main`, Alembic head `0036_composition_thread`)
-
-The July 2026 contract replay closed the README follow-up audit list. Authority classes below map to `docs/contracts/authority-ledger.v1.yaml` (`declarative`, `read_model`, `governed_mutation`, `runtime_authoritative`). `python scripts/validation/contract_drift_check.py` passes on `main`.
+The following July–August 2026 checklist records earlier work. Use the [current report](docs/PROJECT_STATE_REPORT.md) for the current schema, authorization and proof scope.
 
 | Audit area | Status | Finding |
 |---|---|---|
@@ -848,7 +817,7 @@ The July 2026 contract replay closed the README follow-up audit list. Authority 
 | Webhook reliability replay | Closed | Endpoint CRUD, encrypted signing secrets, delivery records, replay, and dispatch align with `webhook_contract` proofs. |
 | SaaS/quota admission replay | Closed | `QuotaEnforcementService` and rate-limit middleware gate API usage; queue/mission/API-key admission paths have contract and unit coverage. |
 | Mission approval/admission semantics | Classified | **Enforced gates:** `PolicyGuardian` → `pending_review` at queue admission; `requires_human_review` on tasks; ability-runtime launch authority; `side_effect_authorization` for external actions; informed-autonomy disclaimer (ADR-0005). **Advisory metadata:** `mission.approval_required` (stored and surfaced in Mission Brief, not enforced at queue admission); `capability.approval_requirements` (declaration validation); `outcome_review.human_approval_required` (review metadata). |
-| Validation matrix freshness | Closed | AT-05 refreshed: public probes are `/health`, `/readiness`, `/v1/system/health`, `/v1/system/readiness` only; `POST /v1/operations/recovery` requires tenant auth + `RUNTIME_OPERATE` (FR-06, `test_recovery_public_contract.py`). |
+| Validation matrix freshness | Updated | AT-05 and FR-06 distinguish public probes from authenticated global recovery requiring `platform:operate`. |
 | Project state report freshness | Current | `docs/PROJECT_STATE_REPORT.md` dated August 1, 2026; refresh on each release cycle per `docs/policies/DOCS_FRESHNESS_POLICY.md`. |
 
 Remaining platform gaps (outside this audit closure):

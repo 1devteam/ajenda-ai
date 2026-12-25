@@ -11,6 +11,7 @@ from backend.services.knowledge.knowledge_applicability import (
     ContextConditionState,
     KnowledgeApplicabilityContext,
     SourceConditionObservation,
+    proposition_condition_key,
 )
 
 
@@ -25,7 +26,7 @@ def resolve_source_conditions(
     Require exact current subject coverage. Conflicting latest observations remain
     unresolved. Never translate historical execution fidelity into future truth.
     """
-    required = set(required_keys)
+    required = {proposition_condition_key(key) for key in required_keys}
     grouped = defaultdict(list)
     for evidence_id, observation in observations:
         if (

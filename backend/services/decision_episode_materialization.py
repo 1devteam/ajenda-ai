@@ -25,7 +25,7 @@ from backend.services.ontology.decision_feedback import (
     evaluate_decision_feedback,
 )
 from backend.services.ontology.decision_snapshot_builder import build_decision_snapshot_from_recommendation
-from backend.services.ontology.evidence_lineage import EvidenceOriginType
+from backend.services.ontology.evidence_lineage import EvidenceLineage, EvidenceLineageResolution, EvidenceOriginType
 from backend.services.ontology.outcome import OutcomeEvaluation
 from backend.services.tools.evidence_bridge import require_canonical_tool_action_evidence
 from backend.services.tools.schemas import ActionResult, DecisionRecommendInput, EvidenceFact, SideEffectClass
@@ -56,6 +56,7 @@ class DecisionEpisodeInspectionTrace(BaseModel):
     supporting_evidence_ids: tuple[str, ...] = ()
     outcome_evaluation_evidence_id: str
     execution_evidence_ids: tuple[str, ...] = ()
+    outcome_observation_evidence_ids: tuple[str, ...] = ()
 
     def resource_references(self) -> list[str]:
         """Return deterministic, typed, de-duplicated inspection references."""
@@ -66,6 +67,7 @@ class DecisionEpisodeInspectionTrace(BaseModel):
                 *self.supporting_evidence_ids,
                 self.outcome_evaluation_evidence_id,
                 *self.execution_evidence_ids,
+                *self.outcome_observation_evidence_ids,
             }
         )
         return [
@@ -322,6 +324,41 @@ class DecisionEpisodeMaterializationService:
             raise ValueError("outcome observation cannot precede proven execution")
 
         execution_ids = tuple(sorted(str(item.id) for item in execution_records))
+        if outcome.observation_timing.source_observed_at is not None:
+            decision_subjects = {(item.object_type.value, item.object_id) for item in snapshot.subject_refs}
+            outcome_subjects = {(item.object_type.value, item.object_id) for item in outcome.subject_refs}
+            if not decision_subjects or decision_subjects != outcome_subjects:
+                raise ValueError("source-verified outcome subjects must exactly match the durable decision")
+            if snapshot.goal_id is None or snapshot.goal_id != outcome.goal_id:
+                raise ValueError("source-verified outcome goal must match the durable decision")
+            decision_goal = snapshot.goal_semantic_signature
+            outcome_goal = outcome.goal_semantic_signature
+            if decision_goal and outcome_goal and decision_goal.objective_key != outcome_goal.objective_key:
+                raise ValueError("outcome objective contradicts durable decision semantics")
+            # The current supported intervention proof is the internal record
+            # writer's actual output, not a caller-supplied action label.
+            executed_subjects = set()
+            for record in execution_records:
+                data = record.structured_payload.get("record")
+                if _artifact_action(record) != "record.write" or not isinstance(data, dict):
+                    raise ValueError("source-verified outcome lacks a supported execution subject contract")
+                subject = data.get("subject_id")
+                if not isinstance(subject, str):
+                    raise ValueError("execution artifact lacks subject identity")
+                matching = {pair for pair in decision_subjects if pair[1] == subject}
+                if len(matching) != 1:
+                    raise ValueError("execution subject contradicts durable decision")
+                executed_subjects.update(matching)
+            if executed_subjects != decision_subjects:
+                raise ValueError("execution evidence does not cover the decision subjects")
+        observations = self._resolve_outcome_observations(
+            tenant_id=tenant_id,
+            recommendation=recommendation,
+            outcome_record=outcome_record,
+            outcome=outcome,
+            execution=execution,
+            execution_ids=execution_ids,
+        )
         episode_id = _stable_identity(
             "dep",
             tenant_id,
@@ -346,6 +383,7 @@ class DecisionEpisodeMaterializationService:
             signal_id=_stable_identity("sig", episode_id),
             episode_reference=reference,
             evaluated_at=outcome.evaluated_at,
+            outcome_observation_lineages=observations,
         )
         inspection_trace = DecisionEpisodeInspectionTrace(
             recommendation_evidence_id=str(recommendation.id),
@@ -353,12 +391,97 @@ class DecisionEpisodeMaterializationService:
             supporting_evidence_ids=tuple(sorted({str(record.id) for record in supporting})),
             outcome_evaluation_evidence_id=str(outcome_record.id),
             execution_evidence_ids=execution_ids,
+            outcome_observation_evidence_ids=tuple(item.artifact_evidence_id for item in observations),
         )
         return DecisionEpisodeMaterializationResult(
             episode_reference=reference,
             inspection_trace=inspection_trace,
             feedback=feedback,
         )
+
+    def _resolve_outcome_observations(
+        self,
+        *,
+        tenant_id: str,
+        recommendation: EvidenceRecord,
+        outcome_record: EvidenceRecord,
+        outcome: OutcomeEvaluation,
+        execution: DecisionExecutionObservation,
+        execution_ids: tuple[str, ...],
+    ) -> tuple[EvidenceLineage, ...]:
+        """Bind outcome source claims to canonical records, not caller IDs.
+
+        The supported source contract is one record.read measurement per
+        subject and metric: subject_type, subject_id, metric, observed_value,
+        observed_at. Unknown source shapes cannot earn source-verified
+        learning. The source store is not a guarantee of external truth.
+        """
+        attributed = outcome.attribution_evidence
+        if attributed is not None and (
+            set(attributed.execution_evidence_ids) != set(execution_ids)
+            or attributed.executed_at != execution.executed_at
+        ):
+            raise ValueError("outcome attribution contradicts durable execution evidence")
+        subject_pairs = {(item.object_type.value, item.object_id) for item in outcome.subject_refs}
+        expected = {
+            (kind, identity, delta.metric): delta.after
+            for kind, identity in subject_pairs
+            for delta in outcome.kpi_deltas
+            if delta.after is not None
+        }
+        if len({delta.metric for delta in outcome.kpi_deltas}) != len(outcome.kpi_deltas):
+            raise ValueError("outcome measurement metric identity is ambiguous")
+        seen: dict[tuple[str, str, str], EvidenceLineage] = {}
+        for raw in sorted(set(outcome.supporting_evidence_ids) - set(execution_ids)):
+            record = self._required_evidence(
+                tenant_id=tenant_id, evidence_id=self._uuid(raw), role="outcome observation"
+            )
+            self._require_same_mission(recommendation, [record], "outcome observation")
+            require_canonical_tool_action_evidence(
+                session=self._session, record=record, expected_action="record.read", expected_role=None
+            )
+            lineage = EvidenceLineage.model_validate(record.provenance_metadata.get("evidence_lineage"))
+            payload = record.structured_payload
+            data = payload.get("record")
+            if (
+                lineage.origin_type != EvidenceOriginType.SOURCE_OBSERVATION
+                or lineage.resolution != EvidenceLineageResolution.KNOWN
+                or lineage.artifact_evidence_id != str(record.id)
+                or lineage.source_identity is None
+                or payload.get("found") is not True
+                or not isinstance(data, dict)
+            ):
+                raise ValueError("outcome observation lacks canonical source identity")
+            key = (data.get("subject_type"), data.get("subject_id"), data.get("metric"))
+            value = data.get("observed_value")
+            observed = data.get("observed_at")
+            if not all(isinstance(part, str) for part in key):
+                raise ValueError("outcome observation lacks typed subject or metric")
+            if (
+                key not in expected
+                or key in seen
+                or type(value) not in (int, float)
+                or value != expected[key]
+                or not isinstance(observed, str)
+            ):
+                raise ValueError("outcome observation contradicts subject or measured value")
+            observed_at = datetime.fromisoformat(observed.replace("Z", "+00:00"))
+            if (
+                observed_at.tzinfo is None
+                or observed_at != outcome.observed_at
+                or execution.executed_at is None
+                or observed_at < execution.executed_at
+                or observed_at > record.created_at
+                or record.created_at > outcome_record.created_at
+            ):
+                raise ValueError("outcome observation contradicts durable chronology")
+            seen[key] = lineage
+        if outcome.observation_timing.source_observed_at is not None:
+            if len(subject_pairs) != 1:
+                raise ValueError("source-verified aggregate outcome needs an explicit aggregation proof contract")
+            if not expected or set(seen) != set(expected):
+                raise ValueError("source-verified outcome requires complete durable measurement evidence")
+        return tuple(sorted(seen.values(), key=lambda item: item.artifact_evidence_id))
 
     @staticmethod
     def _validate_composed_decision_input(

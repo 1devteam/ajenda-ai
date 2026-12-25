@@ -8,11 +8,10 @@ grant runtime authority, or materialize deliverables.
 from __future__ import annotations
 
 from backend.services.mission_composition.contracts import (
-    MODERN_DELIVERABLE_INTERPRETER_VERSIONS,
     MissionIntent,
     SemanticUnit,
+    extract_versioned_deliverable_request,
 )
-from backend.services.mission_composition.deliverable_contract import extract_deliverable_request
 
 _DELIVERABLE_ACCOUNTED_REASON = "Typed deliverable request accounted"
 
@@ -31,96 +30,10 @@ def reconcile_deliverable_coverage(intent: MissionIntent) -> MissionIntent:
             reconciled_clauses.append(clause)
             continue
 
-        clause_request = extract_deliverable_request(
-            clause.text,
-            legacy=intent.interpreter_version not in MODERN_DELIVERABLE_INTERPRETER_VERSIONS,
-            expanded=intent.interpreter_version
-            in {
-                "18",
-                "19",
-                "20",
-                "21",
-                "22",
-                "23",
-                "24",
-                "25",
-                "26",
-                "27",
-                "28",
-                "29",
-                "30",
-                "31",
-                "32",
-                "33",
-                "35",
-                "36",
-                "38",
-                "39",
-                "40",
-                "41",
-                "42",
-                "43",
-                "44",
-                "45",
-            },
-            refined=intent.interpreter_version
-            in {
-                "19",
-                "20",
-                "21",
-                "22",
-                "23",
-                "24",
-                "25",
-                "26",
-                "27",
-                "28",
-                "29",
-                "30",
-                "31",
-                "32",
-                "33",
-                "35",
-                "36",
-                "38",
-                "39",
-                "40",
-                "41",
-                "42",
-                "43",
-                "44",
-                "45",
-            },
-            bounded=intent.interpreter_version in {"44", "45"},
-            conditional_references=intent.interpreter_version == "45",
-            strict=intent.interpreter_version
-            in {
-                "20",
-                "21",
-                "22",
-                "23",
-                "24",
-                "25",
-                "26",
-                "27",
-                "28",
-                "29",
-                "30",
-                "31",
-                "32",
-                "33",
-                "35",
-                "36",
-                "38",
-                "39",
-                "40",
-                "41",
-                "42",
-                "43",
-                "44",
-                "45",
-            },
-        )
+        if intent.interpreter_version in {"46", "47", "48", "49", "50"} and clause.text not in intent.language_source():
+            reconciled_clauses.append(clause)
+            continue
+        clause_request = extract_versioned_deliverable_request(clause.text, intent.interpreter_version)
         if clause_request is None or not clause_request.fully_understood:
             reconciled_clauses.append(clause)
             continue

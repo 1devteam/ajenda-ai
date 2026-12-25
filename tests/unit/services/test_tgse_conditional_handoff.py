@@ -61,7 +61,7 @@ def test_unsupported_condition_no_terminal_binding(text: str) -> None:
 
 def test_source_identity_and_historical_attribution() -> None:
     intent = interpret_instruction(FALLBACK)
-    assert intent.interpreter_version == "45"
+    assert intent.interpreter_version == "50"
     data = intent.model_dump(mode="python")
     predicate = next(
         e for e in data["interpretation_evidence"] if e["field_path"] == "conditional_relations.0.threshold"

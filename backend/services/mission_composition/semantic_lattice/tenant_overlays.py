@@ -7,6 +7,7 @@ does not mutate shared definitions or select executable jobs.
 from __future__ import annotations
 
 import hashlib
+import heapq
 from collections import defaultdict
 from collections.abc import Iterable
 from typing import Literal
@@ -105,6 +106,9 @@ class TerminologyRelationCandidate(BaseModel):
     status: Literal["provisional", "candidate", "contested", "unresolved"]
     supporting_evidence_ids: tuple[str, ...]
     derived_evidence_ids: tuple[str, ...] = ()
+    dependency_aliases: tuple[str, ...] = ()
+    dependency_evidence_ids: tuple[str, ...] = ()
+    reason_codes: tuple[str, ...] = ()
     override_candidate: TenantSemanticOverride | None = None
     grants_execution_authority: Literal[False] = False
 
@@ -151,7 +155,7 @@ def project_terminology_candidates(
     if minimum_independent_sources < 1 or not tenant_id.strip():
         raise ValueError("positive source requirement and tenant identity required")
     by_id: dict[str, TerminologyObservation] = {}
-    parsed: dict[str, tuple[str, str | None]] = {}
+    parsed: dict[str, tuple[str, str, str | None]] = {}
     unrecognized: set[str] = set()
     for observation in observations:
         if observation.tenant_id != tenant_id:
@@ -167,8 +171,13 @@ def project_terminology_candidates(
             continue
         alias, term = definition
         concept = resolve_shared_concept(term)
-        parsed[ident] = (alias, concept.concept_id if concept else None)
-        if concept is None:
+        parsed[ident] = (alias, term, concept.concept_id if concept else None)
+
+    # A private relation may point to another explicitly observed primary alias.
+    # Merely repeating or deriving an unknown word does not establish a node.
+    primary_aliases = {alias for ident, (alias, _, _) in parsed.items() if _primary_definition(by_id[ident])}
+    for ident, (_, term, concept_id) in parsed.items():
+        if concept_id is None and term not in primary_aliases:
             unrecognized.add(ident)
 
     # Supersession is source-local and must be explicit. Unknown/non-primary
@@ -177,7 +186,14 @@ def project_terminology_candidates(
     for ident, observation in by_id.items():
         if not observation.supersedes:
             continue
-        if ident not in parsed or parsed[ident][1] is None or not _primary_definition(observation):
+        if (
+            ident not in parsed
+            or (
+                parsed[ident][2] is None
+                and (parsed[ident][1] not in primary_aliases or parsed[ident][1] == parsed[ident][0])
+            )
+            or not _primary_definition(observation)
+        ):
             raise ValueError("supersession requires a resolved primary definition")
         for prior_id in observation.supersedes:
             old = by_id.get(prior_id)
@@ -213,33 +229,93 @@ def project_terminology_candidates(
             stack.append((node, True))
             stack.extend((child, False) for child in edges.get(node, ()))
     retired = {prior for predecessors in edges.values() for prior in predecessors}
-    primary: dict[str, list[tuple[str, str | None, TerminologyObservation]]] = defaultdict(list)
+    primary: dict[str, list[tuple[str, str, str | None, TerminologyObservation]]] = defaultdict(list)
     derived: dict[str, list[str]] = defaultdict(list)
-    for ident, (alias, concept_id) in parsed.items():
+    for ident, (alias, term, concept_id) in parsed.items():
         observation = by_id[ident]
         lineage = observation.lineage
         if ident in retired or retired.intersection((*lineage.root_evidence_ids, *lineage.ancestor_evidence_ids)):
             continue
         if _primary_definition(observation):
-            primary[alias].append((ident, concept_id, observation))
+            primary[alias].append((ident, term, concept_id, observation))
         else:
             derived[alias].append(ident)
 
-    relations = []
-    for alias in sorted(primary.keys() | derived.keys()):
-        rows = primary[alias]
-        concepts = tuple(sorted({concept for _, concept, _ in rows if concept is not None}))
-        source_count = len({record.lineage.source_identity for _, concept, record in rows if concept is not None})
-        supporting = tuple(sorted(ident for ident, _, _ in rows))
+    # Resolve one directed relation graph, in dependency order. No copied
+    # instructor or derived echo creates a new independent source. A chain
+    # must qualify at every link; its final candidate identity binds the
+    # complete supporting evidence closure. Reprojection after a correction
+    # invalidates affected descendants without mutating unrelated knowledge.
+    active_primary_aliases = set(primary)
+    nodes = active_primary_aliases | derived.keys()
+    dependencies = {
+        alias: {
+            term for _, term, concept, _ in primary.get(alias, ()) if concept is None and term in active_primary_aliases
+        }
+        for alias in nodes
+    }
+    dependents: dict[str, set[str]] = defaultdict(set)
+    for alias, targets in dependencies.items():
+        for target in targets:
+            dependents[target].add(alias)
+    pending = {alias: len(targets) for alias, targets in dependencies.items()}
+    ready = [alias for alias, count in pending.items() if count == 0]
+    heapq.heapify(ready)
+    resolved: dict[str, TerminologyRelationCandidate] = {}
+
+    def relation(alias: str, *, cycle_blocked: bool = False) -> TerminologyRelationCandidate:
+        rows = primary.get(alias, [])
+        supporting = tuple(sorted(ident for ident, _, _, _ in rows))
+        targets = tuple(sorted(dependencies[alias]))
+        upstream = tuple(resolved[target] for target in targets if target in resolved)
+        dependent_ids = {
+            ident for item in upstream for ident in (*item.supporting_evidence_ids, *item.dependency_evidence_ids)
+        }
+        if cycle_blocked:
+            # Preserve the direct evidence of unresolved dependencies, but
+            # do not assert transitive meaning through a cycle.
+            dependent_ids.update(
+                ident for target in targets if target not in resolved for ident, _, _, _ in primary[target]
+            )
+        concepts = tuple(
+            sorted(
+                {
+                    *(concept for _, _, concept, _ in rows if concept is not None),
+                    *(concept for item in upstream for concept in item.concepts),
+                }
+            )
+        )
+        source_count = len(
+            {
+                record.lineage.source_identity
+                for _, term, concept, record in rows
+                if concept is not None or (term in resolved and bool(resolved[term].concepts))
+            }
+        )
         status: Literal["provisional", "candidate", "contested", "unresolved"] = "provisional"
+        reasons: tuple[str, ...] = ()
         candidate = None
-        if len(concepts) > 1:
+        if len(concepts) > 1 or any(item.status == "contested" for item in upstream):
             status = "contested"
-        elif any(concept is None for _, concept, _ in rows) or not concepts:
+            if targets:
+                reasons = ("conflicting_dependency_or_concept",)
+        elif cycle_blocked:
             status = "unresolved"
+            reasons = ("cyclic_or_cycle_dependent_relation",)
+        elif (
+            any(concept is None and term not in resolved for _, term, concept, _ in rows)
+            or any(item.status == "unresolved" for item in upstream)
+            or not concepts
+        ):
+            status = "unresolved"
+            if targets:
+                reasons = ("unresolved_dependency",)
+        elif any(item.status != "candidate" for item in upstream):
+            reasons = ("dependency_not_qualified",)
         elif source_count >= minimum_independent_sources:
+            evidence_ids = tuple(sorted(set(supporting) | dependent_ids))
             digest = hashlib.sha256(
-                "\n".join(by_id[ident].model_dump_json() for ident in supporting).encode()
+                "\n".join(by_id[ident].model_dump_json() for ident in evidence_ids).encode()
             ).hexdigest()
             proposed = TenantSemanticOverride(
                 concept_id=concepts[0],
@@ -253,17 +329,32 @@ def project_terminology_candidates(
             else:
                 status = "candidate"
                 candidate = proposed
-        relations.append(
-            TerminologyRelationCandidate(
-                alias=alias,
-                concepts=concepts,
-                independent_sources=source_count,
-                status=status,
-                supporting_evidence_ids=supporting,
-                derived_evidence_ids=tuple(sorted(derived[alias])),
-                override_candidate=candidate,
-            )
+        return TerminologyRelationCandidate(
+            alias=alias,
+            concepts=concepts,
+            independent_sources=source_count,
+            status=status,
+            supporting_evidence_ids=supporting,
+            derived_evidence_ids=tuple(sorted(derived[alias])),
+            dependency_aliases=targets,
+            dependency_evidence_ids=tuple(sorted(dependent_ids)),
+            reason_codes=reasons,
+            override_candidate=candidate,
         )
+
+    while ready:
+        alias = heapq.heappop(ready)
+        resolved[alias] = relation(alias)
+        for child in sorted(dependents[alias]):
+            pending[child] -= 1
+            if pending[child] == 0:
+                heapq.heappush(ready, child)
+
+    # Evaluate residual nodes without treating a partially processed cycle
+    # as a newly qualified fact. A node downstream of a cycle also abstains.
+    residual = {alias: relation(alias, cycle_blocked=True) for alias in sorted(nodes - resolved.keys())}
+    resolved.update(residual)
+    relations = [resolved[alias] for alias in sorted(nodes)]
     return TerminologyCandidateProjection(
         tenant_id=tenant_id,
         relations=tuple(relations),

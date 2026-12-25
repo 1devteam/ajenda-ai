@@ -133,7 +133,7 @@ _STOP_QUERY_VERBS = re.compile(
 
 
 def _instruction_text(intent: MissionIntent) -> str:
-    return (intent.raw_instruction or intent.normalized_instruction or intent.objective or "").strip()
+    return (intent.language_source() or intent.normalized_instruction or intent.objective or "").strip()
 
 
 _GITHUB_OWNER_REPO = re.compile(
@@ -336,7 +336,7 @@ def _explicit_email(intent: MissionIntent) -> str | None:
 
 
 def _source_instruction(intent: MissionIntent) -> str:
-    return (intent.raw_instruction or intent.normalized_instruction or intent.objective or "").strip()
+    return (intent.language_source() or intent.normalized_instruction or intent.objective or "").strip()
 
 
 def _gmail_query(intent: MissionIntent, *, source_scope: str | None = None) -> str:
@@ -1292,13 +1292,11 @@ def build_action_input(
         }
     if action_name == "google_calendar.events_read":
         start, end = _calendar_window_from_objective(
-            source_scope
-            if source_scope is not None
-            else (intent.raw_instruction or intent.normalized_instruction or intent.objective)
+            source_scope if source_scope is not None else _instruction_text(intent)
         )
         payload: dict[str, Any] = {"calendar_id": "primary", "limit": max(limit, 20)}
         if report_uses_calendar_conflicts(intent) or report_uses_joint_commitments(intent):
-            text = intent.raw_instruction or intent.normalized_instruction or intent.objective
+            text = _instruction_text(intent)
             if (
                 start
                 and end

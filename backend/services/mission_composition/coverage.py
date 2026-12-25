@@ -34,7 +34,7 @@ def coverage_mode_for_intent(intent: MissionIntent) -> CoverageMode:
 
 
 def _source_mode(intent: MissionIntent) -> CoverageMode:
-    text = positive_clause_text(directive_text(intent.raw_instruction)).casefold()
+    text = positive_clause_text(directive_text(intent.language_source())).casefold()
     if re.search(r"\blocal\s+(?:test\s+)?fixtures?\b|\bfixture\s+data\s+only\b", text):
         return "local_fixture"
     if "internal_crm_source" in intent.context_requirements or re.search(

@@ -53,3 +53,27 @@ def test_resolution(entries, expected):
 def test_historical_invalidation_not_representable():
     with pytest.raises(ValueError):
         obs(key="Repeated counterexamples under comparable conditions")
+
+
+def test_known_historical_predicate_resolves_without_rewriting_or_asserting_history():
+    legacy = "evidence that attribution was mis-specified"
+    token = "learning:attribution_misspecified"
+    result = resolve_source_conditions(
+        context=context(), required_keys=[legacy], observations=[("current", obs(key=token, state="inactive"))]
+    )
+    assert result.condition_assertions[0].condition_key == token
+    assert result.condition_assertions[0].state.value == "inactive"
+    assert result.condition_assertions[0].evidence_ids == ("current",)
+    assert not resolve_source_conditions(
+        context=context(), required_keys=[legacy], observations=[]
+    ).condition_assertions
+    assert not resolve_source_conditions(
+        context=context(),
+        required_keys=["arbitrary historical description"],
+        observations=[("current", obs(key=token))],
+    ).condition_assertions
+    assert not resolve_source_conditions(
+        context=context(),
+        required_keys=[legacy],
+        observations=[("a", obs(key=token)), ("b", obs(key=token, state="inactive"))],
+    ).condition_assertions

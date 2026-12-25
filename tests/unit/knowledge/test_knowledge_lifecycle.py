@@ -300,3 +300,29 @@ def test_read_adapter_discovers_artifact_by_foreign_key_then_rejects_copied_iden
             tenant_id="tenant-A",
             proposition_key=provisional.proposition.proposition_key,
         )
+
+
+def test_projection_identity_is_invariant_to_session_timezones() -> None:
+    from datetime import timedelta, timezone
+
+    item = _item(KnowledgeQualificationStatus.QUALIFIED, T2)
+    expected = resolve_knowledge_lifecycle([item])
+    for offset in (-6, 0, 5.5, 12):
+        localized = item.model_copy(update={"evaluation_watermark": T2.astimezone(timezone(timedelta(hours=offset)))})
+        observed = resolve_knowledge_lifecycle([localized])
+        assert observed.model_dump(mode="json") == expected.model_dump(mode="json")
+        assert observed.evaluation_frontier.isoformat() == T2.isoformat()
+
+
+def test_naive_evaluation_watermark_is_not_given_an_invented_timezone() -> None:
+    item = _item(KnowledgeQualificationStatus.QUALIFIED, T2)
+    with pytest.raises(ValidationError, match="timezone-aware instant"):
+        KnowledgeLifecycleHistoryItem.model_validate(
+            {**item.model_dump(), "evaluation_watermark": T2.replace(tzinfo=None)}
+        )
+
+
+def test_pure_resolver_rejects_unvalidated_naive_copy() -> None:
+    item = _item(KnowledgeQualificationStatus.QUALIFIED, T2)
+    with pytest.raises(ValueError, match="timezone-aware instant"):
+        resolve_knowledge_lifecycle([item.model_copy(update={"evaluation_watermark": T2.replace(tzinfo=None)})])

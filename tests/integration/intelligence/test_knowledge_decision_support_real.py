@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import select
@@ -26,6 +26,7 @@ from tests.integration.intelligence.canonical_decision_runtime import (
     EXECUTION_ACTION,
     execute_canonical_action,
     materialize_canonical_decision_episode,
+    observe_fixture_measurement,
     seed_execution_authority,
 )
 from tests.integration.intelligence.test_knowledge_retrieval_real import (
@@ -199,6 +200,13 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
             "decision_id": "decision-real-430",
             "decision": {
                 "goal": "Increase conversion",
+                "goal_ref": {
+                    "goal_id": "goal-increase-conversion",
+                    "objective_key": "increase_conversion",
+                    "name": "Increase conversion",
+                    "subject_refs": [{"object_type": "opportunity", "object_id": "opp-real-430"}],
+                },
+                "subject_refs": [{"object_type": "opportunity", "object_id": "opp-real-430"}],
                 "options": options,
                 "criteria": decision_criteria,
             },
@@ -309,7 +317,16 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
         runtime_authority_metadata=execution_authority,
     )
     executed_at = datetime.fromisoformat(str(canonical_execution.structured_payload["executed_at"]))
-    observed_at = executed_at + timedelta(milliseconds=1)
+    observed_at, observation = observe_fixture_measurement(
+        factory=factory,
+        queue_adapter=queue_adapter,
+        tenant_id=tenant,
+        mission_id=mission_id,
+        subject_id="opp-real-430",
+        metric="conversion",
+        value=1.0,
+        label="knowledge-430",
+    )
     canonical_outcome = execute_canonical_action(
         factory=factory,
         queue_adapter=queue_adapter,
@@ -345,7 +362,7 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
                 }
             ],
             "source_observed_at": observed_at.isoformat(),
-            "evidence_ids": [str(canonical_execution.id)],
+            "evidence_ids": [str(canonical_execution.id), str(observation.id)],
             "attribution_evidence": {
                 "executed_at": executed_at.isoformat(),
                 "execution_evidence_ids": [str(canonical_execution.id)],
@@ -372,7 +389,7 @@ def test_real_ledger_to_knowledge_informed_decision_is_deterministic_and_tenant_
     next_signal = DecisionLearningSignal.model_validate(next_signal_record.structured_payload)
     assert next_signal.episode_reference is not None
     assert next_signal.intervention_key == EXECUTION_ACTION
-    assert next_signal.supporting_evidence_ids == [*historical_ids, str(canonical_execution.id)]
+    assert next_signal.supporting_evidence_ids == [*historical_ids, str(canonical_execution.id), str(observation.id)]
     assert next_signal_record.provenance_metadata["evidence_role"] == "decision_learning_signal"
 
     forged_composed_id = uuid.uuid4()

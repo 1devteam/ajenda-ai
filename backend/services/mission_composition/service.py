@@ -67,7 +67,10 @@ from backend.services.mission_composition.interpretation.entrypoint import (
     _tenant_semantic_overrides,  # noqa: F401 - compatibility with tenant terminology tests
     interpret_instruction_with_profile,
 )
-from backend.services.mission_composition.interpretation.lexical import express_company_attribute_filter
+from backend.services.mission_composition.interpretation.lexical import (
+    express_company_attribute_filter,
+    learned_source_terms,
+)
 from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
 from backend.services.mission_composition.plan_compiler import (
     compile_job_assignments,
@@ -463,7 +466,7 @@ class MissionCompositionService:
                 }
             )
         semantic_selection = build_semantic_selection(
-            instruction=raw_instruction,
+            instruction=intent.normalized_instruction,
             requested_outcomes=intent.requested_outcomes,
             selected_job_keys=(job.job_key for job in jobs),
             tenant_overrides=tenant_semantic_overrides,
@@ -774,6 +777,12 @@ class MissionCompositionService:
                     f"Composed from proposal {record.proposal_id}; abilities selected by mission_composition_engine."
                 ),
                 allow_legacy_v1=False,
+                # Confirmation recomposed server-side against the active tenant
+                # profile. The quality owner may observe the same verified
+                # source names; no client supplies these relationships.
+                learned_source_terms=learned_source_terms(record.composition_provenance.semantic_selection)
+                if record.composition_provenance.semantic_selection
+                else (),
             )
         except MissionIntakeQualityDeniedError as exc:
             raise MissionCompositionError(

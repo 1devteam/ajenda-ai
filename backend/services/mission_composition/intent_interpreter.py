@@ -52,15 +52,18 @@ from backend.services.mission_composition.interpretation.lexical import (
     constituent_roles,
     contact_destination_requested,
     crm_collection_observation,
+    crm_collection_scope_missing,
     directive_text,
     event_graph_evidence,
     existing_prospect_followup_clause,
+    explicit_named_crm_request,
     explicit_ordering_scope,
     joint_commitment_requested,
     joint_commitment_summary_clause,
     joint_mail_calendar_read,
     learned_source_terms,
     learned_temporal_observations,
+    literal_identifier_reference,
     mail_request_summary_clause,
     operational_positive_spans,
     partition_clause_polarity,
@@ -77,12 +80,14 @@ from backend.services.mission_composition.interpretation.lexical import (
     temporal_evidence_values,
     temporal_observations,
     temporal_source_overrides,
+    uncertain_negative_operations,
+    unresolved_negative_evaluation_operands,
     unresolved_read_order_scope,
     verified_market_report_observation,
     verified_result_selection,
     without_verified_result_reference,
 )
-from backend.services.mission_composition.interpretation.normalize import normalize_instruction_text
+from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 from backend.services.mission_composition.service_comparison import (
@@ -1274,6 +1279,7 @@ def _classify_clause(
     explicit_prospect_research = bool(re.search(r"\b(?:prospects?|competitors?|companies\s+in)\b", lower))
     if (
         collection is None
+        and not explicit_named_crm_request(clause)
         and _contains_any(lower, _RESEARCH_PATTERNS)
         and (not connector_read or explicit_prospect_research or hubspot_as_source)
     ):
@@ -1452,20 +1458,17 @@ def _interpret_instruction_pass(
         raise ValueError("instruction must be non-empty")
 
     # Settings are optional so unit tests stay free of full app config.
-    if spelling_enabled is None or fuzzy_enabled is None:
+    if fuzzy_enabled is None:
         try:
             from backend.app.config import get_settings
 
             settings = get_settings()
-            if spelling_enabled is None:
-                spelling_enabled = bool(settings.mission_interpreter_spelling_enabled)
             if fuzzy_enabled is None:
                 fuzzy_enabled = bool(settings.mission_interpreter_fuzzy_enabled)
         except Exception:
-            spelling_enabled = True if spelling_enabled is None else spelling_enabled
             fuzzy_enabled = True if fuzzy_enabled is None else fuzzy_enabled
 
-    norm = normalize_instruction_text(text, spelling_enabled=bool(spelling_enabled))
+    norm = normalize_interpretation_source(raw_instruction, spelling_enabled=spelling_enabled)
     text = norm.normalized
     # Resolve concepts before intent construction. Job bindings are evaluated
     # separately by mission composition after job selection.
@@ -1484,7 +1487,6 @@ def _interpret_instruction_pass(
     if semantic_outcome_withdrawals and (
         not semantic_outcome_withdrawals.issubset(qualification_withdrawal_targets(text, semantic_selection))
         or semantic_outcome_withdrawals.intersection(semantic_outcome_hints)
-        or not all(span.casefold() in raw_instruction.casefold() for span in qualification_prohibitions)
     ):
         raise ValueError("Ungrounded semantic outcome withdrawal")
     lower = directive_text(text).lower()
@@ -1506,6 +1508,11 @@ def _interpret_instruction_pass(
     read_sources.update(source for row in temporal_relations for source in (row.before_source, row.after_source))
     quotation_relations = quoted_spans(text)
     references = reference_language_spans(text)
+    if literal_identifier_reference(text):
+        # Explicitly named opaque identifiers belong to reference language;
+        # their internal words are not operations. Keep original text for audit.
+        references = (text,)
+        positive = ""
     lexical_frame = classify_lexical_frame(text)
     components_active.append("structured_lexical_frame")
     legacy_business_income_review = re.search(
@@ -1611,11 +1618,33 @@ def _interpret_instruction_pass(
         internal_crm_read = False
     explicit_hubspot_record_read = bool(re.search(r"\buse\s+(?:the\s+)?(?:hubspot|crm)\s+records?\b", positive))
     collection = crm_collection_observation(text)
+    if collection is None and crm_collection_scope_missing(text):
+        clarifications.append(
+            Clarification(
+                field="crm_collection_scope",
+                question="Do you mean all matching HubSpot companies? Please restate the full collection, contacts, fields and any restrictions.",
+                reason="Collection cardinality was not specified; refusing to widen the requested read.",
+            )
+        )
+    unresolved_named_crm = explicit_named_crm_request(text)
+    if unresolved_named_crm:
+        clarifications.append(
+            Clarification(
+                field="crm_named_record",
+                question="Which exact HubSpot company record should I read? Please restate the company name and any other requested actions.",
+                reason="Explicit provider scope was recognized, but the named record could not be bound losslessly.",
+            )
+        )
     wants_crm_read = (
         (
             internal_crm_read
             or (
-                (explicit_hubspot_record_read or _contains_any(positive, _CRM_READ_PATTERNS) or collection is not None)
+                (
+                    explicit_hubspot_record_read
+                    or unresolved_named_crm
+                    or _contains_any(positive, _CRM_READ_PATTERNS)
+                    or collection is not None
+                )
                 and not internal_crm_requested
             )
         )
@@ -1651,6 +1680,7 @@ def _interpret_instruction_pass(
     market_report = verified_market_report_observation(text)
     wants_research = market_report is not None or (
         collection is None
+        and not unresolved_named_crm
         and _contains_any(lower, _RESEARCH_PATTERNS)
         and (not direct_crm_record_read or explicit_research_verb)
         and (not connector_read or explicit_prospect_research or hubspot_as_research_source)
@@ -1748,12 +1778,14 @@ def _interpret_instruction_pass(
             for clause in _segment_clauses(text)
         ):
             wants_research = False
-    joint_commitments = joint_commitment_requested(text) and {"mail", "calendar"} <= read_sources
+    joint_commitments = (
+        joint_commitment_requested(text, learned_terms=learned_terms) and {"mail", "calendar"} <= read_sources
+    )
     if joint_commitments:
         context_requirements.append("joint_commitment_summary")
         if not any(
             _contains_any(span, _RESEARCH_PATTERNS)
-            and not joint_commitment_requested(span)
+            and not joint_commitment_requested(span, learned_terms=learned_terms)
             and not joint_commitment_summary_clause(span)
             for span in operational_positive_spans(text)
         ):
@@ -2331,6 +2363,22 @@ def _interpret_instruction_pass(
     constraints: list[str] = []
     forbidden: list[str] = []
     contradictions: list[Contradiction] = []
+    for token, candidates in uncertain_negative_operations(text):
+        clarifications.append(
+            Clarification(
+                field="prohibition_scope",
+                question=f"Which operation must be excluded: '{token}' ({', '.join(candidates)})?",
+                reason="An explicit restriction has an uncertain operation; its meaning cannot be silently dropped.",
+            )
+        )
+    for operand in unresolved_negative_evaluation_operands(text, qualification_concept_terms(semantic_selection)):
+        clarifications.append(
+            Clarification(
+                field="prohibition_scope",
+                question=f"What does the restriction '{operand[:240]}' refer to, so I can preserve it?",
+                reason="The explicit evaluation restriction has an unresolved operand; its meaning cannot be silently dropped.",
+            )
+        )
     if unresolved_qualification_scope:
         clarifications.append(
             Clarification(
@@ -2918,9 +2966,9 @@ def _interpret_instruction_pass(
             learned_terms=learned_terms,
         )
         if joint_commitments:
-            if joint_mail_calendar_read(clause_text):
+            if joint_mail_calendar_read(clause_text, learned_terms=learned_terms):
                 mapped, material, recognized = ["read_email", "read_calendar"], True, True
-                if joint_commitment_requested(clause_text):
+                if joint_commitment_requested(clause_text, learned_terms=learned_terms):
                     mapped.append("synthesize_research_report")
             elif joint_commitment_summary_clause(clause_text):
                 mapped, material, recognized = ["synthesize_research_report"], True, True
@@ -2930,7 +2978,9 @@ def _interpret_instruction_pass(
             mapped, material, recognized = ["read_crm", "prepare_outreach"], True, True
         if calendar_conflict_summary and calendar_conflict_summary_clause(clause_text):
             mapped, material, recognized = ["synthesize_research_report"], True, True
-            if any(row.source == "calendar" for row in source_read_observations(clause_text)):
+            if any(
+                row.source == "calendar" for row in source_read_observations(clause_text, learned_terms=learned_terms)
+            ):
                 mapped.insert(0, "read_calendar")
         if mail_request_summary and mail_request_summary_clause(clause_text):
             mapped, material, recognized = ["synthesize_research_report"], True, True

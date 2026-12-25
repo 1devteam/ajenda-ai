@@ -14,6 +14,12 @@ from backend.services.durable_experience_consolidation import (
 from backend.services.knowledge.knowledge_ledger import KnowledgeLedgerWriteResult, KnowledgeLedgerWriteStatus
 from backend.services.ontology.commercial_state import GoalSemanticSignature
 from backend.services.ontology.decision_feedback import DecisionEpisodeReference
+from backend.services.ontology.evidence_lineage import (
+    EvidenceLineage,
+    EvidenceLineageResolution,
+    EvidenceOriginType,
+    EvidenceSourceIdentity,
+)
 from backend.services.ontology.observation_attribution import ObservationVerificationBasis
 from backend.services.ontology.types import BusinessObjectSemanticSignature, BusinessObjectType
 from backend.services.tools.evidence_bridge import CanonicalToolEvidenceError
@@ -42,6 +48,7 @@ def _canonical_runtime_projection(monkeypatch):
 
 def canonical_signal(index: int, *, evaluated_at: datetime | None = None, episode_id: str | None = None):
     base = signal(index)
+    observation_id = f"observation-{index}"
     return base.model_copy(
         update={
             "episode_reference": DecisionEpisodeReference(
@@ -51,6 +58,18 @@ def canonical_signal(index: int, *, evaluated_at: datetime | None = None, episod
                 mission_id=str(uuid4()),
                 recommendation_execution_task_id=str(uuid4()),
                 outcome_evaluation_evidence_id=f"outcome-{index}",
+                execution_evidence_ids=(f"execution-{index}",),
+            ),
+            "supporting_evidence_ids": [*base.supporting_evidence_ids, observation_id],
+            "outcome_observation_lineages": (
+                EvidenceLineage(
+                    artifact_evidence_id=observation_id,
+                    origin_type=EvidenceOriginType.SOURCE_OBSERVATION,
+                    resolution=EvidenceLineageResolution.KNOWN,
+                    source_identity=EvidenceSourceIdentity(
+                        source_system="fixture", source_record_id=f"measurement-{index}"
+                    ),
+                ),
             ),
             "subject_semantic_signatures": (
                 BusinessObjectSemanticSignature(object_type=BusinessObjectType.OPPORTUNITY),
@@ -155,7 +174,7 @@ def test_reader_cannot_return_foreign_tenant_history(monkeypatch) -> None:
 
 
 def test_legacy_signal_is_visible_but_not_upgraded(monkeypatch) -> None:
-    legacy = canonical_signal(1).model_copy(update={"episode_reference": None})
+    legacy = canonical_signal(1).model_copy(update={"episode_reference": None, "outcome_observation_lineages": ()})
     monkeypatch.setattr("backend.services.durable_experience_consolidation.record_knowledge_qualification", Mock())
     result = DurableExperienceConsolidationService(
         history=History([record(1, legacy.model_dump(mode="json"))])
@@ -183,3 +202,40 @@ def test_declarative_learning_signal_cannot_reach_experience_or_knowledge(
     experience.assert_not_called()
     qualification.assert_not_called()
     writer.assert_not_called()
+
+
+def test_pre_correction_episodes_without_outcome_proof_never_qualify(monkeypatch):
+    writer = Mock(side_effect=ledger_write)
+    monkeypatch.setattr("backend.services.durable_experience_consolidation.record_knowledge_qualification", writer)
+    old = [canonical_signal(i).model_copy(update={"outcome_observation_lineages": ()}) for i in (1, 2, 3)]
+    result = DurableExperienceConsolidationService(
+        history=History([record(i, value.model_dump(mode="json")) for i, value in enumerate(old, 1)])
+    ).consolidate(Mock(), tenant_id="tenant-A")
+    assert len(result.authoritative_episode_ids) == 3
+    assert all(q.qualification.status.value != "qualified" for q in result.qualifications)
+    assert all(c.recurrence.independent_support_count == 0 for c in result.experience.pattern_candidates)
+
+
+def test_different_artifacts_from_same_measurement_source_are_dependent(monkeypatch):
+    writer = Mock(side_effect=ledger_write)
+    monkeypatch.setattr("backend.services.durable_experience_consolidation.record_knowledge_qualification", writer)
+    first = canonical_signal(1)
+    second = canonical_signal(2)
+    shared = second.outcome_observation_lineages[0].model_copy(
+        update={"source_identity": first.outcome_observation_lineages[0].source_identity}
+    )
+    second = second.model_copy(update={"outcome_observation_lineages": (shared,)})
+    result = DurableExperienceConsolidationService(
+        history=History(
+            [
+                record(1, first.model_dump(mode="json")),
+                record(2, second.model_dump(mode="json")),
+                record(3, canonical_signal(3).model_dump(mode="json")),
+            ]
+        )
+    ).consolidate(Mock(), tenant_id="tenant-A")
+    assert any(
+        c.independence.value == "dependent" and "reused_lineage" in c.reason_codes
+        for c in result.experience.comparisons
+    )
+    assert all(q.qualification.status.value != "qualified" for q in result.qualifications)

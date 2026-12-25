@@ -454,7 +454,7 @@ def _is_repeated_character_spam(text: str) -> bool:
     return False
 
 
-def _has_scope_signal(text: str) -> bool:
+def _has_scope_signal(text: str, *, learned_terms: tuple[tuple[str, str, str], ...] = ()) -> bool:
     lowered = text.lower()
     # A concrete HTTPS URL is the complete scope for a governed web-page
     # observation.  It must satisfy intake quality without being forced into
@@ -471,15 +471,20 @@ def _has_scope_signal(text: str) -> bool:
 
         if any(
             row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
-            for row in source_read_observations(text)
+            for row in source_read_observations(text, learned_terms=learned_terms)
         ):
             return True
     # A joint commitment review names two concrete source operands and a
     # specific result. Reuse the same lexical relation as composition.
     from backend.services.mission_composition.interpretation.lexical import joint_commitment_requested
 
-    if joint_commitment_requested(text):
+    if joint_commitment_requested(text, learned_terms=learned_terms):
         return True
+    if learned_terms:
+        from backend.services.mission_composition.interpretation.lexical import source_read_observations
+
+        if any(row.canonical_span is not None for row in source_read_observations(text, learned_terms=learned_terms)):
+            return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)
 
 
@@ -523,6 +528,7 @@ def validate_mission_intake_prompt(
     allowed_actions: list[str] | None = None,
     operator_notes: str | None = None,
     allow_legacy_v1: bool = False,
+    learned_source_terms: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Fail closed when mission prompt text is too vague to plan or measure."""
 
@@ -530,7 +536,11 @@ def validate_mission_intake_prompt(
         return
 
     violations: list[MissionIntakeQualityViolation] = []
-    normalized_objective = _normalize_text(objective)
+    from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
+
+    # Quality reads the same canonical source as the interpreter. Typed criteria,
+    # constraints and allowed actions remain the original caller-owned values.
+    normalized_objective = normalize_interpretation_source(objective).normalized
 
     # Do not ask the interpreter to establish a semantic exception unless a
     # length heuristic would otherwise reject the objective.
@@ -584,7 +594,7 @@ def validate_mission_intake_prompt(
                 reason="Objective looks like keyboard noise or filler characters, not a concrete executable objective.",
             )
         )
-    elif not _has_scope_signal(normalized_objective):
+    elif not _has_scope_signal(normalized_objective, learned_terms=learned_source_terms):
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",

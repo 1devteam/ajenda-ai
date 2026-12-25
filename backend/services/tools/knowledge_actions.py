@@ -789,6 +789,8 @@ def _resolve_historical_episode_evidence(
         episode_id = reference.episode_id if reference is not None else f"legacy:{signal.signal_id}"
         if episode_id not in episode_ids:
             continue
+        if not signal.outcome_observation_lineages:
+            raise ValueError("Knowledge ancestry lacks verified outcome observation provenance")
         existing = resolved.get(episode_id)
         candidate = (str(record.id), signal)
         if existing is not None and existing[1] != signal:

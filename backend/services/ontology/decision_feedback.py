@@ -24,7 +24,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.services.ontology.commercial_state import GoalSemanticSignature, KpiSemanticSignature
-from backend.services.ontology.evidence_lineage import EvidenceLineage
+from backend.services.ontology.evidence_lineage import EvidenceLineage, EvidenceLineageResolution, EvidenceOriginType
 from backend.services.ontology.observation_attribution import ObservationVerificationBasis
 from backend.services.ontology.outcome import (
     AttributionAssessment,
@@ -215,6 +215,7 @@ class DecisionLearningSignal(BaseModel):
     kpi_semantic_signatures: tuple[KpiSemanticSignature, ...] = ()
     intervention_key: str | None = None
     evidence_lineages: tuple[EvidenceLineage, ...] = ()
+    outcome_observation_lineages: tuple[EvidenceLineage, ...] = ()
     decision_algorithm_name: str | None = None
     decision_algorithm_version: str | None = None
     observation_verification_basis: ObservationVerificationBasis = ObservationVerificationBasis.UNKNOWN
@@ -249,6 +250,19 @@ class DecisionLearningSignal(BaseModel):
             semantic_classes = {signature.object_type for signature in self.subject_semantic_signatures}
             if exact_classes != semantic_classes:
                 raise ValueError("subject_semantic_signatures must match subject_refs object classes")
+        if self.outcome_observation_lineages:
+            if self.episode_reference is None:
+                raise ValueError("verified outcome lineage requires canonical episode identity")
+            ids = [item.artifact_evidence_id for item in self.outcome_observation_lineages]
+            if len(ids) != len(set(ids)) or not set(ids) <= set(self.supporting_evidence_ids):
+                raise ValueError("outcome lineage identities must match supporting evidence")
+            if any(
+                item.origin_type != EvidenceOriginType.SOURCE_OBSERVATION
+                or item.resolution != EvidenceLineageResolution.KNOWN
+                or item.source_identity is None
+                for item in self.outcome_observation_lineages
+            ):
+                raise ValueError("outcome lineage must prove an identified source observation")
         return self
 
 
@@ -942,6 +956,7 @@ def evaluate_decision_feedback(
     signal_id: str | None = None,
     episode_reference: DecisionEpisodeReference | None = None,
     evaluated_at: datetime | None = None,
+    outcome_observation_lineages: tuple[EvidenceLineage, ...] = (),
 ) -> DecisionFeedbackResult:
     """Compose one complete decision-episode feedback artifact.
 
@@ -988,7 +1003,12 @@ def evaluate_decision_feedback(
     if episode_reference is not None:
         if episode_reference.decision_id != snapshot.decision_id:
             raise ValueError("episode reference decision identity must match the snapshot")
-        signal = signal.model_copy(update={"episode_reference": episode_reference})
+        signal = signal.model_copy(
+            update={
+                "episode_reference": episode_reference,
+                "outcome_observation_lineages": outcome_observation_lineages,
+            }
+        )
 
     return DecisionFeedbackResult(
         feedback_id=feedback_id or f"dfb_{uuid4().hex[:12]}",

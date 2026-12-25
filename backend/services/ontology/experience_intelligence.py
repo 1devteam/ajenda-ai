@@ -186,6 +186,7 @@ class ExperienceContextSignature(BaseModel):
     supporting_evidence_ids: tuple[str, ...] = ()
     lineage_ids: tuple[str, ...] = ()
     lineage_dependence_keys: tuple[str, ...] = ()
+    outcome_observation_verified: bool = False
     lineage_resolution: EvidenceLineageResolution = EvidenceLineageResolution.UNKNOWN
 
 
@@ -359,8 +360,12 @@ def derive_context_signature(
         tuple(signature.object_type.value for signature in signal.subject_semantic_signatures)
     )
     subject_conflict = bool(exact_subject_types and owner_subject_types and exact_subject_types != owner_subject_types)
-    lineage_keys = {key for lineage in signal.evidence_lineages for key in lineage.dependence_keys()}
-    resolutions = {lineage.resolution for lineage in signal.evidence_lineages}
+    verified_observation = bool(signal.episode_reference and signal.outcome_observation_lineages)
+    lineages = signal.outcome_observation_lineages if verified_observation else signal.evidence_lineages
+    lineage_keys = {key for lineage in lineages for key in lineage.dependence_keys()}
+    resolutions = {lineage.resolution for lineage in lineages}
+    if verified_observation and signal.episode_reference:
+        lineage_keys.update(f"execution:{item}" for item in signal.episode_reference.execution_evidence_ids)
     if episode.lineage_ids:
         lineage_keys.update(f"legacy-root:{item}" for item in _canonical_identifiers(episode.lineage_ids))
         resolutions.add(EvidenceLineageResolution.KNOWN)
@@ -399,11 +404,18 @@ def derive_context_signature(
         scope_conditions=_canonical_semantic_values(tuple(signal.scope_conditions)),
         invalidation_conditions=_canonical_semantic_values(tuple(signal.invalidation_conditions)),
         supporting_evidence_ids=_canonical_identifiers(
-            tuple(signal.supporting_evidence_ids) + episode.attribution_evidence_ids
+            (
+                tuple(item.artifact_evidence_id for item in signal.outcome_observation_lineages)
+                + (signal.episode_reference.execution_evidence_ids if signal.episode_reference else ())
+                if verified_observation
+                else tuple(signal.supporting_evidence_ids)
+            )
+            + episode.attribution_evidence_ids
         ),
         lineage_ids=_canonical_identifiers(episode.lineage_ids),
         lineage_dependence_keys=tuple(sorted(lineage_keys)),
         lineage_resolution=lineage_resolution,
+        outcome_observation_verified=verified_observation,
     )
 
 
@@ -612,6 +624,8 @@ def _pair_independence(
         codes.append("same_subject_instance_correlation")
     if hard:
         return IndependenceStatus.DEPENDENT, codes
+    if a.outcome_observation_verified != b.outcome_observation_verified:
+        return IndependenceStatus.INDETERMINATE, [*codes, "outcome_observation_proof_not_comparable"]
     if partial:
         return IndependenceStatus.PARTIALLY_INDEPENDENT, codes
     if (

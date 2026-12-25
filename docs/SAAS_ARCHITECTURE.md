@@ -1,5 +1,7 @@
 # Ajenda AI — SaaS Structural Enforcement Architecture
 
+**Status:** Active · **Owner:** Engineering · **Last reviewed:** 2026-12-18 · **Source:** `fad996a`
+
 This document defines the production-grade SaaS enforcement boundaries for Ajenda AI and explains how those guarantees relate to the governed runtime and its validation model.
 
 Ajenda is not only intended to enforce tenant, policy, and operational boundaries. It is intended to prove that those boundaries hold through explicit validation and evidence collection.
@@ -218,7 +220,7 @@ That final layer is what moves the system toward enterprise-grade operational cr
 
 1. Signup creates tenant on **free** plan via `TenantLifecycleService.provision` with `ProvisionSource.SELF_SERVE`.
 2. Owner email stored in `tenant_members` with hashed verification token.
-3. Verify activates member and issues **bootstrap** API key (`signup_bootstrap` role, 72h TTL).
+3. Verify activates member and issues **bootstrap** API key (`signup_bootstrap` role, configured TTL).
 4. Promote revokes bootstrap and issues **tenant_operator** key.
 
 **Public ingress:** signup, verify, and resend bypass tenant header and auth middleware. Promote requires tenant context + bootstrap key.
@@ -229,7 +231,7 @@ That final layer is what moves the system toward enterprise-grade operational cr
 
 **Frontend:** Customer UI ships `/verify-email` when the frontend image is deployed. Set `AJENDA_SIGNUP_VERIFY_URL_BASE` to that host (for example `http://localhost:8080/verify-email` in staging, production HTTPS URL in prod). Staging runbook: [`ops/runbooks/paid-customer-loop-staging.md`](../ops/runbooks/paid-customer-loop-staging.md).
 
-**Account APIs:** `GET /v1/account/me`, `/plan`, `/usage`, `/billing` — require `account:read`; bootstrap keys cannot read billing (`403` before promote).
+**Account APIs:** `GET /v1/account/me`, `/plan` and `/usage` require `account:read`. `GET /v1/account/billing` requires `billing:read`. Bootstrap keys cannot read billing before promotion.
 
 See Mermaid: [`SYSTEM_ARCHITECTURE.md` §3](./architecture/SYSTEM_ARCHITECTURE.md).
 
@@ -249,7 +251,7 @@ See Mermaid: [`SYSTEM_ARCHITECTURE.md` §3](./architecture/SYSTEM_ARCHITECTURE.m
 - Plan changes through `TenantLifecycleService.upgrade_plan`
 - Lazy `stripe_customer_id` creation on first checkout
 
-**RBAC gap:** Checkout and portal do not call `require_route_permission`; any authenticated tenant API key can invoke them.
+[Checkout and portal](../backend/api/routes/billing.py) both call `require_route_permission` with `billing:manage`. The signed webhook follows a separate ingress path. Migration 0052 distinguishes global API receipt access from tenant-scoped worker reads.
 
 See Mermaid: [`SYSTEM_ARCHITECTURE.md` §4](./architecture/SYSTEM_ARCHITECTURE.md).
 
@@ -272,14 +274,6 @@ See Mermaid: [`SYSTEM_ARCHITECTURE.md` §4](./architecture/SYSTEM_ARCHITECTURE.m
 
 ## 16. Worker tenancy model (deploy constraint)
 
-Workers start via `deploy/scripts/start-worker.sh` with a single `AJENDA_WORKER_TENANT_ID`. Each worker process claims tasks only for that tenant.
+[Worker startup](../deploy/scripts/start-worker.sh) selects a [claim target](../backend/workers/tenant_scheduler.py). In `single` mode the worker polls one configured tenant. In `multi` mode it refreshes the active tenant roster and rotates claim targets. Root Compose and the CI proof use multi-tenant scheduling. Each claim still requires tenant scope and lease ownership.
 
-Multi-tenant SaaS requires:
-
-1. one worker deployment per tenant, or
-2. tenant-sharded worker pools, or
-3. a future tenant-scanning scheduler (not implemented).
-
-Self-serve signups create new tenant IDs; default single-tenant worker deploy will not execute their queued work.
-
-See Mermaid: [`SYSTEM_ARCHITECTURE.md` §5](./architecture/SYSTEM_ARCHITECTURE.md).
+[Deployment credentials](deployment/production-env-contract.md) are process-specific. The API, worker, Assurance and migrator each have their own database identity.

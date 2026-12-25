@@ -15,6 +15,7 @@ from backend.services.business_profile.record_sync import build_profile_brief
 from backend.services.mission_composition.contracts import MissionIntent
 from backend.services.mission_composition.intent_interpreter import interpret_instruction
 from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
+from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
 from backend.services.mission_composition.interpretation.spelling import apply_spelling_candidates
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 from backend.services.mission_composition.semantic_vocabulary import TenantSemanticOverride
@@ -96,7 +97,7 @@ def interpret_instruction_with_profile(
     """
     overrides, override_conflicts = _tenant_semantic_overrides(profile)
     concept_selection = build_semantic_selection(
-        instruction=instruction,
+        instruction=normalize_interpretation_source(instruction).normalized,
         requested_outcomes=(),
         selected_job_keys=(),
         tenant_overrides=overrides,
@@ -234,7 +235,7 @@ def _reproduce_collection_meaning(intent: MissionIntent, *, profile: Any) -> str
     ):
         return None
     target = intent.target_entities[0]
-    source = crm_collection_observation(intent.normalized_instruction)
+    source = crm_collection_observation(intent.normalized_instruction, policy_suffix=intent.interpreter_version == "50")
     if source is None or source.canonical_attributes() != target.attributes:
         return None
     if not source.relations and source.span.strip(" .!?") != intent.normalized_instruction.strip(" .!?"):
@@ -246,7 +247,11 @@ def _reproduce_collection_meaning(intent: MissionIntent, *, profile: Any) -> str
     # reuse the raw source as output. Reinterpret the whole expression.
     for verb in ("List", "Retrieve", "Review"):
         rendered = express_crm_collection(target.attributes, verb=verb)
-        if rendered is None or rendered == intent.normalized_instruction:
+        if rendered is None:
+            continue
+        if intent.interpreter_version == "50" and intent.forbidden_actions == ["gtm.email_send"]:
+            rendered += " Do not send messages."
+        if rendered == intent.normalized_instruction:
             continue
         replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
         if reciprocal_material(replay) == reciprocal_material(intent):
@@ -271,7 +276,25 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         temporal_observations,
     )
 
-    if intent.interpreter_version not in {"32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}:
+    if intent.interpreter_version not in {
+        "32",
+        "33",
+        "35",
+        "36",
+        "38",
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50",
+    }:
         return None
     try:
         # Revalidate nested evidence even for mutated typed objects.
@@ -279,13 +302,38 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
     except ValueError:
         return None
     if (
-        intent.interpreter_version in {"44", "45"}
+        intent.interpreter_version in {"44", "45", "46", "47", "48", "49", "50"}
         and intent.requested_outcomes == ["read_crm"]
         and len(intent.target_entities) == 1
         and intent.target_entities[0].type == "company_collection"
     ):
         return _reproduce_collection_meaning(intent, profile=profile)
-    if intent.interpreter_version in {"43", "44", "45"} and "research_prospects" in intent.requested_outcomes:
+    if (
+        intent.interpreter_version == "50"
+        and intent.requested_outcomes == ["read_crm"]
+        and len(intent.target_entities) == 1
+        and intent.target_entities[0].type == "company"
+        and intent.target_entities[0].attributes == {"connector": "hubspot", "research_mode": "crm_read"}
+        and intent.target_entities[0].name
+        and intent.interpretation_ready
+        and not intent.ambiguity
+        and not intent.contradictions
+    ):
+        original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+        if original != intent:
+            return None
+        for named_verb in ("Review", "Read"):
+            rendered = f"{named_verb} the HubSpot CRM record for {intent.target_entities[0].name}."
+            if rendered == intent.normalized_instruction:
+                continue
+            replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+            if reciprocal_material(replay) == reciprocal_material(intent):
+                return rendered
+        return None
+    if (
+        intent.interpreter_version in {"43", "44", "45", "46", "47", "48", "49", "50"}
+        and "research_prospects" in intent.requested_outcomes
+    ):
         return _reproduce_prospect_understanding(intent, profile=profile)
     ordered = set(intent.context_requirements) == {"temporal_operation_scope"}
     verify_order = ordered and bool(intent.temporal_source_overrides or intent.target_entities)
@@ -305,7 +353,7 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         if original != intent:
             return None
         terms = resolved_temporal_source_terms(
-            intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+            intent.language_source(), intent.normalized_instruction, intent.temporal_source_overrides
         )
     if profile is not None and not ordered:
         learned = _reproduce_learned_source_understanding(intent, profile=profile)
@@ -752,12 +800,26 @@ def _reproduce_learned_source_understanding(intent: MissionIntent, *, profile: A
     )
     observations = source_read_observations(source, learned_terms=learned_source_terms(selection))
     parts = [part.strip() for part in source.removesuffix(".").split(";")]
-    if not observations or len(parts) != len(observations) or not any(o.canonical_span for o in observations):
+    if not observations or not any(o.canonical_span for o in observations):
         return None
-    if any(part != row.span for part, row in zip(parts, observations, strict=True)):
-        return None
-    # Only the source names are rendered; original query/date scope is retained.
-    rendered = "; ".join(row.canonical_span or row.span for row in observations) + "."
+    if intent.interpreter_version in {"49", "50"} and set(intent.context_requirements).intersection(
+        {"mail_request_summary", "calendar_conflict_summary", "joint_commitment_summary"}
+    ):
+        # Preserve the dependent report clause. Replace only the uniquely
+        # observed learned operand, then replay the same interpreter below.
+        rendered = source
+        for row in observations:
+            if row.canonical_span is not None:
+                if rendered.count(row.span) != 1:
+                    return None
+                rendered = rendered.replace(row.span, row.canonical_span, 1)
+    else:
+        if len(parts) != len(observations):
+            return None
+        if any(part != row.span for part, row in zip(parts, observations, strict=True)):
+            return None
+        # Only the source names are rendered; original query/date scope is retained.
+        rendered = "; ".join(row.canonical_span or row.span for row in observations) + "."
 
     original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
     if (

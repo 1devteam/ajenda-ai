@@ -789,3 +789,8 @@ def resolve_shared_concept(value: str) -> SemanticConcept | None:
 
     concept_id = _ALIASES.get(normalize_concept_text(value))
     return SHARED_BUSINESS_CONCEPTS_BY_ID.get(concept_id) if concept_id else None
+
+
+def industry_lexical_terms() -> tuple[str, ...]:
+    """Existing shared industry aliases; never a dictionary of company names."""
+    return tuple(_INDUSTRY_COMPONENT_TERMS)

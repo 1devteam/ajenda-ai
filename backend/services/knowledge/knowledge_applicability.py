@@ -35,6 +35,26 @@ from backend.services.ontology.types import (
 KNOWLEDGE_APPLICABILITY_ALGORITHM = "knowledge_applicability_v1"
 
 
+# Exact compatibility vocabulary for the existing decision feedback producer.
+# The historical text remains part of the immutable proposition identity.
+# These keys name predicates; they never establish that a predicate is true.
+_LEGACY_DECISION_INVALIDATION_KEYS = {
+    "repeated counterexamples under comparable conditions": "learning:repeated_comparable_counterexamples",
+    "evidence that attribution was mis-specified": "learning:attribution_misspecified",
+    "material change in decision algorithm or criteria weights": "learning:decision_algorithm_or_weights_changed",
+    "signal already weak; any conflicting episode invalidates candidate status": "learning:weak_signal_conflict",
+}
+
+
+def proposition_condition_key(value: str) -> str:
+    """Expose a known historical predicate at the current condition boundary.
+
+    Unknown prose remains unresolved, rather than inventing a token or truth.
+    Already-canonical opaque keys are unchanged.
+    """
+    return _LEGACY_DECISION_INVALIDATION_KEYS.get(value.casefold(), value)
+
+
 class ContextConditionState(StrEnum):
     ACTIVE = "active"
     INACTIVE = "inactive"
@@ -265,7 +285,7 @@ def evaluate_knowledge_applicability(
         raise ValueError("applicability context subjects disagree with retrieved proposition")
     assertions = {item.condition_key: item for item in context.condition_assertions}
     scope = tuple(sorted(set(match.proposition.scope_conditions)))
-    invalidations = tuple(sorted(set(match.proposition.invalidation_conditions)))
+    invalidations = tuple(sorted({proposition_condition_key(key) for key in match.proposition.invalidation_conditions}))
     satisfied = tuple(
         key for key in scope if assertions.get(key) and assertions[key].state == ContextConditionState.ACTIVE
     )

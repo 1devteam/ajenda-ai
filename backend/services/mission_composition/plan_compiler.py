@@ -144,7 +144,28 @@ def _temporal_read_binding(intent: MissionIntent | None) -> tuple[tuple[str, str
     if (
         intent is None
         or intent.interpreter_version
-        not in {"29", "30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44", "45"}
+        not in {
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "35",
+            "36",
+            "38",
+            "39",
+            "40",
+            "41",
+            "42",
+            "43",
+            "44",
+            "45",
+            "46",
+            "47",
+            "48",
+            "49",
+            "50",
+        }
         or "temporal_operation_scope" not in intent.context_requirements
     ):
         return None
@@ -189,7 +210,7 @@ def _temporal_read_binding(intent: MissionIntent | None) -> tuple[tuple[str, str
     )
 
     terms = resolved_temporal_source_terms(
-        intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+        intent.language_source(), intent.normalized_instruction, intent.temporal_source_overrides
     )
     return (first[1], second[1]), {
         first[1]: canonical_ordered_read_span(row["before"], terms),
@@ -317,6 +338,11 @@ def _relationship_contract_valid(intent: MissionIntent | None) -> bool:
         "43",
         "44",
         "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50",
     }:
         return True
     try:
