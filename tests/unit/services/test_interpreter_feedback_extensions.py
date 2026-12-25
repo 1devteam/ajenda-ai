@@ -445,11 +445,11 @@ def test_new_trace_reason_strings_are_not_clarification_markers():
     )
 
 
-def test_explicit_v14_intent_remains_readable_and_new_results_are_v45():
+def test_explicit_v14_intent_remains_readable_and_new_results_are_v50():
     original = context().intent.model_dump(mode="json")
     original["interpreter_version"] = "14"
     assert MissionIntent.model_validate(original).interpreter_version == "14"
-    assert core.interpret_instruction(TEXT).interpreter_version == "49"
+    assert core.interpret_instruction(TEXT).interpreter_version == "50"
 
 
 @pytest.mark.parametrize(
@@ -751,9 +751,9 @@ def test_composition_and_snapshot_roundtrip_preserve_actual_version_attribution(
     text = "Find three roofing companies in Austin."
     tenant_id = "cb01-attribution-test"
     record = MissionCompositionService(db=None).compose(tenant_id=tenant_id, instruction=text)
-    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "49"
+    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "50"
     assert record.intent.interpretation_evidence
-    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"49"}
+    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"50"}
     assert get_proposal(tenant_id=tenant_id, proposal_id=record.proposal_id) == record
 
     historical = record.model_dump(mode="json")

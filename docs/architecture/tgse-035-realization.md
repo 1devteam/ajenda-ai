@@ -20,3 +20,7 @@ This is a repository realization, not authorization to deploy production or exec
 
 ## PR reconciliation
 PR #773 is an ancestor of this consolidated realization. Docs reconciliation #766 and minor frontend maintenance #768 have independent successful GitHub checks and disjoint changes; both are included unchanged. Major frontend upgrades and failed dependency updates are separately disposed of rather than introducing unvalidated combined dependency changes into the intelligence release. 
+
+## CI realization correction
+
+The first combined CI run exposed three stale version-attribution assertions in two unit test files (v49 vs the independently declared v50 contract). Graph-selected proof: 2,641 passed and 3 failed solely on those stale version labels; integration and pre-merge live runtime proof passed. The correction advances only these explicit version expectations and renames the obsolete v45-labelled test. Legacy v14, unattributed evidence/provenance and actual round-trip assertions are unchanged. The four feedback-contract suites plus operator-read suite passed locally (244 tests), Ruff and formatting passed, and GRAFT mapped both changed test modules without any runtime impact. No executable production source changed from TGSE-035. Final CI runs against the corrected head.
