@@ -474,6 +474,12 @@ def _has_scope_signal(text: str) -> bool:
             for row in source_read_observations(text)
         ):
             return True
+    # A joint commitment review names two concrete source operands and a
+    # specific result. Reuse the same lexical relation as composition.
+    from backend.services.mission_composition.interpretation.lexical import joint_commitment_requested
+
+    if joint_commitment_requested(text):
+        return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)
 
 

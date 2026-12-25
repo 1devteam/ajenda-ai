@@ -39,6 +39,7 @@ from backend.workers.task_dispatcher import TaskDispatcher
 pytestmark = pytest.mark.integration
 
 HVAC_DALLAS = "Find 10 HVAC companies in Dallas"
+HVAC_DALLAS_FIXTURE = "Find 3 HVAC companies in Dallas using local fixture data only."
 INCOMPLETE = "Find companies"
 
 _HVAC_DALLAS_ACCOUNTS = (
@@ -77,7 +78,10 @@ def _build_app(*, tenant_id: uuid.UUID, session, queue_adapter) -> FastAPI:
     return app
 
 
-def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine, queue_adapter, redis_client) -> None:
+@pytest.mark.parametrize("fixture_only", [False, True], ids=["public_search", "local_fixture"])
+def test_hvac_dallas_research_persists_prospect_candidates_after_start(
+    pg_engine, queue_adapter, redis_client, fixture_only: bool
+) -> None:
     clear_proposals_for_tests()
     tenant_id = uuid.uuid4()
     worker_id = "worker-hvac-dallas-research"
@@ -89,13 +93,15 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
         setup.flush()
         QuotaEnforcementService(setup).check_and_record_mission_creation(tenant_id)
         repo = TenantInternalRecordRepository(setup)
-        for index, (name, host) in enumerate(_HVAC_DALLAS_ACCOUNTS, start=1):
+        accounts = _HVAC_DALLAS_ACCOUNTS[:3] if fixture_only else _HVAC_DALLAS_ACCOUNTS
+        for index, (name, host) in enumerate(accounts, start=1):
             repo.write_record(
                 tenant_id=str(tenant_id),
                 record_type="account",
                 record_id=f"hvac-dallas-{index}",
                 data={
-                    "name": name,
+                    "name": name if fixture_only else f"Tenant-only {name}",
+                    "source": "local_fixture" if fixture_only else "tenant_record",
                     "industry": "HVAC",
                     "location": "Dallas",
                     "website": f"https://{host}",
@@ -128,7 +134,9 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             assert blocked.status_code == 422, blocked.text
             assert blocked.json()["detail"]["code"] in {"PROPOSAL_NOT_READY", "NO_RUNTIME_ACTIONS"}
 
-            compose = client.post("/v1/missions/compose", json={"instruction": HVAC_DALLAS})
+            compose = client.post(
+                "/v1/missions/compose", json={"instruction": HVAC_DALLAS_FIXTURE if fixture_only else HVAC_DALLAS}
+            )
             assert compose.status_code == 200, compose.text
             composed = compose.json()
             assert composed["proposal_status"] == "proposal_ready"
@@ -168,17 +176,26 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             task for task in tasks if (task.metadata_json.get("tool_invocation") or {}).get("action") == "web.research"
         )
         task_id = source_task.id
-        # The vertical's research task is externally readable even when the
-        # fixture itself uses local data; template approval is not authority
-        # to waive the independent ability manifest's human review.
-        assert source_task.status == ExecutionTaskState.PENDING_REVIEW.value
-        approved = ExecutionCoordinator(setup, queue_adapter).approve_review_and_queue(
-            tenant_id=str(tenant_id),
-            task_id=task_id,
-            actor="hvac-fixture-reviewer",
-            approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
-        )
-        assert approved.ok, approved
+        invocation = source_task.metadata_json["tool_invocation"]
+        assert invocation["input"]["local_fixture_only"] is fixture_only
+        assert invocation["input"]["include_public_search"] is not fixture_only
+        assert bool(invocation["input"].get("public_only")) is not fixture_only
+        if fixture_only:
+            # Local fixture research still requires independent manifest review.
+            assert source_task.status == ExecutionTaskState.PENDING_REVIEW.value
+            approved = ExecutionCoordinator(setup, queue_adapter).approve_review_and_queue(
+                tenant_id=str(tenant_id),
+                task_id=task_id,
+                actor="hvac-fixture-reviewer",
+                approval_expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
+            assert approved.ok, approved
+        else:
+            # A credential-free, public-only read may queue without a human grant.
+            assert source_task.status == ExecutionTaskState.QUEUED.value
+            assert source_task.requires_human_review is False
+            assert invocation.get("credential_reference") is None
+            assert source_task.metadata_json.get("credential_reference") is None
         setup.commit()
         assert queue_adapter.pending_depth(tenant_id=str(tenant_id)) >= 1
 
@@ -192,9 +209,12 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
             claimed = candidate
             break
         assert claimed is not None
-        assert claimed.metadata_json["execution_constraints"]["ability_authorization"]["approved_by"] == (
-            "hvac-fixture-reviewer"
-        )
+        constraints = claimed.metadata_json.get("execution_constraints") or {}
+        if fixture_only:
+            assert constraints["ability_authorization"]["approved_by"] == "hvac-fixture-reviewer"
+        else:
+            assert not constraints.get("ability_authorization")
+            assert not constraints.get("side_effect_authorization")
         lease_id = uuid.UUID(str(claimed.metadata_json["worker_lease_id"]))
         runtime.heartbeat(tenant_id=str(tenant_id), lease_id=lease_id, worker_id=worker_id)
         runtime.start_execution(tenant_id=str(tenant_id), lease_id=lease_id, worker_id=worker_id)
@@ -202,12 +222,26 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
     finally:
         setup.close()
 
-    TaskDispatcher(
-        session_factory=session_factory,
-        queue=queue_adapter,
-        worker_id=worker_id,
-        tenant_id=str(tenant_id),
-    ).execute(task_id=task_id, lease_id=lease_id)
+    # Substitute only the public provider boundary, not the handler, queue,
+    # evidence or artifact machinery. Public search hits aren't verified identities.
+    public_results = [
+        {"title": name, "url": f"https://{host}", "snippet": f"{name} provides HVAC services in Dallas."}
+        for name, host in _HVAC_DALLAS_ACCOUNTS
+    ]
+    with patch(
+        "backend.services.tools.standalone_actions._fetch_duckduckgo_instant_answer",
+        return_value={"real": True, "results": public_results},
+    ) as public_search:
+        TaskDispatcher(
+            session_factory=session_factory,
+            queue=queue_adapter,
+            worker_id=worker_id,
+            tenant_id=str(tenant_id),
+        ).execute(task_id=task_id, lease_id=lease_id)
+        if fixture_only:
+            public_search.assert_not_called()
+        else:
+            public_search.assert_called()
 
     verify = session_factory()
     try:
@@ -220,12 +254,25 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(pg_engine
         assert final_lease.status == WorkerLeaseState.RELEASED.value
         artifacts = collect_materialized_artifacts([final_task])
         candidates = next((item for item in artifacts if item.artifact_key == "prospect_candidates"), None)
-        assert candidates is not None
-        assert isinstance(candidates.payload, list)
-        assert len(candidates.payload) == 10
-        companies = {str(row.get("company") or "") for row in candidates.payload if isinstance(row, dict)}
+        raw_candidates = final_task.metadata_json["output"]["prospect_candidates"]
+        if fixture_only:
+            assert candidates is not None
+            assert candidates.payload == raw_candidates
+        else:
+            assert candidates is None, "unverified public hits must not materialize as prospect artifacts"
+            assert final_task.metadata_json["expected_output_contract"]["materialization_role"] == "intermediate"
+        assert isinstance(raw_candidates, list)
+        assert len(raw_candidates) == (3 if fixture_only else 10)
+        companies = {str(row.get("company") or "") for row in raw_candidates if isinstance(row, dict)}
         assert "pending" not in {name.casefold() for name in companies}
         assert "companies" not in {name.casefold() for name in companies}
+        assert companies == {name for name, _ in accounts}
+        assert all(
+            row.get("source_scope") == ("local_fixture" if fixture_only else "public_search") for row in raw_candidates
+        )
+        assert all(row.get("real") is False for row in raw_candidates)
+        if not fixture_only:
+            assert all(row.get("identity_status") == "unverified" for row in raw_candidates)
         assert redis_client.llen(f"ajenda:queue:{tenant_id}:processing") == 0
     finally:
         verify.close()

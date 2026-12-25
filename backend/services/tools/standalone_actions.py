@@ -11,9 +11,12 @@ from backend.services.internet import fetch_public_page, search_bundle_as_legacy
 from backend.services.internet.search import DuckDuckGoInstantAnswerProvider
 from backend.services.mission_composition.interpretation.lexical import operational_positive_spans
 from backend.services.mission_composition.service_comparison import (
+    explicit_service_breadth_requested,
+    explicit_service_labels,
     recommend_service_breadth,
     service_comparison_requested,
     strongest_match_requested,
+    verified_service_labels,
 )
 from backend.services.network_egress import NetworkEgressError, get_default_network_egress_authority
 from backend.services.plugins.crm_client import default_crm_client
@@ -206,13 +209,6 @@ def _source_references(*values: Any) -> list[str]:
     return references
 
 
-def _explicit_services(value: Any) -> list[str]:
-    """Preserve explicit service observations; never infer them from generic summaries."""
-    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
-        return []
-    return list(dict.fromkeys(item.strip() for item in value))
-
-
 def _prospect_from_record(record: dict[str, Any], *, source: str, query: str) -> dict[str, Any]:
     raw_data = record.get("data")
     data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else record
@@ -254,7 +250,7 @@ def _prospect_from_record(record: dict[str, Any], *, source: str, query: str) ->
         "domain": domain_str[:160] if domain_str else None,
         "website": website[:500],
         "product_description": product_description,
-        "services": _explicit_services(data.get("services")) if source == "local_fixture" else [],
+        "services": explicit_service_labels(data.get("services")) if source == "local_fixture" else [],
         "research_summary": research_summary,
         "sources": sources,
         "signals": [research_summary[:240]] if research_summary else [],
@@ -1155,9 +1151,7 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
                 "website": item.get("website") or item.get("url"),
                 "summary": str(item.get("research_summary") or "No supported summary available."),
                 "product_description": str(item.get("product_description") or ""),
-                "services": _explicit_services(item.get("services"))
-                if item.get("source") == "local_fixture" and item.get("identity_status") == "verified"
-                else [],
+                "services": verified_service_labels(item),
                 "identity_status": str(item.get("identity_status") or "unverified"),
                 "sources": sources,
             }
@@ -1196,9 +1190,12 @@ def research_synthesize_report(invocation: ToolInvocation, context: ActionRuntim
         and service_comparison_requested(positive)
         and strongest_match_requested(positive)
     ):
-        report["recommendation"] = recommend_service_breadth(rows)
-        if report["recommendation"]["status"] != "conditional":
-            limitations.append("No unique evidence-supported service breadth recommendation.")
+        if explicit_service_breadth_requested(positive):
+            report["recommendation"] = recommend_service_breadth(rows)
+            if report["recommendation"]["status"] != "conditional":
+                limitations.append("No unique evidence-supported service breadth recommendation.")
+        else:
+            limitations.append("Recommendation criterion has not been confirmed.")
     summary = f"Synthesized an evidence-bounded research report from {len(rows)} candidate(s)."
     return ActionResult(
         action=invocation.action,

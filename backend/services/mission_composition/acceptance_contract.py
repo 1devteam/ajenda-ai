@@ -25,6 +25,8 @@ class MissionAcceptanceContract(BaseModel):
     require_bound_drafts: bool = False
     existing_prospect_followup_required: bool = False
     research_report_required: bool = False
+    verified_service_report_required: bool = False
+    service_breadth_recommendation_required: bool = False
     mail_request_summary_required: bool = False
     calendar_conflict_summary_required: bool = False
     joint_commitment_summary_required: bool = False
@@ -60,6 +62,8 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
         and bool({"research_prospects", "qualify_prospects", "enrich_contacts"} & outcomes),
         existing_prospect_followup_required="existing_prospect_followup" in intent.context_requirements,
         research_report_required="synthesize_research_report" in outcomes,
+        verified_service_report_required="verified_service_report" in intent.context_requirements,
+        service_breadth_recommendation_required="verified_service_recommendation" in intent.context_requirements,
         mail_request_summary_required="mail_request_summary" in intent.context_requirements,
         calendar_conflict_summary_required="calendar_conflict_summary" in intent.context_requirements,
         joint_commitment_summary_required="joint_commitment_summary" in intent.context_requirements,
@@ -76,6 +80,9 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
         require_observed_contacts="observe_contacts" in outcomes,
     )
     result = contract.model_dump(mode="json")
+    for key in ("verified_service_report_required", "service_breadth_recommendation_required"):
+        if not result[key]:
+            result.pop(key)
     if not result["joint_commitment_summary_required"]:
         result.pop("joint_commitment_summary_required")
     if not result["existing_prospect_followup_required"]:

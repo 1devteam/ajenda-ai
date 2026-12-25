@@ -128,6 +128,25 @@ def quoted_evidence_values(text: str) -> dict[str, tuple[str, str | None]]:
     return values
 
 
+_EXISTING_FOLLOWUP = re.compile(
+    r"(?:please\s+)?(?:(?:draft|prepare|write)\s+follow[- ]up\s+(?:messages?|emails?|drafts?)"
+    r"|(?:create|prepare|write)\s+draft\s+follow[- ]ups?)"
+    r"\s+for\s+(?:all\s+)?(?:the\s+|my\s+|our\s+)?(?:existing|saved|stored)\s+prospects?(?:\s+only)?",
+    re.I,
+)
+_DRAFT_UNSENT_SUFFIX = re.compile(
+    r"\s*,?\s+leaving\s+(?:(?:the|these|those)\s+)?(?:messages?|emails?|drafts?)\s+unsent$", re.I
+)
+
+
+def _bound_unsent_suffix(clause: str) -> re.Match[str] | None:
+    """Observe a complete unsent-state constraint bound to an explicit stored draft."""
+    match = _DRAFT_UNSENT_SUFFIX.search(clause)
+    if match and _EXISTING_FOLLOWUP.fullmatch(clause[: match.start()].strip(" ,")):
+        return match
+    return None
+
+
 def partition_clause_polarity(text: str, *, quantity_aware: bool = True) -> tuple[list[str], list[str]]:
     """Expose positive and negative clause portions without changing the original.
 
@@ -139,12 +158,76 @@ def partition_clause_polarity(text: str, *, quantity_aware: bool = True) -> tupl
     negative: list[str] = []
     for clause in _CLAUSE_BOUNDARY.split(text):
         negation = (_QUANTITY_AWARE_NEGATION if quantity_aware else _NEGATION).search(clause)
+        if not negation:
+            negation = _bound_unsent_suffix(clause)
         head = clause[: negation.start()] if negation else clause
         if head.strip(" ,"):
             positive.append(head.strip(" ,"))
         if negation:
             negative.append(clause[negation.start() :].strip(" ,"))
     return positive, negative
+
+
+def _nominal_or_gerund_exclusions(clause: str) -> tuple[str, frozenset[str]] | None:
+    """Observe one complete coordinated restriction in its original wording.
+
+    Both consumers use the same operation list. A partial or scoped list is
+    not complete evidence to withdraw an operation globally.
+    """
+    atoms = {
+        "qualify": r"no\s+(?:prospect|lead)\s+qualification",
+        "send": r"no\s+(?:outreach|messages?|emails?|replies)|(?:do\s+not|don['\u2019]?t|never)\s+reply",
+    }
+    span = re.sub(r"^please\s+", "", clause, flags=re.I)
+    unsent = _bound_unsent_suffix(span)
+    if unsent:
+        return unsent.group().strip(" ,"), frozenset({"send"})
+    if re.search(r"\bwithout\s+", span, re.I):
+        match = re.search(r"\bwithout\s+", span, re.I)
+        assert match is not None
+        span = span[match.start() :]
+        operations = _LIST_JOIN.split(span[match.end() - match.start() :])
+        atoms = {
+            "qualify": r"qualifying\s+(?:(?:the|these|those)\s+)?(?:prospects?|leads?|companies|them)",
+            "send": r"sending\s+(?:any\s+)?(?:messages?|emails?|replies)",
+        }
+    else:
+        operations = _LIST_JOIN.split(span)
+        # A trailing separated exclusion can follow a distinct affirmative
+        # operation; don't consume unrelated clauses or literal content.
+        if not all(any(re.fullmatch(p, op, re.I) for p in atoms.values()) for op in operations):
+            endpoint = re.split(r"\s*,\s*(?:and\s+)?", span, flags=re.I)[-1]
+            if endpoint == span:
+                return None
+            span = endpoint
+            operations = _LIST_JOIN.split(span)
+    observed = set()
+    for operation in operations:
+        kinds = [kind for kind, grammar in atoms.items() if re.fullmatch(grammar, operation, re.I)]
+        if len(kinds) != 1:
+            return None
+        observed.add(kinds[0])
+    return span, frozenset(observed)
+
+
+def send_exclusion_observations(text: str) -> tuple[str, ...]:
+    """Observe complete nominal, reply and gerund exclusions, not assertions."""
+    masked = directive_text(text)
+    if conditional_observations(text):
+        return ()
+    start = 0
+    observations = []
+    for left, right, sep in [
+        *((m.start(), m.end(), m.group()) for m in _CLAUSE_BOUNDARY.finditer(masked)),
+        (len(masked), len(masked), ""),
+    ]:
+        span = text[start:left].strip(" ,")
+        if "?" not in sep and span == masked[start:left].strip(" ,"):
+            observed = _nominal_or_gerund_exclusions(span)
+            if observed and "send" in observed[1]:
+                observations.append(observed[0])
+        start = right
+    return tuple(observations)
 
 
 def positive_clause_text(text: str) -> str:
@@ -220,6 +303,18 @@ def qualification_prohibition_observations(
             condition = next(conditions, None)
         conditional = condition is not None and condition[0] < left
         start = right
+        coordinated = _nominal_or_gerund_exclusions(clause)
+        if coordinated and "qualify" in coordinated[1]:
+            if not conditional and "?" not in separator and original == clause:
+                standalone.append(coordinated[0])
+            else:
+                unresolved.append(original)
+            continue
+        # A scoped gerund exclusion with extra material cannot authorize a
+        # global withdrawal. Keep the original span unresolved.
+        if re.search(r"\bwithout\s+qualifying\s+(?:prospects?|leads?|companies|them)\b", clause, re.I):
+            unresolved.append(original)
+            continue
         listed, complete_list = _qualification_list_scope(clause, patterns)
         if not listed and not any(pattern.match(clause) for pattern in patterns):
             continue
@@ -528,7 +623,7 @@ def _company_attribute_filter(dependent: str) -> tuple[str, str] | None:
 def _missing_company_attributes(dependent: str) -> tuple[str, ...]:
     """Recognize a missingness predicate over a coordinated attribute list."""
     match = re.fullmatch(
-        r"(?:identify|check|inspect|report|show|list)\s+(?:(?:which\s+(?:are|have)|their)\s+)?"
+        r"(?:identify|find|check|inspect|report|show|list)\s+(?:(?:which\s+(?:are|have)|their)\s+)?"
         r"missing\s+(?P<fields>.+)",
         dependent.strip(),
         re.I,
@@ -573,6 +668,49 @@ def _company_contact_reference(dependent: str) -> bool:
     )
 
 
+_BOUNDED_CRM_COMPANY = r"(?P<count>\w+)\s+(?:existing\s+)?(?:hubspot(?:\s+crm)?|crm)\s+(?P<noun>company|companies)"
+
+
+def _bounded_company_quantity(match: re.Match[str]) -> int | None:
+    token = match["count"].casefold()
+    quantity = int(token) if token.isascii() and token.isdigit() and len(token) <= 2 else CARDINAL_WORDS.get(token)
+    if quantity is None or not 1 <= quantity <= 50:
+        return None
+    if quantity != 1 and match["noun"].casefold() == "company":
+        return None
+    return quantity
+
+
+def _result_first_company_observation(text: str) -> CrmCollectionObservation | None:
+    """Bind an explicit missing-attribute result to the same bounded stored collection."""
+    if quoted_spans(text) or conditional_observations(text) or "?" in directive_text(text):
+        return None
+    spans = operational_positive_spans(text)
+    if len(spans) != 1:
+        return None
+    span = spans[0]
+    match = re.fullmatch(
+        rf"(?:please\s+)?(?P<result>(?:identify|find|check|inspect|report|show|list)\s+missing\s+.+?)"
+        rf"\s+(?:for|among|in|from)\s+{_BOUNDED_CRM_COMPANY}",
+        span.strip(),
+        re.I,
+    )
+    if not match:
+        return None
+    quantity = _bounded_company_quantity(match)
+    fields = _missing_company_attributes(match["result"])
+    if quantity is None or not fields:
+        return None
+    return CrmCollectionObservation(
+        "hubspot",
+        "company",
+        "bounded",
+        span,
+        relations=(CrmCollectionRelation("missing", match["result"], fields),),
+        requested_quantity=quantity,
+    )
+
+
 def crm_collection_observation(text: str) -> CrmCollectionObservation | None:
     """Compose supported dependent relationships over one explicit collection.
 
@@ -580,6 +718,9 @@ def crm_collection_observation(text: str) -> CrmCollectionObservation | None:
     retained. The collection identity is shared; the attribute list and
     reference relationship do not become independent provider operations.
     """
+    result_first = _result_first_company_observation(text)
+    if result_first is not None:
+        return result_first
     if not text.rstrip().endswith("?"):
         view = text.strip().rstrip(".!")
         quotations = quoted_spans(view)
@@ -654,16 +795,13 @@ def _unfiltered_company_observation(text: str) -> CrmCollectionObservation | Non
     observed = []
     for span in operational_positive_spans(text):
         bounded = re.fullmatch(
-            r"(?:read|review|inspect|check|list|retrieve)\s+(\w+)\s+(?:existing\s+)?(?:hubspot(?:\s+crm)?|crm)\s+companies",
+            rf"(?:read|review|inspect|check|list|retrieve)\s+{_BOUNDED_CRM_COMPANY}",
             span.strip(),
             re.I,
         )
         if bounded:
-            token = bounded[1].casefold()
-            quantity = (
-                int(token) if token.isascii() and token.isdigit() and len(token) <= 2 else CARDINAL_WORDS.get(token)
-            )
-            if quantity is not None and 1 <= quantity <= 50:
+            quantity = _bounded_company_quantity(bounded)
+            if quantity is not None:
                 observed.append(
                     CrmCollectionObservation("hubspot", "company", "bounded", span, requested_quantity=quantity)
                 )
@@ -800,10 +938,11 @@ _READ_SOURCE_DOMAINS = (
     ("salesforce", _SALESFORCE),
 )
 _READ_OPERATION = re.compile(
-    r"\b(?:read|review|inspect|check|list|show|query|retrieve|fetch|summari[sz]e|compare|search|look\s+up)\b", re.I
+    r"\b(?:read|review|inspect|check|list|show|query|retrieve|fetch|summari[sz]e|compare|search|look\s+(?:up|at))\b",
+    re.I,
 )
 _OPERATION_JOIN = re.compile(
-    r"\s+and\s+(?=(?:separately\s+)?(?:read|review|inspect|check|list|show|query|retrieve|fetch|summari[sz]e|compare|search|look\s+up)\b)",
+    r"\s+and\s+(?=(?:separately\s+)?(?:read|review|inspect|check|list|show|query|retrieve|fetch|summari[sz]e|compare|search|look\s+(?:up|at))\b)",
     re.I,
 )
 _REFERENCE_DIRECTIVE = re.compile(
@@ -916,9 +1055,9 @@ def _direct_learned_read(
 
 _JOINT_MAIL_OPERAND = r"(?:(?:my|our|the)\s+)?(?:unread\s+)?(?:emails?|gmail|inbox)"
 _JOINT_CALENDAR_OPERAND = r"(?:(?:my|our|the)\s+)?(?:upcoming\s+)?(?:calendar(?:\s+events?)?|agenda)"
-_JOINT_COMMITMENT_RESULT = r"(?:identify|list|summari[sz]e|report|detect)\s+(?:(?:the|any)\s+)?(?:unresolved|outstanding|pending|open)\s+commitments?"
+_JOINT_COMMITMENT_RESULT = r"(?:identify|find|list|summari[sz]e|report|detect)\s+(?:(?:the|any)\s+)?(?:unresolved|outstanding|pending|open)\s+commitments?"
 _JOINT_SOURCE_READ = re.compile(
-    rf"^(?:please\s+)?(?P<verb>read|review|inspect|check)\s+(?:both\s+)?"
+    rf"^(?:please\s+)?(?P<verb>read|review|inspect|check|use(?=\s+both\s+))\s+(?:both\s+)?"
     rf"(?:(?P<mail>{_JOINT_MAIL_OPERAND})\s+and\s+(?P<cal>{_JOINT_CALENDAR_OPERAND})|"
     rf"(?P<cal_first>{_JOINT_CALENDAR_OPERAND})\s+and\s+(?P<mail_second>{_JOINT_MAIL_OPERAND}))"
     rf"(?:\s+together)?(?:\s+(?:to|and)\s+{_JOINT_COMMITMENT_RESULT})?$",
@@ -926,12 +1065,23 @@ _JOINT_SOURCE_READ = re.compile(
 )
 
 
+_JOINT_RESULT_FIRST = re.compile(
+    rf"^(?:please\s+)?{_JOINT_COMMITMENT_RESULT}\s+by\s+(?P<verb>reading|reviewing|inspecting|checking)\s+(?:both\s+)?"
+    rf"(?:(?P<mail>{_JOINT_MAIL_OPERAND})\s+(?:together\s+with|and)\s+(?P<cal>{_JOINT_CALENDAR_OPERAND})|"
+    rf"(?P<cal_first>{_JOINT_CALENDAR_OPERAND})\s+(?:together\s+with|and)\s+(?P<mail_second>{_JOINT_MAIL_OPERAND}))"
+    rf"(?:\s+together)?$",
+    re.I,
+)
+
+
 def joint_mail_calendar_read(text: str) -> tuple[SourceReadObservation, ...]:
     """Recognize a coordinated affirmative read with exactly two named operands."""
-    match = _JOINT_SOURCE_READ.fullmatch(text.strip(" .!?"))
+    match = _JOINT_SOURCE_READ.fullmatch(text.strip(" .!?")) or _JOINT_RESULT_FIRST.fullmatch(text.strip(" .!?"))
     if not match:
         return ()
     verb = match.group("verb").lower()
+    if verb == "use" and not re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", text.strip(" .!?"), re.I):
+        return ()
     return (
         SourceReadObservation("mail", verb, match.group("mail") or match.group("mail_second")),
         SourceReadObservation("calendar", verb, match.group("cal") or match.group("cal_first")),
@@ -951,7 +1101,8 @@ def joint_commitment_requested(text: str) -> bool:
     if len(reads) != 1:
         return False
     return bool(
-        re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", reads[0], re.I)
+        _JOINT_RESULT_FIRST.fullmatch(reads[0].strip(" .!?"))
+        or re.search(rf"(?:to|and)\s+{_JOINT_COMMITMENT_RESULT}$", reads[0], re.I)
         or any(joint_commitment_summary_clause(span) for span in spans)
     )
 
@@ -1001,6 +1152,9 @@ def source_read_observations(
                 span,
                 re.I,
             )
+            if domains[0] == "calendar" and calendar_conflict_summary_clause(span) and not verb:
+                observations.append(SourceReadObservation("calendar", "inspect", span))
+                continue
             if verb or question:
                 observations.append(
                     SourceReadObservation(domains[0], verb.group().lower() if verb else "question", span)
@@ -1035,35 +1189,140 @@ def contact_destination_requested(text: str) -> bool:
 
 def mail_request_summary_clause(text: str) -> bool:
     """An explicit request-analysis deliverable, distinct from merely reading mail."""
-    return bool(
+    return any(
         re.fullmatch(
-            r"(?:please\s+)?(?:summari[sz]e|identify|list|extract)\s+(?:the\s+)?(?:outstanding|pending|unresolved|open)\s+(?:requests?|action\s+items?)",
-            text.strip(" .!?"),
+            r"(?:please\s+)?(?:summari[sz]e|identify|list|extract)\s+(?:the\s+)?(?:outstanding|pending|unresolved|open)\s+(?:requests?|action\s+items?)"
+            r"(?:\s+from\s+(?:(?:my|our|the)\s+)?unread\s+(?:emails?|messages?|mail))?",
+            span.strip(" .!?"),
             re.I,
         )
+        for span in operational_positive_spans(text)
     )
+
+
+@dataclass(frozen=True, slots=True)
+class VerifiedMarketReportObservation:
+    span: str
+    quantity: int
+    quantity_token: str
+    industry: str
+    location: str
+
+
+_MARKET_REPORT_HEAD = r"(?i:(?:please\s+)?(?:i\s+(?:need|want)|give me|provide|produce|create|return)\s+(?:a\s+)?verified\s+report\s+(?:for|on|about)\s+)"
+_MARKET_REPORT_COUNT = r"(?P<count>[A-Za-z]+|[1-9]\d?)\s+"
+_MARKET_REPORT_LOCATION = r"(?P<location>[A-Z][a-z]+(?:[ .-][A-Z][a-z]+){0,3})"
+_MARKET_REPORT_INDUSTRY = r"(?P<industry>[a-z][a-z-]*(?:\s+[a-z][a-z-]*){0,3})"
+_MARKET_REPORT_FIELDS = (
+    r"(?i:\s*,?\s+(?:including|with)\s+(?:their\s+)?(?:websites?\s+and\s+services|services\s+and\s+websites?))"
+)
+_MARKET_REPORT_SCOPE = (
+    re.compile(
+        _MARKET_REPORT_HEAD
+        + _MARKET_REPORT_COUNT
+        + _MARKET_REPORT_LOCATION
+        + r"\s+"
+        + _MARKET_REPORT_INDUSTRY
+        + r"(?i:\s+companies)"
+        + _MARKET_REPORT_FIELDS
+    ),
+    re.compile(
+        _MARKET_REPORT_HEAD
+        + _MARKET_REPORT_COUNT
+        + _MARKET_REPORT_INDUSTRY
+        + r"(?i:\s+companies\s+in\s+)"
+        + _MARKET_REPORT_LOCATION
+        + _MARKET_REPORT_FIELDS
+    ),
+)
+
+
+def verified_market_report_observation(text: str) -> VerifiedMarketReportObservation | None:
+    """Bound a verified report result to a quantified, named market and known fields.
+
+    Proper-case place prefix plus a lowercase industry phrase supports the
+    pre-nominal market form; lowercased or ambiguous unpartitioned phrases
+    are not silently divided into a location and industry. No fixture or
+    provider data decides the requested market.
+    """
+    if quoted_spans(text) or conditional_observations(text) or "?" in directive_text(text):
+        return None
+    spans = operational_positive_spans(text)
+    if len(spans) != 1:
+        return None
+    span = spans[0].strip()
+    match = next((m for grammar in _MARKET_REPORT_SCOPE if (m := grammar.fullmatch(span))), None)
+    if match is None:
+        return None
+    token = match["count"]
+    quantity = int(token) if token.isdigit() else CARDINAL_WORDS.get(token.casefold())
+    if quantity is None or not 1 <= quantity <= 20:
+        return None
+    # Explicit stored sources and operation/constraint vocabulary cannot be
+    # treated as industry words by the positional grammar.
+    if re.search(
+        r"\b(?:crm|hubspot|existing|stored|saved|internal|public|only|from|in|for|and|or|not|find|send|write|report)\b",
+        match["industry"],
+        re.I,
+    ):
+        return None
+    return VerifiedMarketReportObservation(span, quantity, token, match["industry"], match["location"])
 
 
 def existing_prospect_followup_clause(text: str) -> bool:
     """An affirmative draft operation over stored prospects, not discovery."""
-    return bool(
-        re.fullmatch(
-            r"(?:please\s+)?(?:draft|prepare|write)\s+follow[- ]up\s+(?:messages?|emails?|drafts?)\s+for\s+(?:all\s+)?(?:the\s+|my\s+|our\s+)?(?:existing|saved|stored)\s+prospects?",
-            text.strip(" .!?"),
-            re.I,
-        )
-    )
+    return bool(_EXISTING_FOLLOWUP.fullmatch(text.strip(" .!?")))
 
 
 def calendar_conflict_summary_clause(text: str) -> bool:
-    """Recognize the result relation, not a calendar mutation or booking."""
-    return bool(
+    """Recognize a conflict result alone or bound directly to a calendar source."""
+    return any(
         re.fullmatch(
-            r"(?:please\s+)?(?:identify|detect|find|list|report|check\s+for|summari[sz]e)\s+(?:any\s+|the\s+)?(?:scheduling\s+conflicts?|calendar\s+conflicts?|overlapping\s+(?:events?|appointments?|meetings?)|double[- ]bookings?)",
-            text.strip(" .!?"),
+            r"(?:please\s+)?(?:identify|detect|find|list|report|check\s+for|summari[sz]e)\s+(?:any\s+|the\s+)?(?:scheduling\s+conflicts?|calendar\s+conflicts?|overlapping\s+(?:events?|appointments?|meetings?)|double[- ]bookings?)"
+            r"(?:\s+(?:in|among|from)\s+(?:(?:my|our|the)\s+)?(?:upcoming\s+)?calendar(?:\s+events?)?)?",
+            span.strip(" .!?"),
+            re.I,
+        )
+        for span in operational_positive_spans(text)
+    )
+
+
+def calendar_write_exclusion_observations(text: str) -> tuple[str, ...]:
+    """Preserve complete calendar-specific exclusions as source evidence."""
+    if conditional_observations(text) or quoted_spans(text) or "?" in directive_text(text):
+        return ()
+    _, negative = partition_clause_polarity(directive_text(text))
+    return tuple(
+        span
+        for span in negative
+        if re.fullmatch(
+            r"(?:without\s+(?:changing|modifying|editing)|(?:do not|don't|never)\s+(?:change|modify|edit|update))"
+            r"\s+(?:(?:my|our|the)\s+)?calendar(?:\s+events?)?",
+            span.strip(" .!"),
             re.I,
         )
     )
+
+
+def calendar_rolling_days(text: str) -> int | None:
+    """Bound a concrete rolling day interval to its affirmative calendar read."""
+    if conditional_observations(text) or quoted_spans(text):
+        return None
+    observed = []
+    for row in source_read_observations(text):
+        if row.source != "calendar":
+            continue
+        match = re.fullmatch(
+            r"(?:please\s+)?(?:read|review|inspect|check|look at)\s+(?:(?:my|our|the)\s+)?calendar(?:\s+events?)?"
+            r"\s+(?:over|for|during|in)\s+(?:the\s+)?next\s+(?P<days>[1-9]\d?)\s+days?"
+            r"(?:\s+and\s+(?:identify|detect|find|list|report|check for|summari[sz]e)\s+"
+            r"(?:any\s+|the\s+)?(?:scheduling\s+conflicts?|calendar\s+conflicts?|overlapping\s+(?:events?|appointments?|meetings?)|double[- ]bookings?))?",
+            row.span.strip(" .!?"),
+            re.I,
+        )
+        if match:
+            observed.append(int(match["days"]))
+    return observed[0] if len(observed) == 1 and 1 <= observed[0] <= 30 else None
 
 
 @dataclass(frozen=True, slots=True)

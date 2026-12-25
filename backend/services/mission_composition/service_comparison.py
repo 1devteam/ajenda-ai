@@ -3,27 +3,58 @@
 import re
 from typing import Any
 
+_SERVICE_COMPARISON = re.compile(r"(?:please\s+)?compare\s+(?:their|the)\s+(?:verified\s+)?services[.!?]?", re.I)
+_RECOMMENDATION = re.compile(
+    r"(?:please\s+)?recommend\s+the\s+strongest\s+match"
+    r"(?:\s+(?:by|using|based\s+on)\s+(?P<criterion>breadth\s+of\s+verified\s+services))?[.!?]?",
+    re.I,
+)
+
 
 def comparison_clause(text: str) -> bool:
-    return bool(re.fullmatch(r"(?:please\s+)?compare\s+(?:their|the)\s+services[.!?]?", text.strip(), re.I))
+    return bool(_SERVICE_COMPARISON.fullmatch(text.strip()))
 
 
 def recommendation_clause(text: str) -> bool:
-    return bool(
-        re.fullmatch(
-            r"(?:please\s+)?recommend\s+the\s+strongest\s+match(?:\s+by\s+breadth\s+of\s+verified\s+services)?[.!?]?",
-            text.strip(),
+    return bool(_RECOMMENDATION.fullmatch(text.strip()))
+
+
+def _comparison_parts(positive: str) -> list[str]:
+    return re.split(r"[,;.]|\band\b", positive, flags=re.I)
+
+
+def service_comparison_requested(positive: str) -> bool:
+    return any(comparison_clause(part) for part in _comparison_parts(positive))
+
+
+def strongest_match_requested(positive: str) -> bool:
+    return any(recommendation_clause(part) for part in _comparison_parts(positive))
+
+
+def requested_service_report(positive: str) -> bool:
+    """Recognize an explicit service result or an affirmative service comparison."""
+    return service_comparison_requested(positive) or bool(
+        re.search(
+            r"\b(?:verify|including|with)\s+(?:(?:their|the)\s+)?"
+            r"(?:websites?\s+and\s+services|services\s+and\s+websites?)\b",
+            positive,
             re.I,
         )
     )
 
 
-def service_comparison_requested(positive: str) -> bool:
-    return any(comparison_clause(part) for part in re.split(r"[,;.]|\band\b", positive, flags=re.I))
+def explicit_service_labels(value: Any) -> list[str]:
+    """Preserve observed service labels; never infer labels from summaries."""
+    if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+        return []
+    return list(dict.fromkeys(item.strip() for item in value))
 
 
-def strongest_match_requested(positive: str) -> bool:
-    return any(recommendation_clause(part) for part in re.split(r"[,;.]|\band\b", positive, flags=re.I))
+def verified_service_labels(row: dict[str, Any]) -> list[str]:
+    """The present verifier has attributed service labels only in fixture evidence."""
+    if row.get("source") != "local_fixture" or row.get("identity_status") != "verified":
+        return []
+    return explicit_service_labels(row.get("services"))
 
 
 def recommend_service_breadth(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -56,12 +87,7 @@ def recommend_service_breadth(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def explicit_service_breadth_requested(positive: str) -> bool:
     """Recognize only an affirmative, explicitly scoped recommendation criterion."""
     return any(
-        bool(
-            re.fullmatch(
-                r"(?:please\s+)?recommend\s+the\s+strongest\s+match\s+by\s+breadth\s+of\s+verified\s+services[.!?]?",
-                part.strip(),
-                re.I,
-            )
-        )
-        for part in re.split(r"[,;.]|\band\b", positive, flags=re.I)
+        match is not None and match["criterion"] is not None
+        for part in _comparison_parts(positive)
+        for match in [_RECOMMENDATION.fullmatch(part.strip())]
     )

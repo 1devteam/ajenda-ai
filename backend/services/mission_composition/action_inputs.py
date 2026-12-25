@@ -10,6 +10,7 @@ from typing import Any
 from backend.services.ajenda_demo_fixtures import local_fixture_scope_keys
 from backend.services.mission_composition.contracts import MissionIntent, is_ranking_only_instruction
 from backend.services.mission_composition.interpretation.lexical import (
+    calendar_rolling_days,
     positive_clause_text,
     valid_company_attribute_fields,
     valid_company_attribute_filter,
@@ -1313,12 +1314,17 @@ def build_action_input(
                 # Explicit default review horizon for "upcoming". Other dates
                 # are not silently widened. UTC minute precision stabilizes the
                 # planned time window; downstream reads use the pinned bounds.
-                if (
-                    not report_uses_joint_commitments(intent) and not re.search(r"\bupcoming\b", text, re.I)
-                ) or re.search(r"\b(?:today|tomorrow|next|last|past|until|through|after|before)\b|\d", text, re.I):
-                    raise ValueError("Set an explicit calendar review date or request upcoming events")
+                rolling_days = calendar_rolling_days(text)
+                if rolling_days is None:
+                    if (
+                        not report_uses_joint_commitments(intent) and not re.search(r"\bupcoming\b", text, re.I)
+                    ) or re.search(r"\b(?:today|tomorrow|next|last|past|until|through|after|before)\b|\d", text, re.I):
+                        raise ValueError("Set an explicit calendar review date or request upcoming events")
+                    rolling_days = 7
                 now = datetime.now(UTC).replace(second=0, microsecond=0)
-                start, end = (value.isoformat().replace("+00:00", "Z") for value in (now, now + timedelta(days=7)))
+                start, end = (
+                    value.isoformat().replace("+00:00", "Z") for value in (now, now + timedelta(days=rolling_days))
+                )
             payload.update({"require_complete": True, "limit": 50})
         if start:
             payload["start"] = start

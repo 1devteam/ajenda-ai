@@ -311,6 +311,72 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any]) -
         identities = {key for item in verified if (key := _reported_identity(item)) is not None}
         if not any(_aligned_report(report, identities, candidate_min) for report in reports):
             reasons.append(f"required a research_report matching at least {candidate_min} distinct verified identities")
+    if contract.get("verified_service_report_required") or contract.get("service_breadth_recommendation_required"):
+        from backend.services.mission_composition.service_comparison import (
+            recommend_service_breadth,
+            verified_service_labels,
+        )
+
+        source_rows = []
+        service_reports = []
+        for task in tasks:
+            metadata = getattr(task, "metadata_json", None)
+            if getattr(task, "status", None) != "completed" or not isinstance(metadata, dict):
+                continue
+            invocation = metadata.get("tool_invocation")
+            result = metadata.get("handler_result")
+            out = result.get("output") if isinstance(result, dict) else None
+            if not isinstance(invocation, dict) or not isinstance(out, dict):
+                continue
+            if invocation.get("action") == "research.verify_public_candidates":
+                source_rows.append(out.get("verified_prospect_candidates"))
+            if invocation.get("action") == "research.synthesize_report":
+                service_reports.append(out.get("research_report"))
+        # Require the actual completed verifier and synthesis outputs, not
+        # discovery fields or a report that invents labels.
+        aligned_services = False
+        if (
+            len(source_rows) == 1
+            and isinstance(source_rows[0], list)
+            and source_rows[0]
+            and len(service_reports) == 1
+            and isinstance(service_reports[0], dict)
+        ):
+            expected: dict[tuple[str, str], list[str]] = {}
+            for row in source_rows[0]:
+                service_identity = _reported_identity(row)
+                if service_identity is None or not service_identity[1] or service_identity in expected:
+                    expected = {}
+                    break
+                labels = verified_service_labels(row)
+                if not labels:
+                    expected = {}
+                    break
+                expected[service_identity] = labels
+            report = service_reports[0]
+            rows = report.get("comparison")
+            aligned_services = bool(
+                expected
+                and len(expected) >= candidate_min
+                and isinstance(rows, list)
+                and _aligned_report(report, set(expected), len(expected))
+                and all(
+                    isinstance(row, dict)
+                    and (report_identity := _reported_identity(row)) is not None
+                    and row.get("services") == expected.get(report_identity)
+                    for row in rows
+                )
+            )
+            if aligned_services and isinstance(rows, list) and contract.get("service_breadth_recommendation_required"):
+                recommendation = recommend_service_breadth(rows)
+                if recommendation["status"] != "conditional" or report.get("recommendation") != recommendation:
+                    reasons.append(
+                        "required a unique recommendation aligned to the confirmed service breadth criterion"
+                    )
+        if not aligned_services:
+            reasons.append(
+                "required a verified report with attributable website and service observations for every verified identity"
+            )
     if any(
         contract.get(key)
         for key in (
