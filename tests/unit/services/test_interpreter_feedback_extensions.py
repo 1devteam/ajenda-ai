@@ -445,22 +445,23 @@ def test_new_trace_reason_strings_are_not_clarification_markers():
     )
 
 
-def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
+def test_explicit_v14_intent_remains_readable_and_new_results_are_v50():
     original = context().intent.model_dump(mode="json")
     original["interpreter_version"] = "14"
     assert MissionIntent.model_validate(original).interpreter_version == "14"
-    assert core.interpret_instruction(TEXT).interpreter_version == "44"
+    assert core.interpret_instruction(TEXT).interpreter_version == "50"
 
 
 @pytest.mark.parametrize(
     ("instruction", "expected_digest"),
     [
         # Local-fixture verification now carries its resolver-backed internal-read envelope.
-        ("Find three roofing companies in Austin.", "f9cf1df3a2d4366887ffcd882e3a1eb9b02392ba00c7421980f5ba996c5bf962"),
+        ("Find three roofing companies in Austin.", "5e47c0001e1d3132a074d8d732c3dd1fc55ad285a68c89e07b6f44004a230fcf"),
         (
             "Assess lead quality for roofing companies in Austin.",
-            # Assignment dependency now agrees with the compiler's identity verification edge.
-            "08c95bd8599c8b47656802f9a1b1faab6fc92611d60f2649a7276dfce6b5a5d3",
+            # The independent identity verifier owns the prospect set; the
+            # observer supplies contacts, not a second competing prospect list.
+            "614c1a21c0a2177bb864f36cfb8c16f93e93d2bc88980b2ce311cd187f92f715",
         ),
         (
             "Review the lead quality glossary in the approved business profile.",
@@ -469,7 +470,7 @@ def test_explicit_v14_intent_remains_readable_and_new_results_are_v44():
         (
             "Do not assess lead quality. Research roofing companies in Austin.",
             # Explicit negation now appears in the structured forbidden actions.
-            "b290732f610d1ebee964b210611a43f87b008d970efabf8cecd4ab45d5651e29",
+            "7c5efe44b1d4a5b0f490e4b7d0d4d78abf51f2adf8cfbaa7d3da1fe4ac35988a",
         ),
     ],
 )
@@ -498,6 +499,17 @@ def test_default_composition_consumers_preserve_pinned_behavior(instruction: str
             "task_graph_preview",
         )
     }
+    if instruction.startswith("Assess lead quality"):
+        step = next(step for step in projection["planned_steps"] if step["action_name"] == "sales.qualify")
+        bindings = step["input_bindings"]
+        assert [
+            (item["from_step"], item["output_path"]) for item in bindings if item["input_path"] == "$.input.prospects"
+        ] == [("ability-research-verify_public_candidates", "$.verified_prospect_candidates")]
+        assert any(
+            item["from_step"] == "ability-research-observe_contacts"
+            and item["input_path"] == "$.input.context.observed_contacts"
+            for item in bindings
+        )
     assert hashlib.sha256(json.dumps(projection, sort_keys=True).encode()).hexdigest() == expected_digest
 
 
@@ -739,9 +751,9 @@ def test_composition_and_snapshot_roundtrip_preserve_actual_version_attribution(
     text = "Find three roofing companies in Austin."
     tenant_id = "cb01-attribution-test"
     record = MissionCompositionService(db=None).compose(tenant_id=tenant_id, instruction=text)
-    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "44"
+    assert record.intent.interpreter_version == record.composition_provenance.interpreter_version == "50"
     assert record.intent.interpretation_evidence
-    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"44"}
+    assert {item.interpreter_version for item in record.intent.interpretation_evidence} == {"50"}
     assert get_proposal(tenant_id=tenant_id, proposal_id=record.proposal_id) == record
 
     historical = record.model_dump(mode="json")

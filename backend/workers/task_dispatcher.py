@@ -184,6 +184,19 @@ class TaskDispatcher:
             self._fail(lease_id=lease_id, reason="task not found at dispatch time")
             return
 
+        if task.metadata_json.get("cancel_requested"):
+            session = self._open_tenant_session()
+            try:
+                WorkerRuntimeService(session, self.queue).stop_before_handler(
+                    tenant_id=self.tenant_id, worker_id=self.worker_id, lease_id=lease_id, task_id=task_id
+                )
+            except Exception:
+                session.rollback()
+                logger.exception("stop_before_handler_failed", extra={"task_id": str(task_id)})
+            finally:
+                session.close()
+            return
+
         try:
             task_type = _task_type_for_task(task)
         except ValueError as exc:

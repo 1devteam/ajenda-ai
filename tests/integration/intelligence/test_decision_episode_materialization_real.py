@@ -87,7 +87,7 @@ def test_materialization_uses_real_runtime_artifacts_and_rejects_declarative_for
     assert first.evidence[0].side_effect_class == SideEffectClass.INTERNAL_READ
     assert f"evidence:{episode.supporting_evidence_id}" in first.records_inspected
     assert f"execution_task:{episode.recommendation_task_id}" in first.records_inspected
-    assert _row_counts(factory, tenant_a) == before == (1, 5, 5)
+    assert _row_counts(factory, tenant_a) == before == (1, 6, 6)
 
     with pytest.raises(ValueError, match="recommendation artifact is inaccessible"):
         registry.invoke(

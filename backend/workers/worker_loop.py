@@ -124,12 +124,14 @@ class WorkerLoop:
                 lease_id=lease_id,
                 worker_id=self.worker_id,
             )
-            runtime.start_execution(
+            result = runtime.start_execution(
                 tenant_id=tenant_id,
                 lease_id=lease_id,
                 worker_id=self.worker_id,
             )
             started = True
+            if result is not None and result.status != "running":
+                return None
             session.commit()
             logger.info(
                 "task_claimed",

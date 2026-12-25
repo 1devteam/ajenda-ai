@@ -171,6 +171,7 @@ class ToolRuntimeAuthority:
         # policy fingerprint and unexpired human authorization.
         if manifest_requires_human_approval(
             manifest,
+            invocation=invocation if task.metadata_json.get("credential_reference") is None else None,
             effective_side_effect_class=effective_side_effect_class,
         ) and not ability_authorized(
             task.metadata_json,

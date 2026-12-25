@@ -454,7 +454,7 @@ def _is_repeated_character_spam(text: str) -> bool:
     return False
 
 
-def _has_scope_signal(text: str) -> bool:
+def _has_scope_signal(text: str, *, learned_terms: tuple[tuple[str, str, str], ...] = ()) -> bool:
     lowered = text.lower()
     # A concrete HTTPS URL is the complete scope for a governed web-page
     # observation.  It must satisfy intake quality without being forced into
@@ -463,6 +463,28 @@ def _has_scope_signal(text: str) -> bool:
         return True
     if any(char.isdigit() for char in text):
         return True
+    # Calendar review has a concrete temporal source scope in "upcoming".
+    # Reuse affirmative source observation; mentioning calendar as a concept
+    # is not sufficient and this quality signal does not authorize execution.
+    if re.search(r"\bupcoming\b", lowered):
+        from backend.services.mission_composition.interpretation.lexical import source_read_observations
+
+        if any(
+            row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
+            for row in source_read_observations(text, learned_terms=learned_terms)
+        ):
+            return True
+    # A joint commitment review names two concrete source operands and a
+    # specific result. Reuse the same lexical relation as composition.
+    from backend.services.mission_composition.interpretation.lexical import joint_commitment_requested
+
+    if joint_commitment_requested(text, learned_terms=learned_terms):
+        return True
+    if learned_terms:
+        from backend.services.mission_composition.interpretation.lexical import source_read_observations
+
+        if any(row.canonical_span is not None for row in source_read_observations(text, learned_terms=learned_terms)):
+            return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)
 
 
@@ -480,6 +502,23 @@ def _is_vague_free_text(text: str) -> bool:
     return len(_content_words(text)) < 3
 
 
+def _has_complete_collection_objective(text: str) -> bool:
+    """A fully grounded collection operation carries meaning beyond word count.
+
+    Reuse the existing lexical observation, rather than inventing a second
+    grammar inside intake. Only a whole-objective match can substitute for
+    the length heuristic: an observed subclause cannot excuse other text.
+    The lazy import avoids an intake/composition package initialization cycle.
+    """
+
+    from backend.services.mission_composition.interpretation.lexical import crm_collection_observation
+
+    observation = crm_collection_observation(text)
+    return observation is not None and (
+        _normalize_text(observation.span).casefold() == _normalize_text(text).rstrip(".!").strip().casefold()
+    )
+
+
 def validate_mission_intake_prompt(
     *,
     objective: str,
@@ -489,6 +528,7 @@ def validate_mission_intake_prompt(
     allowed_actions: list[str] | None = None,
     operator_notes: str | None = None,
     allow_legacy_v1: bool = False,
+    learned_source_terms: tuple[tuple[str, str, str], ...] = (),
 ) -> None:
     """Fail closed when mission prompt text is too vague to plan or measure."""
 
@@ -496,7 +536,21 @@ def validate_mission_intake_prompt(
         return
 
     violations: list[MissionIntakeQualityViolation] = []
-    normalized_objective = _normalize_text(objective)
+    from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
+
+    # Quality reads the same canonical source as the interpreter. Typed criteria,
+    # constraints and allowed actions remain the original caller-owned values.
+    normalized_objective = normalize_interpretation_source(objective).normalized
+
+    # Do not ask the interpreter to establish a semantic exception unless a
+    # length heuristic would otherwise reject the objective.
+    short = len(normalized_objective) < _OBJECTIVE_MIN_CHARS
+    few_words = len(_content_words(normalized_objective)) < _OBJECTIVE_MIN_CONTENT_WORDS
+    complete_collection = (
+        (short or few_words)
+        and not _is_placeholder_objective(normalized_objective)
+        and _has_complete_collection_objective(normalized_objective)
+    )
 
     if _is_placeholder_objective(normalized_objective):
         violations.append(
@@ -506,7 +560,7 @@ def validate_mission_intake_prompt(
                 reason="Objective reads like a placeholder or test prompt, not a concrete executable objective.",
             )
         )
-    elif len(normalized_objective) < _OBJECTIVE_MIN_CHARS:
+    elif short and not complete_collection:
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",
@@ -524,7 +578,7 @@ def validate_mission_intake_prompt(
                 reason="Objective must state what should be accomplished, not only ask an open question.",
             )
         )
-    elif len(_content_words(normalized_objective)) < _OBJECTIVE_MIN_CONTENT_WORDS:
+    elif few_words and not complete_collection:
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",
@@ -540,7 +594,7 @@ def validate_mission_intake_prompt(
                 reason="Objective looks like keyboard noise or filler characters, not a concrete executable objective.",
             )
         )
-    elif not _has_scope_signal(normalized_objective):
+    elif not _has_scope_signal(normalized_objective, learned_terms=learned_source_terms):
         violations.append(
             MissionIntakeQualityViolation(
                 field="objective",

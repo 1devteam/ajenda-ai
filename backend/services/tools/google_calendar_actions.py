@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, date, datetime, time
 from typing import Any
 from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -34,6 +36,7 @@ class GoogleCalendarEventsReadInput(BaseModel):
     start: str | None = Field(default=None, max_length=80)
     end: str | None = Field(default=None, max_length=80)
     limit: int = Field(default=10, ge=1, le=50)
+    require_complete: bool = False
 
 
 def _credential_secret(material: RuntimeCredentialMaterial | dict[str, Any] | None) -> str | None:
@@ -96,6 +99,112 @@ def _simulated_events() -> list[dict[str, Any]]:
     ]
 
 
+def _utc_timestamp(value: object) -> datetime:
+    """A provider window/instant must be explicitly offset-aware."""
+    if not isinstance(value, str) or "T" not in value:
+        raise ValueError("Calendar instant missing date and time")
+    instant = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        raise ValueError("Calendar instant missing UTC offset")
+    return instant.astimezone(UTC)
+
+
+def _event_endpoint(value: dict[str, Any], zone: ZoneInfo) -> datetime:
+    if not isinstance(value, dict) or ("dateTime" in value) == ("date" in value):
+        raise ValueError("Calendar endpoint must have exactly one date or dateTime")
+    if "dateTime" in value:
+        return _utc_timestamp(value["dateTime"])
+    day = date.fromisoformat(value["date"])
+    if day.isoformat() != value["date"]:
+        raise ValueError("Invalid calendar all-day date")
+    # All-day end is exclusive, in the source calendar's time zone.
+    return datetime.combine(day, time.min, tzinfo=zone).astimezone(UTC)
+
+
+def calendar_conflict_observation(
+    observation: dict[str, Any],
+) -> tuple[list[tuple[str, datetime, datetime, str, str]], list[dict[str, str]]]:
+    """Validate the scoped collection and project busy half-open intervals."""
+    if (
+        not isinstance(observation, dict)
+        or observation.get("source") != "google_calendar_api"
+        or observation.get("real") is not True
+        or observation.get("complete") is not True
+        or not isinstance(observation.get("calendar_id"), str)
+        or not isinstance(observation.get("events"), list)
+        or type(observation.get("limit")) is not int
+        or not 1 <= observation["limit"] <= 50
+        or len(observation["events"]) > observation["limit"]
+    ):
+        raise ValueError("Calendar conflict review requires complete credentialed event evidence")
+    start, end = _utc_timestamp(observation.get("start")), _utc_timestamp(observation.get("end"))
+    if start >= end:
+        raise ValueError("Calendar window must be increasing")
+    try:
+        zone = ZoneInfo(observation.get("time_zone", ""))
+    except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+        raise ValueError("Calendar time zone missing or invalid") from exc
+    seen: set[str] = set()
+    busy: list[tuple[str, datetime, datetime, str, str]] = []
+    excluded: list[dict[str, str]] = []
+    for event in observation["events"]:
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("id"), str)
+            or not event["id"].strip()
+            or event["id"] in seen
+        ):
+            raise ValueError("Missing or duplicate calendar event identity")
+        eid = event["id"]
+        seen.add(eid)
+        status = event.get("status", "confirmed")
+        transparency = event.get("transparency", "opaque")
+        attendees = event.get("attendees", [])
+        if (
+            status not in {"confirmed", "tentative", "cancelled"}
+            or transparency not in {"opaque", "transparent"}
+            or not isinstance(attendees, list)
+        ):
+            raise ValueError("Invalid calendar event status")
+        declined = any(
+            isinstance(a, dict) and a.get("self") is True and a.get("responseStatus") == "declined" for a in attendees
+        )
+        reason = (
+            "cancelled"
+            if status == "cancelled"
+            else "transparent"
+            if transparency == "transparent"
+            else "declined"
+            if declined
+            else None
+        )
+        if reason:
+            excluded.append({"event_id": eid, "reason": reason})
+            continue
+        raw_start, raw_end = event.get("start"), event.get("end")
+        if (
+            not isinstance(raw_start, dict)
+            or not isinstance(raw_end, dict)
+            or ("date" in raw_start) != ("date" in raw_end)
+        ):
+            raise ValueError("Calendar event endpoint types do not match")
+        a, b = _event_endpoint(raw_start, zone), _event_endpoint(raw_end, zone)
+        if a >= b:
+            raise ValueError("Calendar event interval must increase")
+        if b <= start or a >= end:
+            raise ValueError("Calendar event outside pinned review scope")
+        busy.append(
+            (
+                eid,
+                max(a, start),
+                min(b, end),
+                status,
+                str(event["summary"]) if isinstance(event.get("summary"), str) else "",
+            )
+        )
+    return sorted(busy, key=lambda row: row[0]), sorted(excluded, key=lambda row: row["event_id"])
+
+
 def google_calendar_events_read(invocation: ToolInvocation, context: ActionRuntimeContext) -> ActionResult:
     payload = GoogleCalendarEventsReadInput.model_validate(invocation.input)
     credential = _get_runtime_credential(
@@ -113,6 +222,10 @@ def google_calendar_events_read(invocation: ToolInvocation, context: ActionRunti
     require_external_secret(
         secret=secret if isinstance(secret, str) else None, action=GOOGLE_CALENDAR_EVENTS_READ_ACTION
     )
+    if payload.require_complete and (not secret or _utc_timestamp(payload.start) >= _utc_timestamp(payload.end)):
+        raise ValueError("Complete calendar review requires credentials and an increasing pinned window")
+    time_zone = None
+    complete = False
     if secret:
         url = _events_url(
             calendar_id=payload.calendar_id,
@@ -143,7 +256,15 @@ def google_calendar_events_read(invocation: ToolInvocation, context: ActionRunti
             raw_items = parsed.get("items")
             if not isinstance(raw_items, list):
                 raise ValueError("Google Calendar API response missing items list")
+            if payload.require_complete and (
+                parsed.get("nextPageToken")
+                or len(raw_items) > payload.limit
+                or any(not isinstance(item, dict) for item in raw_items)
+            ):
+                raise ValueError("Calendar event collection incomplete or malformed; narrower window required")
             events = [item for item in raw_items if isinstance(item, dict)]
+            time_zone = parsed.get("timeZone")
+            complete = payload.require_complete and not parsed.get("nextPageToken")
             real = True
         except Exception as exc:
             raise ValueError(f"Google Calendar events read failed on credentialed path: {exc}") from exc
@@ -158,6 +279,20 @@ def google_calendar_events_read(invocation: ToolInvocation, context: ActionRunti
         "real": real,
         "source": "google_calendar_api" if real else "simulated",
     }
+    collection = {
+        "calendar_id": payload.calendar_id,
+        "start": payload.start,
+        "end": payload.end,
+        "limit": payload.limit,
+        "events": events,
+        "time_zone": time_zone,
+        "real": real,
+        "source": output["source"],
+        "complete": complete,
+    }
+    if payload.require_complete:
+        calendar_conflict_observation(collection)
+    output["calendar_events"] = collection
     if status_code is not None:
         output["real_response"] = {"status_code": status_code}
 

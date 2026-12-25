@@ -21,6 +21,7 @@ from backend.services.mission_composition.interpretation.feedback_contract impor
     validated_hints,
     validated_withdrawals,
 )
+from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 
@@ -237,7 +238,7 @@ def interpret_with_semantic_feedback(
     selection = semantic_selection
     if selection is None:
         selection = build_semantic_selection(
-            instruction=instruction,
+            instruction=normalize_interpretation_source(instruction, spelling_enabled=spelling_enabled).normalized,
             requested_outcomes=(),
             selected_job_keys=(),
         )
@@ -270,7 +271,7 @@ def interpret_with_semantic_feedback(
         # The lattice consumes candidate meaning without checking for jobs that
         # cannot exist until the interpreter has finished.
         next_selection = build_semantic_selection(
-            instruction=instruction,
+            instruction=current.normalized_instruction,
             requested_outcomes=current.requested_outcomes,
             selected_job_keys=(),
             tenant_overrides=selection.tenant_overrides,

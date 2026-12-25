@@ -28,6 +28,7 @@ from backend.runtime.transitions import transition_lease, transition_mission, tr
 from backend.services.mission_acceptance import evaluate_mission_acceptance
 from backend.services.mission_composition.artifact_schemas import (
     ARTIFACT_SCHEMAS_BY_KEY,
+    crm_filtered_collection_evidence,
     validate_artifact_payload,
 )
 from backend.services.mission_composition.deliverable_runtime_read_model import refresh_deliverable_completion_metadata
@@ -36,10 +37,13 @@ from backend.services.ontology.algorithms import evaluate_runtime_artifact_compl
 from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.evidence_bridge import build_tool_action_evidence_records
 from backend.services.tools.mission_input_binding import (
+    dependency_keys_for_task,
+    graph_node_key_for_task,
     handler_output_for_task,
     index_mission_tasks_by_node_key,
     pending_dependency_keys,
 )
+from backend.services.tools.schemas import SideEffectClass
 
 logger = logging.getLogger("ajenda.worker_runtime_service")
 
@@ -175,7 +179,22 @@ def _validate_declared_output_contract(task: ExecutionTask, task_output: dict[st
         ):
             raise ValueError("intermediate output contract is only permitted for public web discovery")
         return
-    errors = list(validate_artifact_payload(schema, raw_output[artifact_key]))
+    collection_evidence = (
+        crm_filtered_collection_evidence(metadata, raw_output) if artifact_key == "crm_records" else None
+    )
+    from backend.services.mission_acceptance import verified_fallback_evidence
+
+    verified_evidence = (
+        verified_fallback_evidence(metadata, raw_output) if artifact_key == "verified_prospect_candidates" else None
+    )
+    errors = list(
+        validate_artifact_payload(
+            schema,
+            raw_output[artifact_key],
+            crm_collection_evidence=collection_evidence,
+            verified_result_evidence=verified_evidence,
+        )
+    )
     if errors:
         artifact_payload = raw_output[artifact_key]
         if isinstance(artifact_payload, dict) and isinstance(artifact_payload.get("error"), str):
@@ -283,11 +302,16 @@ class WorkerRuntimeService:
                 reason="claimed queue payload has no matching tenant execution task",
             )
             if not quarantined.ok:
-                self._queue.release_lease(
+                released = self._queue.release_lease(
                     tenant_id=tenant_id,
                     task_id=message.task_id,
                     worker_id=worker_id,
                 )
+                if not released.ok:
+                    logger.critical(
+                        "orphan_queue_release_failed",
+                        extra={"tenant_id": tenant_id, "task_id": str(message.task_id), "reason": released.reason},
+                    )
             self._audit.append(
                 AuditEvent(
                     tenant_id=tenant_id,
@@ -308,6 +332,20 @@ class WorkerRuntimeService:
                 )
             )
             self._session.commit()
+            return None
+
+        # Serialize delivery against the coordinator's withdrawal and stop writes.
+        self._session.refresh(task, with_for_update=True)
+        if task.tenant_id != tenant_id:
+            raise ValueError("claim tenant changed")
+        from backend.services.execution_coordinator import ExecutionCoordinator
+
+        if task.status == ExecutionTaskState.PENDING_REVIEW.value or (
+            task.status == ExecutionTaskState.QUEUED.value and ExecutionCoordinator.approval_withdrawn(task)
+        ):
+            self._reconcile_claimed_terminal_queue_artifact(
+                tenant_id=tenant_id, task=task, worker_id=worker_id, withdrawn=True
+            )
             return None
 
         if task.status in _TERMINAL_TASK_STATES:
@@ -341,9 +379,11 @@ class WorkerRuntimeService:
             )
             self._maybe_rollup_mission_status(task=task, worker_id=worker_id)
             self._session.commit()
-            self._queue.release_lease(tenant_id=tenant_id, task_id=task.id, worker_id=worker_id)
+            # The cancellation is durable. Release would requeue the terminal task.
+            self._reconcile_claimed_terminal_queue_artifact(tenant_id=tenant_id, task=task, worker_id=worker_id)
             return None
 
+        pending: list[str] = []
         savepoint = self._session.begin_nested()
         try:
             self._assert_no_active_lease(tenant_id=tenant_id, task_id=task.id)
@@ -362,7 +402,7 @@ class WorkerRuntimeService:
 
             # Ability graph: do not start work until dependency_keys are completed.
             if task.mission_id is not None:
-                mission_tasks = self._tasks.list_for_mission(mission_id=task.mission_id)
+                mission_tasks = self._tasks.list_for_mission_for_tenant(mission_id=task.mission_id, tenant_id=tenant_id)
                 pending = pending_dependency_keys(task=task, mission_tasks=mission_tasks)
                 if pending:
                     logger.info(
@@ -373,8 +413,6 @@ class WorkerRuntimeService:
                             "worker_id": worker_id,
                         },
                     )
-                    self._transition_lease_to_released(lease)
-                    transition_task(task, ExecutionTaskState.QUEUED)
                     task.metadata_json = {
                         **(task.metadata_json if isinstance(task.metadata_json, dict) else {}),
                         "dependency_deferral": {
@@ -382,22 +420,10 @@ class WorkerRuntimeService:
                             "deferred_at": datetime.now(UTC).isoformat(),
                         },
                     }
-                    # Drop worker_lease_id so a later claim creates a fresh lease.
-                    meta = dict(task.metadata_json)
-                    meta.pop("worker_lease_id", None)
-                    task.metadata_json = meta
-                    self._session.flush()
-                    savepoint.commit()
-                    self._session.commit()
-                    self._queue.release_lease(
-                        tenant_id=tenant_id,
-                        task_id=task.id,
-                        worker_id=worker_id,
-                    )
-                    return None
 
             savepoint.commit()
-            self._session.commit()
+            if not pending:
+                self._session.commit()
         except Exception as exc:
             logger.error(
                 "claim_db_failed_releasing_queue_claim",
@@ -408,11 +434,13 @@ class WorkerRuntimeService:
             else:
                 self._session.rollback()
             try:
-                self._queue.release_lease(
+                compensation = self._queue.release_lease(
                     tenant_id=tenant_id,
                     task_id=task.id,
                     worker_id=worker_id,
                 )
+                if not compensation.ok:
+                    raise RuntimeError(compensation.reason or "claim compensation rejected")
             except Exception as release_exc:
                 logger.critical(
                     "claim_compensation_failed",
@@ -424,6 +452,16 @@ class WorkerRuntimeService:
                 )
             raise
 
+        if pending:
+            # Keep the outer transaction open until the owner acknowledges release.
+            # An ambiguous acknowledgement must never trigger claim compensation twice.
+            try:
+                self.release(tenant_id=tenant_id, lease_id=lease.id, worker_id=worker_id)
+            except Exception:
+                if self._session.in_transaction():
+                    self._session.rollback()
+                raise
+            return None
         return task
 
     def heartbeat(self, *, tenant_id: str, lease_id: uuid.UUID, worker_id: str) -> WorkerLease:
@@ -442,9 +480,59 @@ class WorkerRuntimeService:
         self._session.commit()
         return lease
 
+    def _finish_stop(self, *, task: ExecutionTask, lease: WorkerLease, worker_id: str) -> ExecutionTask:
+        """Commit an owned stop before acknowledging the processing payload."""
+        if (
+            lease.status not in {WorkerLeaseState.CLAIMED.value, WorkerLeaseState.ACTIVE.value}
+            or task.tenant_id != lease.tenant_id
+            or task.id != lease.task_id
+            or task.metadata_json.get("worker_lease_id") != str(lease.id)
+        ):
+            raise ValueError("stop requires current task claim")
+        prior = task.status
+        transition_task(task, ExecutionTaskState.CANCELLED)
+        self._dispatches.cancel(task=task)
+        self._transition_lease_to_released(lease)
+        self._audit.append(
+            AuditEvent(
+                tenant_id=task.tenant_id,
+                mission_id=task.mission_id,
+                category="worker",
+                action="task_cancelled_after_request",
+                actor=worker_id,
+                details=f"Honored stop request for {prior} task {task.id}.",
+                payload_json={"task_id": str(task.id), "lease_id": str(lease.id), "previous_status": prior},
+            )
+        )
+        self._maybe_rollup_mission_status(task=task, worker_id=worker_id)
+        self._session.commit()
+        self._reconcile_claimed_terminal_queue_artifact(tenant_id=task.tenant_id, task=task, worker_id=worker_id)
+        return task
+
+    def stop_before_handler(
+        self, *, tenant_id: str, worker_id: str, lease_id: uuid.UUID, task_id: uuid.UUID
+    ) -> ExecutionTask:
+        """Honor a durable stop between execution start and handler invocation."""
+        lease = self._get_owned_lease(tenant_id=tenant_id, lease_id=lease_id, worker_id=worker_id)
+        self._session.refresh(lease, with_for_update=True)
+        if lease.task_id != task_id or lease.tenant_id != tenant_id or lease.holder_identity != worker_id:
+            raise ValueError("stop ownership changed")
+        task = self._get_task_for_lease(lease)
+        self._session.refresh(task, with_for_update=True)
+        if task.status != ExecutionTaskState.RUNNING.value or not task.metadata_json.get("cancel_requested"):
+            raise ValueError("no running stop request")
+        return self._finish_stop(task=task, lease=lease, worker_id=worker_id)
+
     def start_execution(self, *, tenant_id: str, lease_id: uuid.UUID, worker_id: str) -> ExecutionTask:
         lease = self._get_owned_lease(tenant_id=tenant_id, lease_id=lease_id, worker_id=worker_id)
         task = self._get_task_for_lease(lease)
+        self._session.refresh(lease, with_for_update=True)
+        self._session.refresh(task, with_for_update=True)
+        if lease.holder_identity != worker_id or lease.tenant_id != tenant_id:
+            raise ValueError("lease no longer owned")
+        self._assert_current_releasable_claim(tenant_id=tenant_id, lease=lease, task=task)
+        if task.metadata_json.get("cancel_requested"):
+            return self._finish_stop(task=task, lease=lease, worker_id=worker_id)
         if task.status == ExecutionTaskState.CLAIMED.value:
             if lease.status == WorkerLeaseState.CLAIMED.value:
                 transition_lease(lease, WorkerLeaseState.ACTIVE)
@@ -465,26 +553,28 @@ class WorkerRuntimeService:
     ) -> ExecutionTask:
         lease = self._get_owned_lease(tenant_id=tenant_id, lease_id=lease_id, worker_id=worker_id)
         task = self._get_task_for_lease(lease)
+        self._session.refresh(lease, with_for_update=True)
+        self._session.refresh(task, with_for_update=True)
+        if (
+            lease.holder_identity != worker_id
+            or lease.tenant_id != tenant_id
+            or task.tenant_id != tenant_id
+            or task.id != lease.task_id
+            or lease.status != WorkerLeaseState.ACTIVE.value
+            or (task.metadata_json or {}).get("worker_lease_id") != str(lease.id)
+        ):
+            raise ValueError("completion requires the current active claim")
         if task.status != ExecutionTaskState.RUNNING.value:
             raise ValueError("task is not running")
         metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
         if metadata.get("cancel_requested"):
-            transition_task(task, ExecutionTaskState.CANCELLED)
-            self._dispatches.cancel(task=task)
-            self._transition_lease_to_released(lease)
-            self._audit.append(
-                AuditEvent(
-                    tenant_id=tenant_id,
-                    mission_id=task.mission_id,
-                    category="worker",
-                    action="task_cancelled_after_request",
-                    actor=worker_id,
-                    details=f"Cancelled task {task.id} after a stop request; handler output was not committed.",
-                    payload_json={"task_id": str(task.id), "lease_id": str(lease.id)},
-                )
-            )
-            self._commit_session()
-            return task
+            # Cancellation cannot undo an effect. Keep the ordinary evidence path
+            # for completed writes and conservatively preserve unclassified results.
+            effect = (task_output or {}).get("side_effect_class")
+            known_read = effect in (SideEffectClass.NONE, SideEffectClass.INTERNAL_READ, SideEffectClass.EXTERNAL_READ)
+            if known_read or (metadata.get("task_type") == "echo" and effect is None):
+                return self._finish_stop(task=task, lease=lease, worker_id=worker_id)
+            task.metadata_json = {**metadata, "stop_disposition": "handler_finished_before_stop"}
         _validate_declared_output_contract(task, task_output)
 
         transition_task(task, ExecutionTaskState.COMPLETED)
@@ -584,9 +674,6 @@ class WorkerRuntimeService:
             )
         return task
 
-    def _commit_session(self) -> None:
-        self._session.commit()
-
     def _refresh_deliverable_completion_read_model(self, *, task: ExecutionTask) -> None:
         """Refresh non-authoritative deliverable state without blocking task completion."""
 
@@ -638,7 +725,9 @@ class WorkerRuntimeService:
         }:
             return
 
-        siblings = self._tasks.list_for_mission(task.mission_id)
+        siblings = [
+            sibling for sibling in self._tasks.list_for_mission(task.mission_id) if sibling.tenant_id == task.tenant_id
+        ]
         if not siblings:
             return
         # A blocked node was terminalized solely because a source dependency
@@ -647,6 +736,51 @@ class WorkerRuntimeService:
         # evidence; it never resurrects a user-cancelled or independently
         # failed task, and the coordinator remains the sole admission owner.
         node_tasks = index_mission_tasks_by_node_key(siblings)
+        # Cancellation is permanent for this graph. Propagate it separately
+        # from recoverable failures and never reactivate a withdrawn review.
+        cancelled_keys = {
+            key
+            for key, item in node_tasks.items()
+            if item.status == ExecutionTaskState.CANCELLED.value
+            or (
+                item.status == ExecutionTaskState.BLOCKED.value
+                and (item.metadata_json or {}).get("blocked_by_dependency_cancellation")
+            )
+        }
+        while cancelled_keys:
+            discovered: set[str] = set()
+            for item in siblings:
+                if item.status not in {
+                    ExecutionTaskState.PLANNED.value,
+                    ExecutionTaskState.QUEUED.value,
+                    ExecutionTaskState.PENDING_REVIEW.value,
+                }:
+                    continue
+                causes = sorted(cancelled_keys.intersection(dependency_keys_for_task(item)))
+                if not causes:
+                    continue
+                transition_task(item, ExecutionTaskState.BLOCKED)
+                item.metadata_json = {
+                    **item.metadata_json,
+                    "blocked_by_dependency_cancellation": causes,
+                    "failure": {"code": "DEPENDENCY_CANCELLED", "retryable": False},
+                }
+                self._dispatches.cancel(task=item)
+                self._audit.append(
+                    AuditEvent(
+                        tenant_id=item.tenant_id,
+                        mission_id=item.mission_id,
+                        category="execution_task",
+                        action="dependency_cancelled",
+                        actor=worker_id,
+                        details="Blocked downstream work after prerequisite cancellation.",
+                        payload_json={"task_id": str(item.id), "dependency_keys": causes},
+                    )
+                )
+                key = graph_node_key_for_task(item)
+                if key and node_tasks.get(key) is item:
+                    discovered.add(key)
+            cancelled_keys = discovered
         for dependent in siblings:
             if dependent.status != ExecutionTaskState.BLOCKED.value:
                 continue
@@ -716,13 +850,18 @@ class WorkerRuntimeService:
         # only resumes that existing admission: no fresh permission decision
         # or new workflow-owner is invented here. The final tool boundary
         # still rechecks any expiry, revocation, and payload-bound grants.
+        completed_key = graph_node_key_for_task(task) if task.status == ExecutionTaskState.COMPLETED.value else None
         for dependent in siblings:
             if dependent.status != ExecutionTaskState.QUEUED.value:
                 continue
             metadata = dependent.metadata_json if isinstance(dependent.metadata_json, dict) else {}
             deferral = metadata.get("dependency_deferral")
             deps = metadata.get("dependency_keys")
-            if not isinstance(deferral, dict) or not isinstance(deps, list) or not deps:
+            if not isinstance(deferral, dict):
+                if completed_key and completed_key in dependency_keys_for_task(dependent):
+                    self._dispatches.wake_pending(task=dependent)
+                continue
+            if not isinstance(deps, list) or not deps:
                 continue
             prerequisites = [node_tasks.get(str(key)) for key in deps]
             if any(
@@ -958,8 +1097,22 @@ class WorkerRuntimeService:
         task = self._tasks.get_for_tenant(task_id=task_id, tenant_id=tenant_id)
         if task is None:
             raise ValueError("task not found for tenant")
+        self._session.refresh(task, with_for_update=True)
+        if task.tenant_id != tenant_id:
+            raise ValueError("task not found for tenant")
         if task.status in _TERMINAL_TASK_STATES:
             return task
+        self._stage_stop(task=task, actor=actor, reason=reason)
+        self._maybe_rollup_mission_status(task=task, worker_id=actor)
+        self._session.commit()
+        if task.status == ExecutionTaskState.CANCELLED.value:
+            # SQL cancellation commits first; only then may a queue pending
+            # payload be removed. A claimed owner is never overridden.
+            RuntimeQueueDispatchService(self._session, self._queue, tenant_id=tenant_id).reconcile_cancelled()
+        return task
+
+    def _stage_stop(self, *, task: ExecutionTask, actor: str, reason: str) -> None:
+        """Stage one locked task in the caller's task or mission transaction."""
         metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
         if task.status in {ExecutionTaskState.RUNNING.value, ExecutionTaskState.CLAIMED.value}:
             task.metadata_json = {
@@ -976,7 +1129,7 @@ class WorkerRuntimeService:
             self._dispatches.cancel(task=task)
         self._audit.append(
             AuditEvent(
-                tenant_id=tenant_id,
+                tenant_id=task.tenant_id,
                 mission_id=task.mission_id,
                 category="worker",
                 action=action,
@@ -985,13 +1138,6 @@ class WorkerRuntimeService:
                 payload_json={"task_id": str(task.id), "status": task.status},
             )
         )
-        self._maybe_rollup_mission_status(task=task, worker_id=actor)
-        self._session.commit()
-        if task.status == ExecutionTaskState.CANCELLED.value:
-            # SQL cancellation commits first; only then may a queue pending
-            # payload be removed. A claimed owner is never overridden.
-            RuntimeQueueDispatchService(self._session, self._queue, tenant_id=tenant_id).reconcile_cancelled()
-        return task
 
     def cancel_mission(self, *, tenant_id: str, mission_id: uuid.UUID, actor: str, reason: str) -> dict[str, Any]:
         mission = MissionRepository(self._session).lock_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
@@ -1000,9 +1146,12 @@ class WorkerRuntimeService:
         tasks = self._tasks.list_for_mission_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
         cancelled = requested = 0
         for task in tasks:
+            self._session.refresh(task, with_for_update=True)
+            if task.tenant_id != tenant_id or task.mission_id != mission_id:
+                raise ValueError("task outside mission stop scope")
             if task.status in _TERMINAL_TASK_STATES:
                 continue
-            self.cancel_task(tenant_id=tenant_id, task_id=task.id, actor=actor, reason=reason)
+            self._stage_stop(task=task, actor=actor, reason=reason)
             if task.status == ExecutionTaskState.CANCELLED.value:
                 cancelled += 1
             else:
@@ -1031,6 +1180,8 @@ class WorkerRuntimeService:
                 )
             )
         self._session.commit()
+        if cancelled:
+            RuntimeQueueDispatchService(self._session, self._queue, tenant_id=tenant_id).reconcile_cancelled()
         return {
             "mission_id": str(mission_id),
             "status": mission.status,
@@ -1166,6 +1317,10 @@ class WorkerRuntimeService:
 
         self._transition_lease_to_released(lease)
         transition_task(task, ExecutionTaskState.QUEUED)
+        if "dependency_deferral" in task.metadata_json:
+            metadata = dict(task.metadata_json)
+            metadata.pop("worker_lease_id", None)
+            task.metadata_json = metadata
         result = self._queue.release_lease(
             tenant_id=tenant_id,
             task_id=lease.task_id,
@@ -1185,6 +1340,7 @@ class WorkerRuntimeService:
         tenant_id: str,
         task: ExecutionTask,
         worker_id: str,
+        withdrawn: bool = False,
     ) -> None:
         try:
             result = self._queue.complete_task(tenant_id=tenant_id, task_id=task.id, worker_id=worker_id)
@@ -1195,8 +1351,12 @@ class WorkerRuntimeService:
             reason = f"complete_task raised: {exc}"
 
         action = "terminal_task_queue_claim_reconciled" if cleanup_ok else "terminal_task_queue_claim_cleanup_failed"
+        subject = "terminal task"
+        if withdrawn:
+            subject = "withdrawn delivery for task"
+            action = "withdrawn_delivery_removed" if cleanup_ok else "withdrawn_delivery_cleanup_failed"
         if cleanup_ok:
-            details = f"Removed stale queue claim for terminal task {task.id}."
+            details = f"Removed stale queue claim for {subject} {task.id}."
             logger.info(
                 "terminal_task_queue_claim_reconciled",
                 extra={
@@ -1207,7 +1367,7 @@ class WorkerRuntimeService:
                 },
             )
         else:
-            details = f"Queue cleanup failed for terminal task {task.id}: {reason}"
+            details = f"Queue cleanup failed for {subject} {task.id}: {reason}"
             logger.critical(
                 "terminal_task_queue_claim_cleanup_failed",
                 extra={

@@ -15,6 +15,8 @@ from backend.services.business_profile.record_sync import build_profile_brief
 from backend.services.mission_composition.contracts import MissionIntent
 from backend.services.mission_composition.intent_interpreter import interpret_instruction
 from backend.services.mission_composition.interpretation.feedback_contract import FeedbackProvider
+from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
+from backend.services.mission_composition.interpretation.spelling import apply_spelling_candidates
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
 from backend.services.mission_composition.semantic_vocabulary import TenantSemanticOverride
 
@@ -95,7 +97,7 @@ def interpret_instruction_with_profile(
     """
     overrides, override_conflicts = _tenant_semantic_overrides(profile)
     concept_selection = build_semantic_selection(
-        instruction=instruction,
+        instruction=normalize_interpretation_source(instruction).normalized,
         requested_outcomes=(),
         selected_job_keys=(),
         tenant_overrides=overrides,
@@ -171,10 +173,96 @@ def optional_objective_interpretation_snapshot(
         return None
 
 
+def _generated_language(fragment: str) -> str:
+    """Use the ingestion spelling owner for generated grammar only.
+
+    Caller must keep source-derived names, identifiers and values separate.
+    No normalization of layout, no new vocabulary or execution authority.
+    """
+    corrected, _, _ = apply_spelling_candidates(fragment)
+    return corrected
+
+
+def reciprocal_material(intent: MissionIntent) -> dict[str, Any]:
+    """Compare canonical meaning independently of wording and path telemetry.
+
+    This retains all semantic contract fields, including exact attributes,
+    policies, quantities, criteria, coverage and unresolved requirements.
+    """
+    material = intent.model_dump(
+        mode="python",
+        exclude={
+            "raw_instruction",
+            "normalized_instruction",
+            "objective",
+            "interpreted_clauses",
+            "semantic_units",
+            "minimum_field_confidence",
+            "interpretation_evidence",
+            "interpretation_passes",
+            "interpretation_stop_reason",
+            "components_available",
+            "components_executed",
+            "components_contributing",
+            "components_active",
+        },
+    )
+    if intent.verified_result_target is not None:
+        material["verified_result_selection"] = {
+            "target": intent.verified_result_target,
+            "minimum": 0,
+            "predicate": "verified_identity_count_lt_target",
+            "reference": "requested_population",
+        }
+    return material
+
+
+def _reproduce_collection_meaning(intent: MissionIntent, *, profile: Any) -> str | None:
+    """Qualify lexical composition against the existing interpretation contract."""
+    from backend.services.mission_composition.interpretation.lexical import (
+        crm_collection_observation,
+        express_crm_collection,
+    )
+
+    if (
+        not intent.interpretation_ready
+        or intent.ambiguity
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.unmatched_material_clauses
+        or intent.unmatched_material_units
+        or intent.semantic_evidence_omitted_count
+    ):
+        return None
+    target = intent.target_entities[0]
+    source = crm_collection_observation(intent.normalized_instruction, policy_suffix=intent.interpreter_version == "50")
+    if source is None or source.canonical_attributes() != target.attributes:
+        return None
+    if not source.relations and source.span.strip(" .!?") != intent.normalized_instruction.strip(" .!?"):
+        return None
+    original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+    if original != intent:
+        return None
+    # Render only canonical slots; try existing retrieval vocabulary, never
+    # reuse the raw source as output. Reinterpret the whole expression.
+    for verb in ("List", "Retrieve", "Review"):
+        rendered = express_crm_collection(target.attributes, verb=verb)
+        if rendered is None:
+            continue
+        if intent.interpreter_version == "50" and intent.forbidden_actions == ["gtm.email_send"]:
+            rendered += " Do not send messages."
+        if rendered == intent.normalized_instruction:
+            continue
+        replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+        if reciprocal_material(replay) == reciprocal_material(intent):
+            return rendered
+    return None
+
+
 def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> str | None:
     """Experimental, non-authoritative reproduction of bounded canonical meaning.
 
-    Render a bounded prospect request, ordered-read chain or shared-metric comparison, using
+    Render a bounded collection, prospect request, ordered-read chain or shared-metric comparison, using
     canonical observations and source-local text. No original prompt echo,
     inferred restrictions, execution grant, confirmation, or persistence.
     Abstain if the representation cannot account for the full request.
@@ -188,14 +276,64 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         temporal_observations,
     )
 
-    if intent.interpreter_version not in {"32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}:
+    if intent.interpreter_version not in {
+        "32",
+        "33",
+        "35",
+        "36",
+        "38",
+        "39",
+        "40",
+        "41",
+        "42",
+        "43",
+        "44",
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50",
+    }:
         return None
     try:
         # Revalidate nested evidence even for mutated typed objects.
         intent = MissionIntent.model_validate(intent.model_dump(mode="python"))
     except ValueError:
         return None
-    if intent.interpreter_version in {"43", "44"} and "research_prospects" in intent.requested_outcomes:
+    if (
+        intent.interpreter_version in {"44", "45", "46", "47", "48", "49", "50"}
+        and intent.requested_outcomes == ["read_crm"]
+        and len(intent.target_entities) == 1
+        and intent.target_entities[0].type == "company_collection"
+    ):
+        return _reproduce_collection_meaning(intent, profile=profile)
+    if (
+        intent.interpreter_version == "50"
+        and intent.requested_outcomes == ["read_crm"]
+        and len(intent.target_entities) == 1
+        and intent.target_entities[0].type == "company"
+        and intent.target_entities[0].attributes == {"connector": "hubspot", "research_mode": "crm_read"}
+        and intent.target_entities[0].name
+        and intent.interpretation_ready
+        and not intent.ambiguity
+        and not intent.contradictions
+    ):
+        original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+        if original != intent:
+            return None
+        for named_verb in ("Review", "Read"):
+            rendered = f"{named_verb} the HubSpot CRM record for {intent.target_entities[0].name}."
+            if rendered == intent.normalized_instruction:
+                continue
+            replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+            if reciprocal_material(replay) == reciprocal_material(intent):
+                return rendered
+        return None
+    if (
+        intent.interpreter_version in {"43", "44", "45", "46", "47", "48", "49", "50"}
+        and "research_prospects" in intent.requested_outcomes
+    ):
         return _reproduce_prospect_understanding(intent, profile=profile)
     ordered = set(intent.context_requirements) == {"temporal_operation_scope"}
     verify_order = ordered and bool(intent.temporal_source_overrides or intent.target_entities)
@@ -215,7 +353,7 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         if original != intent:
             return None
         terms = resolved_temporal_source_terms(
-            intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+            intent.language_source(), intent.normalized_instruction, intent.temporal_source_overrides
         )
     if profile is not None and not ordered:
         learned = _reproduce_learned_source_understanding(intent, profile=profile)
@@ -238,13 +376,11 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         )
     ):
         return None
-    groups: dict[str, dict[str, dict[str, str]]] = {
-        k: {} for k in ("semantic_events", "semantic_edges", "comparison_relations")
-    }
-    for evidence in intent.interpretation_evidence:
-        parts = evidence.field_path.split(".")
-        if len(parts) == 3 and parts[0] in groups and evidence.normalized_value is not None:
-            groups[parts[0]].setdefault(parts[1], {})[parts[2]] = evidence.normalized_value
+    from backend.services.mission_composition.interpretation.tgse_grouping import group_evidence
+
+    groups = group_evidence(intent.interpretation_evidence)
+    if groups is None:
+        return None
     nodes, edges, comparisons = (groups[k] for k in ("semantic_events", "semantic_edges", "comparison_relations"))
     source = intent.normalized_instruction
     if set(intent.context_requirements) == {"temporal_operation_scope"} and edges and nodes and not comparisons:
@@ -328,7 +464,13 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
             synonym = "inspect" if verb and verb.group().strip().lower().startswith("read") else "read"
             pieces.append(synonym + " " + tail)
             expected.append((nodes[key]["source"], pieces[-1]))
-        rendered = "First " + pieces[0] + "; then " + "; then ".join(pieces[1:]) + "."
+        rendered = (
+            _generated_language("First ")
+            + pieces[0]
+            + _generated_language("; then ")
+            + _generated_language("; then ").join(pieces[1:])
+            + "."
+        )
         if verify_order:
             other, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
             observed = temporal_observations(other.normalized_instruction)
@@ -380,8 +522,41 @@ def reproduce_understanding(intent: MissionIntent, *, profile: Any = None) -> st
         if comparison.metric != metric or [comparison.left, comparison.right, *comparison.additional] != operands:
             return None
         concrete_operands = [operand for operand in operands if operand is not None]
-        return "Contrast revenue across " + (", ".join(concrete_operands[:-1]) + " and " + concrete_operands[-1]) + "."
+        return (
+            _generated_language("Contrast revenue across ")
+            + (", ".join(concrete_operands[:-1]) + " and " + concrete_operands[-1])
+            + "."
+        )
     return None
+
+
+def _generated_qualification_matches(fragment: str, *, excluded: bool) -> bool:
+    """Check generated qualification grammar with the existing lexical owners.
+
+    This is a bounded production check, not an intent or permission decision.
+    The complete rendered request still requires canonical round-trip validation.
+    """
+    from backend.services.mission_composition.interpretation.lexical import (
+        classify_lexical_frame,
+        partition_clause_polarity,
+        qualification_prohibition_observations,
+    )
+
+    positive, negative = partition_clause_polarity(fragment)
+    spans, unresolved = qualification_prohibition_observations(fragment)
+    if excluded:
+        return not positive and len(negative) == 1 and spans == (fragment,) and not unresolved
+    frame = classify_lexical_frame(fragment)
+    return (
+        len(positive) == 1
+        and not negative
+        and not spans
+        and not unresolved
+        and fragment.casefold() == "qualify prospects"
+        and frame.verb == "qualify"
+        and frame.entity == "prospects"
+        and frame.operation == "research"
+    )
 
 
 def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = None) -> str | None:
@@ -402,6 +577,73 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
         affirmative_evaluation_terms,
         qualification_prohibition_observations,
     )
+
+    if intent.verified_result_target is not None:
+        from backend.services.mission_composition.interpretation.lexical import (
+            express_verified_result_selection,
+            verified_result_selection,
+        )
+
+        selection = verified_result_selection(intent.normalized_instruction)
+        if selection is None:
+            return None
+        target = intent.target_entities[0]
+        subject = f"{intent.requested_quantity} {target.industry} companies in {target.location}"
+        # The shared source observation may carry more context than this
+        # renderer can express. Abstain rather than discard that context.
+        if not re.fullmatch(
+            r"(?:find|research|identify|discover|locate|search for)\s+(?:\w+)\s+"
+            + re.escape(f"{target.industry} companies in {target.location}"),
+            selection.antecedent_span,
+            re.I,
+        ):
+            return None
+        excluded = intent.forbidden_canonical_outcomes == ["qualify_prospects"]
+        no_send = intent.send_policy.mode == "forbid"
+        if (
+            intent.forbidden_canonical_outcomes not in ([], ["qualify_prospects"])
+            or intent.send_policy.mode not in {"unknown", "forbid"}
+            or intent.constraints
+            != (["Do not qualify prospects"] if excluded else []) + (["Do not send messages"] if no_send else [])
+            or any(getattr(intent, k).mode != "unknown" for k in ("contact_policy", "publish_policy", "write_policy"))
+        ):
+            return None
+        remaining = (
+            intent.normalized_instruction[: selection.occurrence.start]
+            + intent.normalized_instruction[selection.occurrence.end :]
+        )
+        remaining = remaining.replace(selection.antecedent_span, "", 1).strip(" .;")
+        # Use established restriction observations, not arbitrary source copying.
+        if remaining:
+            if not re.fullmatch(
+                r"do not (?:send messages(?: or qualify prospects)?|qualify prospects(?: or send messages)?)(?:[.;]\s*do not (?:send messages|qualify prospects))?",
+                remaining,
+                re.I,
+            ):
+                return None
+        original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
+        if original != intent:
+            return None
+        verb = "Find" if selection.antecedent_span.casefold().startswith("research") else "Research"
+        if excluded and no_send:
+            restrictions = ". Do not send messages or qualify prospects"
+        elif excluded:
+            restrictions = ". Do not qualify prospects"
+        elif no_send:
+            restrictions = ". Do not send messages"
+        else:
+            restrictions = ""
+        rendered = (
+            f"{_generated_language(verb)} {subject}. "
+            + express_verified_result_selection(
+                selection,
+                verb="return" if selection.occurrence.observation.consequent.startswith("report") else "report",
+            )
+            + restrictions
+            + "."
+        )
+        replay, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
+        return rendered if reciprocal_material(replay) == reciprocal_material(intent) else None
 
     outcomes = set(intent.requested_outcomes)
     qualified = outcomes == {"research_prospects", "qualify_prospects"}
@@ -460,7 +702,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     ):
         return None
     overrides, conflicts = _tenant_semantic_overrides(profile)
-    selection = build_semantic_selection(
+    concept_selection = build_semantic_selection(
         instruction=source,
         requested_outcomes=(),
         selected_job_keys=(),
@@ -468,7 +710,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
         tenant_override_conflicts=conflicts,
         validate_job_bindings=False,
     )
-    spans, unresolved = qualification_prohibition_observations(source, qualification_concept_terms(selection))
+    spans, unresolved = qualification_prohibition_observations(source, qualification_concept_terms(concept_selection))
     if excluded:
         if unresolved or spans != (parts[1],):
             return None
@@ -477,7 +719,7 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     elif parts[1].casefold() != "qualify prospects":
         # Require the existing semantic and lexical owners to account for
         # the entire source clause. Do not introduce renderer-only aliases.
-        terms = qualification_terms_for_selection(source, selection)
+        terms = qualification_terms_for_selection(source, concept_selection)
         if not affirmative_evaluation_terms(parts[1], terms, complete=True):
             return None
     if no_send and parts[2].casefold() != "do not send messages":
@@ -515,9 +757,12 @@ def _reproduce_prospect_understanding(intent: MissionIntent, *, profile: Any = N
     # Alternate the expression instead of replaying the prompt. Qualification
     # and send restrictions come only from the final corrected contract.
     verb = "Find" if re.match(r"research\b", parts[0], re.I) else "Research"
-    rendered = f"{verb} {subject}; {'do not qualify prospects' if excluded else 'qualify prospects'}"
+    qualification = _generated_language("do not qualify prospects" if excluded else "qualify prospects")
+    if not _generated_qualification_matches(qualification, excluded=excluded):
+        return None
+    rendered = f"{_generated_language(verb)} {subject}; " + qualification
     if no_send:
-        rendered += "; do not send messages"
+        rendered += _generated_language("; do not send messages")
     rendered += "."
     reproduced, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
     if meaning(reproduced) != meaning(intent):
@@ -555,42 +800,34 @@ def _reproduce_learned_source_understanding(intent: MissionIntent, *, profile: A
     )
     observations = source_read_observations(source, learned_terms=learned_source_terms(selection))
     parts = [part.strip() for part in source.removesuffix(".").split(";")]
-    if not observations or len(parts) != len(observations) or not any(o.canonical_span for o in observations):
+    if not observations or not any(o.canonical_span for o in observations):
         return None
-    if any(part != row.span for part, row in zip(parts, observations, strict=True)):
-        return None
-    # Only the source names are rendered; original query/date scope is retained.
-    rendered = "; ".join(row.canonical_span or row.span for row in observations) + "."
-
-    def material(value: MissionIntent) -> dict[str, Any]:
-        # Evidence confidence is a diagnostic of the path taken, not the
-        # semantic operation. Actual interpreter readiness remains compared.
-        return value.model_dump(
-            mode="python",
-            exclude={
-                "raw_instruction",
-                "normalized_instruction",
-                "objective",
-                "interpreted_clauses",
-                "semantic_units",
-                "minimum_field_confidence",
-                "interpretation_evidence",
-                "interpretation_passes",
-                "interpretation_stop_reason",
-                "components_available",
-                "components_executed",
-                "components_contributing",
-                "components_active",
-            },
-        )
+    if intent.interpreter_version in {"49", "50"} and set(intent.context_requirements).intersection(
+        {"mail_request_summary", "calendar_conflict_summary", "joint_commitment_summary"}
+    ):
+        # Preserve the dependent report clause. Replace only the uniquely
+        # observed learned operand, then replay the same interpreter below.
+        rendered = source
+        for row in observations:
+            if row.canonical_span is not None:
+                if rendered.count(row.span) != 1:
+                    return None
+                rendered = rendered.replace(row.span, row.canonical_span, 1)
+    else:
+        if len(parts) != len(observations):
+            return None
+        if any(part != row.span for part, row in zip(parts, observations, strict=True)):
+            return None
+        # Only the source names are rendered; original query/date scope is retained.
+        rendered = "; ".join(row.canonical_span or row.span for row in observations) + "."
 
     original, _, _ = interpret_instruction_with_profile(intent.raw_instruction, profile=profile)
     if (
         original.normalized_instruction != source
         or original.interpreted_clauses != intent.interpreted_clauses
         or original.semantic_units != intent.semantic_units
-        or material(original) != material(intent)
+        or reciprocal_material(original) != reciprocal_material(intent)
     ):
         return None
     result, _, _ = interpret_instruction_with_profile(rendered, profile=profile)
-    return rendered if material(result) == material(intent) else None
+    return rendered if reciprocal_material(result) == reciprocal_material(intent) else None

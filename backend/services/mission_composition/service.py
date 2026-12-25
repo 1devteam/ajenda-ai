@@ -44,7 +44,11 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     is_ranking_only_instruction,
 )
-from backend.services.mission_composition.coverage import assess_coverage, coverage_mode_for_intent
+from backend.services.mission_composition.coverage import (
+    assess_coverage,
+    coverage_mode_for_intent,
+    crm_collection_scope_key,
+)
 from backend.services.mission_composition.deliverable_contract import (
     DeliverableFieldRequirement,
     DeliverableRequest,
@@ -63,7 +67,11 @@ from backend.services.mission_composition.interpretation.entrypoint import (
     _tenant_semantic_overrides,  # noqa: F401 - compatibility with tenant terminology tests
     interpret_instruction_with_profile,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY
+from backend.services.mission_composition.interpretation.lexical import (
+    express_company_attribute_filter,
+    learned_source_terms,
+)
+from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
 from backend.services.mission_composition.plan_compiler import (
     compile_job_assignments,
     compile_plan_payload,
@@ -102,9 +110,10 @@ from backend.services.quota_enforcement import (
 
 
 class MissionCompositionError(ValueError):
-    def __init__(self, *, code: str, message: str) -> None:
+    def __init__(self, *, code: str, message: str, violations: list[dict[str, Any]] | None = None) -> None:
         self.code = code
         self.message = message
+        self.violations = violations
         super().__init__(message)
 
 
@@ -144,6 +153,18 @@ def _runtime_deliverable_request(intent: MissionIntent) -> DeliverableRequest | 
         )
     if "read_crm" in outcomes or "qualify_prospects" in outcomes:
         fields.append(DeliverableFieldRequirement(field_key="company_name", source_text="company name"))
+    if "read_crm" in outcomes and any(
+        crm_collection_scope_key(entity) is not None and entity.attributes.get("related_object") == "contact"
+        for entity in intent.target_entities
+    ):
+        fields.append(DeliverableFieldRequirement(field_key="contacts", source_text="associated contacts"))
+    if "read_crm" in outcomes and any(
+        crm_collection_scope_key(entity) is not None and entity.attributes.get("missing_attribute_fields")
+        for entity in intent.target_entities
+    ):
+        fields.append(
+            DeliverableFieldRequirement(field_key="missing_information", source_text="missing company attributes")
+        )
     if "qualify_prospects" in outcomes:
         fields.extend(
             (
@@ -406,6 +427,7 @@ class MissionCompositionService:
                     expected_material_clause_ids={str(item["clause_id"]) for item in material_clauses},
                     required_job_keys={job.job_key for job in jobs},
                     connected_integrations=connected_integrations,
+                    intent=intent,
                 )
             except Exception as exc:
                 planner_provenance = {
@@ -424,7 +446,9 @@ class MissionCompositionService:
                     "instruction_sha256": request.raw_instruction_sha256,
                     "grants_execution_authority": False,
                 }
-                jobs = [BUSINESS_JOBS_BY_KEY[item.job_key] for item in planner_result.proposal.jobs]
+                jobs = [
+                    job_for_intent(BUSINESS_JOBS_BY_KEY[item.job_key], intent) for item in planner_result.proposal.jobs
+                ]
         selections, missing = resolve_jobs(
             jobs,
             intent=intent,
@@ -442,7 +466,7 @@ class MissionCompositionService:
                 }
             )
         semantic_selection = build_semantic_selection(
-            instruction=raw_instruction,
+            instruction=intent.normalized_instruction,
             requested_outcomes=intent.requested_outcomes,
             selected_job_keys=(job.job_key for job in jobs),
             tenant_overrides=tenant_semantic_overrides,
@@ -720,7 +744,25 @@ class MissionCompositionService:
                 )
 
         scope_limits = [
-            f"{entity.location or 'region'} {entity.industry or entity.type} prospects only".strip()
+            (
+                (
+                    f"{entity.attributes.get('requested_quantity', 'All')} {entity.attributes['object_type']} records in {entity.attributes['connector']}"
+                    + (
+                        " " + express_company_attribute_filter(entity.attributes["company_attribute_filter"])
+                        if entity.attributes.get("company_attribute_filter")
+                        else ""
+                    )
+                    + (" and their associated contacts" if entity.attributes.get("related_object") == "contact" else "")
+                    + (
+                        "; inspect missing attributes: " + ", ".join(entity.attributes["missing_attribute_fields"])
+                        if entity.attributes.get("missing_attribute_fields")
+                        else ""
+                    )
+                    + " only"
+                )
+                if crm_collection_scope_key(entity) is not None
+                else f"{entity.location or 'region'} {entity.industry or entity.type} prospects only".strip()
+            )
             for entity in record.intent.target_entities
         ] or ["composition-selected outcomes for this mission only"]
 
@@ -735,11 +777,18 @@ class MissionCompositionService:
                     f"Composed from proposal {record.proposal_id}; abilities selected by mission_composition_engine."
                 ),
                 allow_legacy_v1=False,
+                # Confirmation recomposed server-side against the active tenant
+                # profile. The quality owner may observe the same verified
+                # source names; no client supplies these relationships.
+                learned_source_terms=learned_source_terms(record.composition_provenance.semantic_selection)
+                if record.composition_provenance.semantic_selection
+                else (),
             )
         except MissionIntakeQualityDeniedError as exc:
             raise MissionCompositionError(
                 code="INTAKE_QUALITY",
                 message=exc.to_detail().get("message", str(exc)),
+                violations=[item.model_dump(mode="json") for item in exc.violations],
             ) from exc
 
         quota = QuotaEnforcementService(self._db)

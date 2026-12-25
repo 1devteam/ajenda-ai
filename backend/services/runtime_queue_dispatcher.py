@@ -52,6 +52,32 @@ def _discard_uncommitted_dispatches(session: Session) -> None:
     session.info.pop(_AFTER_COMMIT_DISPATCHES, None)
 
 
+def _publication_ready(session: Session, dispatch: RuntimeQueueDispatch) -> bool:
+    """Consume committed task readiness for both initial delivery and durable replay."""
+    task = session.get(ExecutionTask, dispatch.task_id, populate_existing=True)
+    now = datetime.now(UTC)
+    if (
+        task is None
+        or task.tenant_id != dispatch.tenant_id
+        or task.mission_id != dispatch.mission_id
+        or task.status != "queued"
+    ):
+        dispatch.status = "cancelled"
+        dispatch.cancelled_at = now if dispatch.published_at is None else None
+        dispatch.last_error = "dispatch task is missing, outside scope, or no longer queued"
+        return False
+
+    from backend.services.execution_coordinator import ExecutionCoordinator
+
+    blocker = ExecutionCoordinator.delivery_blocker(session, task)
+    if blocker is None:
+        return True
+    dispatch.last_error = blocker
+    # Waiting is not a failed delivery. Retain the admission and idempotency key.
+    dispatch.next_attempt_at = now + timedelta(seconds=30)
+    return False
+
+
 @event.listens_for(Session, "after_commit")
 def _publish_committed_dispatches(session: Session) -> None:
     # ``after_commit`` also fires when a SQLAlchemy SAVEPOINT is released.
@@ -70,9 +96,12 @@ def _publish_committed_dispatches(session: Session) -> None:
         fresh = factory()
         try:
             bind_tenant_session(fresh, intent.tenant_id)
-            dispatch = fresh.get(RuntimeQueueDispatch, intent.dispatch_id)
+            dispatch = fresh.get(RuntimeQueueDispatch, intent.dispatch_id, with_for_update=True)
             if dispatch is None or dispatch.tenant_id != intent.tenant_id or dispatch.status != "pending":
                 fresh.rollback()
+                continue
+            if not _publication_ready(fresh, dispatch):
+                fresh.commit()
                 continue
             result = RuntimeQueueDispatchService._publish(dispatch=dispatch, queue=intent.queue)
             dispatch.attempt_count += 1
@@ -168,6 +197,12 @@ class RuntimeQueueDispatchService:
         self._schedule_after_commit(dispatch)
         return dispatch
 
+    def wake_pending(self, *, task: ExecutionTask) -> None:
+        """Recheck existing admission after commit without creating a retry or releasing review."""
+        dispatch = self._dispatches.get_for_task(tenant_id=task.tenant_id, task_id=task.id)
+        if dispatch is not None and dispatch.status == "pending" and dispatch.mission_id == task.mission_id:
+            self._schedule_after_commit(dispatch)
+
     def retry(self, *, task: ExecutionTask) -> RuntimeQueueDispatch:
         """Re-arm a terminal task's existing dispatch after its DB retry state commits.
 
@@ -213,11 +248,12 @@ class RuntimeQueueDispatchService:
         self._activate_tenant_scope()
         for dispatch in self._dispatches.list_due_pending(now=now, limit=limit, tenant_id=self._tenant_id):
             self._activate_tenant_scope()
-            task = self._session.get(ExecutionTask, dispatch.task_id)
-            if task is None or task.tenant_id != dispatch.tenant_id or task.status != "queued":
-                dispatch.status = "cancelled"
-                dispatch.cancelled_at = now if dispatch.published_at is None else None
-                dispatch.last_error = "dispatch task is missing, cross-tenant, or no longer queued"
+            # Committing the preceding row released all locks in the selected batch.
+            self._session.refresh(dispatch, with_for_update=True)
+            if dispatch.status != "pending" or (self._tenant_id is not None and dispatch.tenant_id != self._tenant_id):
+                self._session.commit()
+                continue
+            if not _publication_ready(self._session, dispatch):
                 self._session.commit()
                 continue
             result = self._publish(dispatch=dispatch, queue=self._queue)
@@ -241,6 +277,14 @@ class RuntimeQueueDispatchService:
         self._activate_tenant_scope()
         for dispatch in self._dispatches.list_cancelled_for_cleanup(now=now, limit=limit, tenant_id=self._tenant_id):
             self._activate_tenant_scope()
+            self._session.refresh(dispatch, with_for_update=True)
+            if (
+                dispatch.status != "cancelled"
+                or dispatch.cancelled_at is not None
+                or (self._tenant_id is not None and dispatch.tenant_id != self._tenant_id)
+            ):
+                self._session.commit()
+                continue
             result = self._queue.cancel_task(tenant_id=dispatch.tenant_id, task_id=dispatch.task_id)
             if result.ok:
                 dispatch.cancelled_at = datetime.now(UTC)

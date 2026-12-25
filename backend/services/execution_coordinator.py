@@ -37,6 +37,7 @@ from backend.services.tools.mission_input_binding import (
     DependencyNotReadyError,
     InputBindingError,
     apply_input_bindings,
+    pending_dependency_keys,
 )
 from backend.services.tools.schemas import ToolInvocation, side_effect_authorized, tool_invocation_sha256
 
@@ -67,6 +68,23 @@ class ExecutionCoordinator:
         self._governor = RuntimeGovernor(session)
         self._policy = PolicyGuardian(session)
         self._dispatches = RuntimeQueueDispatchService(session, queue)
+
+    @staticmethod
+    def delivery_blocker(session: Session, task: ExecutionTask) -> str | None:
+        """Check outstanding constraints of an already admitted task without granting authority."""
+        metadata = task.metadata_json
+        keys = metadata.get("dependency_keys", []) if isinstance(metadata, dict) else None
+        if not isinstance(keys, list) or any(not isinstance(key, str) or not key.strip() for key in keys):
+            return "invalid dependency keys"
+        if ExecutionCoordinator.approval_withdrawn(task):
+            return "approval withdrawn"
+        if not keys:
+            return None
+        siblings = ExecutionTaskRepository(session).list_for_mission_for_tenant(
+            tenant_id=task.tenant_id, mission_id=task.mission_id
+        )
+        pending = pending_dependency_keys(task=task, mission_tasks=siblings)
+        return f"waiting for {len(pending)} prerequisite(s)" if pending else None
 
     def queue_task(self, *, tenant_id: str, task_id: uuid.UUID) -> CoordinationResult:
         task = self._require_task(task_id=task_id, tenant_id=tenant_id)
@@ -127,7 +145,9 @@ class ExecutionCoordinator:
         )
 
         if not policy_decision.allowed:
-            self._place_in_review(task=task, tenant_id=tenant_id, reason=policy_decision.reason)
+            self._place_in_review(
+                task=task, tenant_id=tenant_id, reason=policy_decision.reason, actor="policy_guardian"
+            )
             return CoordinationResult(
                 ok=False,
                 task_id=task.id,
@@ -195,12 +215,15 @@ class ExecutionCoordinator:
             manifest is not None
             and manifest_requires_human_approval(
                 manifest,
+                invocation=parsed_invocation if metadata.get("credential_reference") is None else None,
                 effective_side_effect_class=action.side_effect_for(parsed_invocation),
             )
             and not ability_authorized(metadata, manifest=manifest, tenant_id=task.tenant_id, task_id=task.id)
         )
 
-    def _place_in_review(self, *, task: ExecutionTask, tenant_id: str, reason: str) -> None:
+    def _place_in_review(
+        self, *, task: ExecutionTask, tenant_id: str, reason: str, actor: str = "execution_coordinator"
+    ) -> None:
         transition_task(task, ExecutionTaskState.PENDING_REVIEW)
         task.requires_human_review = True
         metadata = dict(task.metadata_json or {})
@@ -213,7 +236,7 @@ class ExecutionCoordinator:
                 tenant_id=tenant_id,
                 mission_id=task.mission_id,
                 event_type="compliance_review_required",
-                actor="policy_guardian",
+                actor=actor,
                 decision=reason,
                 payload_json={
                     "task_id": str(task.id),
@@ -229,7 +252,7 @@ class ExecutionCoordinator:
                 mission_id=task.mission_id,
                 category="compliance",
                 action="task_pending_review",
-                actor="policy_guardian",
+                actor=actor,
                 details=f"Task {task.id} requires human review before execution. Reason: {reason}",
                 payload_json={"task_id": str(task.id), "reason": reason},
             )
@@ -250,6 +273,7 @@ class ExecutionCoordinator:
         if task.status != ExecutionTaskState.PENDING_REVIEW.value:
             raise ValueError(f"expected status 'pending_review', got '{task.status}'")
 
+        was_withdrawn = self.approval_withdrawn(task)
         metadata = dict(task.metadata_json or {})
         invocation = metadata.get("tool_invocation")
         grant_payload: dict[str, object] | None = None
@@ -270,6 +294,7 @@ class ExecutionCoordinator:
                 manifest is not None
                 and manifest_requires_human_approval(
                     manifest,
+                    invocation=parsed_invocation if metadata.get("credential_reference") is None else None,
                     effective_side_effect_class=effective_side_effect_class,
                 )
             )
@@ -329,6 +354,12 @@ class ExecutionCoordinator:
         elif metadata.get("task_type") == "tool.invoke":
             raise ValueError("pending-review tool task has no valid action to approve")
 
+        if was_withdrawn:
+            if self.approval_withdrawn(task):
+                raise ValueError("withdrawn approval requires a fresh grant")
+            # Rebuild the held dispatch generation. Normal admission below
+            # still owns review release and post-commit publication.
+            self._dispatches.admit(task=task, held_for_review=True)
         previous_state = task.status
         self._session.flush()
         admission = self.queue_task(tenant_id=tenant_id, task_id=task.id)
@@ -483,6 +514,8 @@ class ExecutionCoordinator:
     def retry_task(self, *, tenant_id: str, task_id: uuid.UUID) -> CoordinationResult:
         """Re-admit failed/dead-lettered work through governor, policy, review, and queue authority."""
         task = self._require_task_for_update(task_id=task_id, tenant_id=tenant_id)
+        if (task.metadata_json or {}).get("cancel_requested"):
+            raise ValueError("stop-requested work cannot be retried")
         if task.status not in {ExecutionTaskState.DEAD_LETTERED.value, ExecutionTaskState.FAILED.value}:
             raise ValueError("task is not dead-lettered or failed")
 
@@ -516,7 +549,7 @@ class ExecutionCoordinator:
             )
         policy = self._policy.evaluate_task(task)
         if not policy.allowed:
-            self._place_in_review(task=task, tenant_id=tenant_id, reason=policy.reason)
+            self._place_in_review(task=task, tenant_id=tenant_id, reason=policy.reason, actor="policy_guardian")
             return CoordinationResult(False, task.id, task.status, policy.reason)
 
         previous_state = task.status
@@ -622,6 +655,17 @@ class ExecutionCoordinator:
             )
         )
 
+    @staticmethod
+    def approval_withdrawn(task: ExecutionTask) -> bool:
+        """Read the coordinator's existing withdrawal stamps, including legacy queued tasks."""
+        constraints = (task.metadata_json or {}).get("execution_constraints")
+        if not isinstance(constraints, dict):
+            return False
+        return any(
+            isinstance(grant, dict) and grant.get("revoked_at") is not None
+            for grant in (constraints.get("side_effect_authorization"), constraints.get("ability_authorization"))
+        )
+
     def revoke_side_effect_approval(
         self,
         *,
@@ -667,6 +711,10 @@ class ExecutionCoordinator:
             revoked_grant_ids[key] = grant.get("grant_id")
         metadata["execution_constraints"] = constraints
         task.metadata_json = metadata
+        if task.status == ExecutionTaskState.QUEUED.value:
+            transition_task(task, ExecutionTaskState.PENDING_REVIEW)
+            task.requires_human_review = True
+            self._dispatches.cancel(task=task)
         self._governance.append(
             GovernanceEvent(
                 tenant_id=tenant_id,

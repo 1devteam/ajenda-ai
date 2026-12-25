@@ -30,6 +30,7 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     ProvenanceSource,
     SendPolicy,
+    StructuredPolicy,
     SuccessCriterion,
     TargetEntity,
 )
@@ -41,15 +42,29 @@ from backend.services.mission_composition.interpretation.feedback_contract impor
 )
 from backend.services.mission_composition.interpretation.fuzzy import fuzzy_outcome_candidates
 from backend.services.mission_composition.interpretation.lexical import (
+    CARDINAL_WORDS,
+    calendar_conflict_summary_clause,
+    calendar_write_exclusion_observations,
     classify_lexical_frame,
     comparison_observations,
-    conditional_observations,
+    conditional_occurrences,
+    conditional_predicate_evidence,
     constituent_roles,
+    contact_destination_requested,
+    crm_collection_observation,
+    crm_collection_scope_missing,
     directive_text,
     event_graph_evidence,
+    existing_prospect_followup_clause,
+    explicit_named_crm_request,
     explicit_ordering_scope,
+    joint_commitment_requested,
+    joint_commitment_summary_clause,
+    joint_mail_calendar_read,
     learned_source_terms,
     learned_temporal_observations,
+    literal_identifier_reference,
+    mail_request_summary_clause,
     operational_positive_spans,
     partition_clause_polarity,
     qualification_prohibition_observations,
@@ -57,6 +72,7 @@ from backend.services.mission_composition.interpretation.lexical import (
     quoted_evidence_values,
     quoted_spans,
     reference_language_spans,
+    send_exclusion_observations,
     source_assertion,
     source_first_internal_retrieval,
     source_read_observations,
@@ -64,11 +80,24 @@ from backend.services.mission_composition.interpretation.lexical import (
     temporal_evidence_values,
     temporal_observations,
     temporal_source_overrides,
+    uncertain_negative_operations,
+    unresolved_negative_evaluation_operands,
     unresolved_read_order_scope,
+    verified_market_report_observation,
+    verified_result_selection,
+    without_verified_result_reference,
 )
-from backend.services.mission_composition.interpretation.normalize import normalize_instruction_text
+from backend.services.mission_composition.interpretation.normalize import normalize_interpretation_source
 from backend.services.mission_composition.semantic_lattice.definitions import SemanticSelection, normalize_concept_text
 from backend.services.mission_composition.semantic_lattice.resolver import build_semantic_selection
+from backend.services.mission_composition.service_comparison import (
+    comparison_clause,
+    explicit_service_breadth_requested,
+    recommendation_clause,
+    requested_service_report,
+    service_comparison_requested,
+    strongest_match_requested,
+)
 
 _COMPONENTS_ACTIVE = ("regex_core", "ability_vocab")
 
@@ -160,7 +189,7 @@ _DIRECT_CRM_RECORD_READ = re.compile(
 )
 _LOCATION_TRAILING_STOP = re.compile(
     r"\s+\b(?:"
-    r"please\s+do\s+not|do\s+not|dont|don't|never|"
+    r"please\s+do\s+not|do\s+not|dont|don't|never|without|"
     r"identify|find|discover|and|with|for|to|that|who|which|"
     r"strong|best|top|draft|enrich|qualify|send|prepare|score|rank|"
     r"prospects?|competitors?|competors?|leads?|using|from|against|return|produce|provide|"
@@ -243,27 +272,32 @@ _CONTACTS_READ_PATTERNS = (
     r"\b(?:my|the)\s+(?:google\s+)?contacts\b",
 )
 
+# Reuse the same identity grammar at every existing CRM company relation.
+# Dash-separated legal/display names must remain literal provider identities.
+_CRM_NAME_WORD = r"[^\W_][\w.&'\u2019/\-\u2013—]*"
+_CRM_NAME_TAIL = rf"(?:\s+(?:[-\u2013—&]\s+)?{_CRM_NAME_WORD})"
+_CRM_NAME = rf"{_CRM_NAME_WORD}{_CRM_NAME_TAIL}{{0,5}}"
 _HUBSPOT_COMPANY_AFTER = re.compile(
     r"\b(?:hubspot|(?:the\s+)?crm)\s+(?:for|about|on|matching)\s+"
-    r"(?P<name>[A-Za-z0-9][A-Za-z0-9.&'\-/]*(?:\s+[A-Za-z0-9][A-Za-z0-9.&'\-/]*){0,5}?)"
+    rf"(?P<name>{_CRM_NAME}?)"
     r"(?=$|[,;.]|\s+\band\b|\s+\bthen\b)",
     re.IGNORECASE,
 )
 _HUBSPOT_COMPANY_BEFORE = re.compile(
     r"\b(?:find|search|check|read|look\s+up|show)\s+"
-    r"(?P<name>[A-Za-z0-9][A-Za-z0-9.&'\-/]*(?:\s+[A-Za-z0-9][A-Za-z0-9.&'\-/]*){0,5})"
+    rf"(?P<name>{_CRM_NAME})"
     r"\s+(?:in|on|from)\s+(?:hubspot|(?:the\s+)?crm)\b",
     re.IGNORECASE,
 )
 _HUBSPOT_COMPANY_RECORD_FOR = re.compile(
     r"\b(?:crm\s+)?records?\s+(?:for|about|on)\s+"
-    r"(?P<name>[A-Za-z0-9][A-Za-z0-9.&'\-/]*(?:\s+[A-Za-z0-9][A-Za-z0-9.&'\-/]*){0,5}?)"
+    rf"(?P<name>{_CRM_NAME}?)"
     r"(?=$|[,;.]|\s+\band\b|\s+\bthen\b)",
     re.IGNORECASE,
 )
 _HUBSPOT_COMPANY_NAMED = re.compile(
     r"\b(?:company|account|record)\s+(?:named|called)\s+"
-    r"(?P<name>[A-Za-z0-9][A-Za-z0-9.&'\-/]*(?:\s+[A-Za-z0-9][A-Za-z0-9.&'\-/]*){0,5}?)"
+    rf"(?P<name>{_CRM_NAME}?)"
     r"(?=$|[,;.?!]|\s+\b(?:from|in|on|and|then)\b)",
     re.IGNORECASE,
 )
@@ -299,6 +333,7 @@ _CALENDAR_MUTATION_PATTERNS = (
 )
 # Mutation verbs only — naming HubSpot/CRM as a read source must not imply upsert.
 _CRM_UPDATE_PATTERNS = (
+    r"\b(?:save|persist|write)\s+(?:only\s+)?(?:the\s+)?(?:verified\s+)?(?:results|matches|candidates)\s+(?:to|into|in)\s+(?:the\s+)?(?:ajenda\s+)?(?:internal\s+)?crm\b",
     r"\bpersist (?:them|it|these|those|each|the\s+(?:prospects?|leads?|companies))?\s*(?:to|into|in)\s+(?:the\s+)?(?:ajenda\s+)?(?:internal\s+)?crm\b",
     r"\bpersist\s+(?:only\s+)?(?:approved\s+)?(?:the\s+)?(?:prospects?|leads?|companies|records?)\s+(?:to|into|in)\s+(?:the\s+)?(?:ajenda\s+)?(?:internal\s+)?crm\b",
     r"\bupdate (?:the )?(?:crm|pipeline|hubspot)\b",
@@ -437,29 +472,7 @@ _SOURCE_COUNT_PATTERN = re.compile(
     r"(?:[a-z][a-z&/-]*\s+){0,4}(?:records?|accounts?|companies|prospects?|leads?|contacts?)\b",
     re.I,
 )
-_WORD_COUNTS = {
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "ten": 10,
-    "zero": 0,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-    "nine": 9,
-    "eleven": 11,
-    "twelve": 12,
-    "thirteen": 13,
-    "fourteen": 14,
-    "fifteen": 15,
-    "sixteen": 16,
-    "seventeen": 17,
-    "eighteen": 18,
-    "nineteen": 19,
-    "twenty": 20,
-}
+_WORD_COUNTS = CARDINAL_WORDS
 
 _QUALIFICATION_COUNT_PATTERN = re.compile(
     r"\b(?:qualif(?:y|ied|ication)|strongest|top|best|pick|choose|select)\b"
@@ -557,8 +570,8 @@ _FRAGMENT_HINTS = (
     r"^[A-Za-z][A-Za-z.\-\s]{1,40}$",
 )
 _CLAUSE_ACTION_START = (
-    r"(?:please\s+)?(?:do not|don't|dont|never|research|find|discover|identify|qualify|score|rank|rate|grade|assess|evaluate|analy[sz]e|measure|draft|prepare|"
-    r"send|deliver|dispatch|mail|enrich|collect|gather|return|produce|provide|check|read|inspect|review|retrieve|fetch|search|query|list|show|summarize|"
+    r"(?:please\s+)?(?:give me|no(?=\s+(?:outreach|messages?|emails?|replies|(?:prospect|lead)\s+qualification)\b)|do not|don't|dont|never|research|find|discover|identify|detect|report(?=\s+(?:(?:any|the)\s+)?(?:scheduling\s+conflicts?|calendar\s+conflicts?|overlapping\s+(?:events?|appointments?|meetings?)|double[- ]bookings?))|qualify|score|rank|rate|grade|assess|evaluate|analy[sz]e|measure|compare|recommend|draft|prepare|"
+    r"send|deliver|dispatch|mail|enrich|collect|gather|return|produce|provide|check|read|inspect|review|retrieve|fetch|search|query|list|show|summari[sz]e|extract|"
     r"look up|schedule|book|create|add|delete|cancel|reschedule|update|remove|move|log|upsert|write|sync|push|"
     r"save|put|publish|post|share|browse|contact|perform|approve|charge|invoice|fax|wire|transfer|pay|refund|terminate)\b"
 )
@@ -571,15 +584,15 @@ _CLAUSE_SENTENCE_SPLIT = re.compile(
     re.IGNORECASE,
 )
 _COORDINATED_PROHIBITION_START = re.compile(
-    r"^(?:please\s+)?(?:do not|don't|dont|never)\b",
+    r"^(?:please\s+)?(?:do not|don't|dont|never|no\s+(?:prospect|lead)\s+qualification)\b",
     re.IGNORECASE,
 )
 _DETAILED_RETURN_DELIVERABLE = re.compile(
-    r"^(?:return|produce|provide|create)\b.*(?:sourced\s+comparison|comparison\s+table|report\b|highlight\b|evidence\s+gaps?)",
+    r"^(?:return|produce|provide|create|give me)\b.*(?:sourced\s+comparison|comparison\s+table|report\b|highlight\b|evidence\s+gaps?)",
     re.IGNORECASE,
 )
 _REPORT_SYNTHESIS_CLAUSE = re.compile(
-    r"^(?:(?:return|produce|provide|create)\b.*(?:sourced\s+comparison|comparison\s+table|report\b)|"
+    r"^(?:(?:return|produce|provide|create|give me)\b.*(?:sourced\s+comparison|comparison\s+table|report\b)|"
     r"highlight\b.*opportunit|identify\b.*evidence\s+gaps?)",
     re.IGNORECASE,
 )
@@ -588,7 +601,7 @@ _REPORT_SYNTHESIS_REQUEST = re.compile(
     # (identity, goal evaluation, business review). It only implies research
     # synthesis when paired with an explicit research-report/comparison intent.
     r"\b(?:sourced\s+comparison|comparison\s+(?:table|report)|research\s+report|"
-    r"(?:return|produce|provide|create)\b[^.!?]{0,120}\breport\b|highlight\b.*opportunit)",
+    r"(?:return|produce|provide|create|give me)\b[^.!?]{0,120}\breport\b|highlight\b.*opportunit)",
     re.IGNORECASE,
 )
 _BUSINESS_REVIEW_CLAUSE = re.compile(
@@ -808,6 +821,27 @@ def _extract_target_entities(text: str) -> list[TargetEntity]:
     """Retain explicit research / connector targets (competitors, market, CRM company)."""
 
     entities: list[TargetEntity] = []
+    collection = crm_collection_observation(text)
+    if collection is not None:
+        return [
+            TargetEntity(
+                type="company_collection",
+                attributes=collection.canonical_attributes(),
+                provenance="explicit",
+                confidence=0.95,
+            )
+        ]
+    market_report = verified_market_report_observation(text)
+    if market_report is not None:
+        return [
+            TargetEntity(
+                type="company",
+                industry=market_report.industry,
+                location=market_report.location,
+                provenance="explicit",
+                confidence=0.95,
+            )
+        ]
     # A browser observation is only executable when its URL becomes typed
     # intent data.  Keep the URL as a web_page entity so the resolver can
     # provide target_url without scraping the raw instruction downstream.
@@ -842,7 +876,14 @@ def _extract_connector_company(text: str) -> list[TargetEntity]:
     if match is None:
         return []
     name = match.group("name").strip(" ,.;:")
-    if not name or name.lower() in {"records", "contacts", "companies", "deals", "pipeline"}:
+    if (
+        not name
+        or name.lower() in {"records", "contacts", "companies", "deals", "pipeline"}
+        or (
+            re.match(r"^(?:all|every)\b", name, re.I)
+            and re.search(r"\b(?:companies|records|contacts|deals)\b", name, re.I)
+        )
+    ):
         return []
     return [
         TargetEntity(
@@ -930,14 +971,14 @@ def _success_for_outcomes(
             qty_note = f"{n} (system default)"
         success.append(
             SuccessCriterion(
-                description=f"{qty_note} prospects contain company and qualification evidence for {label}",
+                description=f"{qty_note} prospects contain company and {'qualification' if 'qualify_prospects' in outcomes else 'research'} evidence for {label}",
                 measurable=True,
             )
         )
     if "synthesize_research_report" in outcomes:
         success.append(
             SuccessCriterion(
-                description="A research_report artifact compares the observed candidates and identifies evidence gaps",
+                description="A research_report artifact synthesizes observed source evidence and identifies evidence gaps",
                 measurable=True,
             )
         )
@@ -1163,6 +1204,8 @@ def _classify_clause(
 
     lower = directive_text(clause).lower()
     positive = ". ".join(operational_positive_spans(clause)).lower()
+    if not positive and (send_exclusion_observations(clause) or qualification_prohibition_spans(clause)):
+        return [], True, True
     if source_assertion(clause):
         return [], False, True
     if constituent_roles(clause).role == "status_question":
@@ -1180,7 +1223,11 @@ def _classify_clause(
     # A detailed multi-field deliverable list is not represented by the
     # canonical outcome contract. Do not let field names such as "research"
     # or "drafts" silently authorize a partial interpretation.
-    if not profile_mission and _REPORT_SYNTHESIS_CLAUSE.match(clause.strip()):
+    if not profile_mission and verified_market_report_observation(clause):
+        return ["research_prospects", "synthesize_research_report"], True, True
+    if not profile_mission and (
+        _REPORT_SYNTHESIS_CLAUSE.match(clause.strip()) or comparison_clause(positive) or recommendation_clause(positive)
+    ):
         return ["synthesize_research_report"], True, True
     if not profile_mission and _DETAILED_RETURN_DELIVERABLE.match(clause.strip()):
         return [], True, False
@@ -1206,11 +1253,15 @@ def _classify_clause(
     internal_crm_read = (
         classify_lexical_frame(clause).internal_crm_read or _contains_any(positive, _INTERNAL_CRM_READ_PATTERNS)
     ) and not _CRM_READBACK_VERIFICATION_PATTERN.search(lower)
+    collection = crm_collection_observation(clause)
     crm_read = (
-        (internal_crm_read or (_contains_any(positive, _CRM_READ_PATTERNS) and not internal_crm_requested))
+        (
+            internal_crm_read
+            or ((_contains_any(positive, _CRM_READ_PATTERNS) or collection is not None) and not internal_crm_requested)
+        )
         and (internal_crm_read or not _contains_any(positive, _CRM_READ_NEGATION_PATTERNS))
         and (internal_crm_read or not crm_write_requested)
-        and (internal_crm_read or not _crm_write_prohibited(clause))
+        and (internal_crm_read or collection is not None or not _crm_write_prohibited(clause))
     )
     salesforce_query = _contains_any(positive, _SALESFORCE_QUERY_PATTERNS)
     connector_read = email_read or crm_read or salesforce_query
@@ -1226,8 +1277,11 @@ def _classify_clause(
         re.search(r"\bfrom\s+(?:the\s+)?hubspot\b", lower) or re.search(r"\bcompanies\b.*\bhubspot\b", lower)
     )
     explicit_prospect_research = bool(re.search(r"\b(?:prospects?|competitors?|companies\s+in)\b", lower))
-    if _contains_any(lower, _RESEARCH_PATTERNS) and (
-        not connector_read or explicit_prospect_research or hubspot_as_source
+    if (
+        collection is None
+        and not explicit_named_crm_request(clause)
+        and _contains_any(lower, _RESEARCH_PATTERNS)
+        and (not connector_read or explicit_prospect_research or hubspot_as_source)
     ):
         # Prefer market research when "companies in X from HubSpot" — source is HubSpot, job is discover.
         if hubspot_as_source and re.search(r"\bcompanies\s+in\b|\bprospects?\b", lower):
@@ -1297,7 +1351,12 @@ def _classify_clause(
     if vocab_outcome is not None and vocab_outcome not in outcomes:
         outcomes.append(vocab_outcome)
 
-    if _crm_write_prohibited(clause) or _internal_crm_source_excluded(clause):
+    if (
+        _crm_write_prohibited(clause)
+        or _internal_crm_source_excluded(clause)
+        or send_exclusion_observations(clause)
+        or qualification_prohibition_spans(clause)
+    ):
         return outcomes, True, True
     material = bool(outcomes) or _contains_any(
         lower,
@@ -1323,6 +1382,9 @@ def _classify_clause(
             r"\bdelete\b",
             r"\bterminate\b",
             r"\breturn\b",
+            r"\bcompare\b",
+            r"\brecommend\b",
+            r"\bidentify\s+(?:the\s+)?(?:missing\s+information|scheduling\s+conflicts|unresolved\s+commitments)\b",
         ),
     )
     if profile_context:
@@ -1396,20 +1458,17 @@ def _interpret_instruction_pass(
         raise ValueError("instruction must be non-empty")
 
     # Settings are optional so unit tests stay free of full app config.
-    if spelling_enabled is None or fuzzy_enabled is None:
+    if fuzzy_enabled is None:
         try:
             from backend.app.config import get_settings
 
             settings = get_settings()
-            if spelling_enabled is None:
-                spelling_enabled = bool(settings.mission_interpreter_spelling_enabled)
             if fuzzy_enabled is None:
                 fuzzy_enabled = bool(settings.mission_interpreter_fuzzy_enabled)
         except Exception:
-            spelling_enabled = True if spelling_enabled is None else spelling_enabled
             fuzzy_enabled = True if fuzzy_enabled is None else fuzzy_enabled
 
-    norm = normalize_instruction_text(text, spelling_enabled=bool(spelling_enabled))
+    norm = normalize_interpretation_source(raw_instruction, spelling_enabled=spelling_enabled)
     text = norm.normalized
     # Resolve concepts before intent construction. Job bindings are evaluated
     # separately by mission composition after job selection.
@@ -1428,7 +1487,6 @@ def _interpret_instruction_pass(
     if semantic_outcome_withdrawals and (
         not semantic_outcome_withdrawals.issubset(qualification_withdrawal_targets(text, semantic_selection))
         or semantic_outcome_withdrawals.intersection(semantic_outcome_hints)
-        or not all(span.casefold() in raw_instruction.casefold() for span in qualification_prohibitions)
     ):
         raise ValueError("Ungrounded semantic outcome withdrawal")
     lower = directive_text(text).lower()
@@ -1436,7 +1494,9 @@ def _interpret_instruction_pass(
     learned_terms = learned_source_terms(semantic_selection)
     read_observations = source_read_observations(text, learned_terms=learned_terms)
     read_sources = {row.source for row in read_observations}
-    conditional_relations = conditional_observations(text)
+    occurrences = conditional_occurrences(text)
+    conditional_relations = tuple(row.observation for row in occurrences)
+    verified_selection = verified_result_selection(text)
     comparison_relations = comparison_observations(text)
     temporal_relations = temporal_observations(text, learned_terms=learned_terms)
     source_overrides = temporal_source_overrides(text, semantic_selection)
@@ -1448,6 +1508,11 @@ def _interpret_instruction_pass(
     read_sources.update(source for row in temporal_relations for source in (row.before_source, row.after_source))
     quotation_relations = quoted_spans(text)
     references = reference_language_spans(text)
+    if literal_identifier_reference(text):
+        # Explicitly named opaque identifiers belong to reference language;
+        # their internal words are not operations. Keep original text for audit.
+        references = (text,)
+        positive = ""
     lexical_frame = classify_lexical_frame(text)
     components_active.append("structured_lexical_frame")
     legacy_business_income_review = re.search(
@@ -1502,7 +1567,8 @@ def _interpret_instruction_pass(
             )
         )
 
-    no_send = _contains_any(lower, _NO_SEND_PATTERNS)
+    explicit_send_exclusions = send_exclusion_observations(text)
+    no_send = _contains_any(lower, _NO_SEND_PATTERNS) or bool(explicit_send_exclusions)
     conditional_send = _contains_any(lower, _CONDITIONAL_SEND_PATTERNS)
     send_contradiction = (
         _contains_any(lower, _SEND_CONTRADICTION_PATTERNS) or (no_send and _contains_unnegated_send(lower))
@@ -1510,7 +1576,15 @@ def _interpret_instruction_pass(
     wants_send = _contains_unnegated_send(positive if references else lower) and not conditional_send
     wants_business_profile = _contains_any(positive, _BUSINESS_PROFILE_READ_PATTERNS) or "profile" in read_sources
     uses_business_profile = _contains_any(positive, _BUSINESS_PROFILE_CONTEXT_PATTERNS)
-    wants_draft = _contains_any(positive, _DRAFT_PATTERNS)
+    existing_prospect_followup = any(
+        existing_prospect_followup_clause(span) for span in operational_positive_spans(text)
+    )
+    # Scope is specifically an existing-record draft; do not discard an
+    # independently requested public research clause or send.
+    existing_draft_only = existing_prospect_followup and all(
+        existing_prospect_followup_clause(span) for span in operational_positive_spans(text)
+    )
+    wants_draft = _contains_any(positive, _DRAFT_PATTERNS) or existing_draft_only
     wants_qualify = _contains_any(lower, _QUALIFY_PATTERNS) or "qualify_prospects" in semantic_outcome_hints
     wants_email_read = _contains_any(positive, _EMAIL_READ_PATTERNS) or "mail" in read_sources
     internal_crm_requested = _contains_any(positive, _INTERNAL_CRM_PATTERNS)
@@ -1543,17 +1617,45 @@ def _interpret_instruction_pass(
     if _CRM_READBACK_VERIFICATION_PATTERN.search(positive) and not internal_crm_as_source:
         internal_crm_read = False
     explicit_hubspot_record_read = bool(re.search(r"\buse\s+(?:the\s+)?(?:hubspot|crm)\s+records?\b", positive))
+    collection = crm_collection_observation(text)
+    if collection is None and crm_collection_scope_missing(text):
+        clarifications.append(
+            Clarification(
+                field="crm_collection_scope",
+                question="Do you mean all matching HubSpot companies? Please restate the full collection, contacts, fields and any restrictions.",
+                reason="Collection cardinality was not specified; refusing to widen the requested read.",
+            )
+        )
+    unresolved_named_crm = explicit_named_crm_request(text)
+    if unresolved_named_crm:
+        clarifications.append(
+            Clarification(
+                field="crm_named_record",
+                question="Which exact HubSpot company record should I read? Please restate the company name and any other requested actions.",
+                reason="Explicit provider scope was recognized, but the named record could not be bound losslessly.",
+            )
+        )
     wants_crm_read = (
         (
             internal_crm_read
             or (
-                (explicit_hubspot_record_read or _contains_any(positive, _CRM_READ_PATTERNS))
+                (
+                    explicit_hubspot_record_read
+                    or unresolved_named_crm
+                    or _contains_any(positive, _CRM_READ_PATTERNS)
+                    or collection is not None
+                )
                 and not internal_crm_requested
             )
         )
         and (internal_crm_read or not _contains_any(positive, _CRM_READ_NEGATION_PATTERNS))
         and (internal_crm_read or explicit_hubspot_record_read or not crm_write_requested)
-        and (internal_crm_read or explicit_hubspot_record_read or not _crm_write_prohibited(text))
+        and (
+            internal_crm_read
+            or explicit_hubspot_record_read
+            or collection is not None
+            or not _crm_write_prohibited(text)
+        )
     )
     wants_salesforce_query = _contains_any(positive, _SALESFORCE_QUERY_PATTERNS) or "salesforce" in read_sources
     connector_read = wants_email_read or wants_crm_read or wants_salesforce_query
@@ -1575,11 +1677,32 @@ def _interpret_instruction_pass(
         context_requirements.append("internal_crm_source")
     elif direct_crm_record_read and not explicit_research_verb and "hubspot_source" not in context_requirements:
         context_requirements.append("hubspot_source")
-    wants_research = (
-        _contains_any(lower, _RESEARCH_PATTERNS)
+    market_report = verified_market_report_observation(text)
+    wants_research = market_report is not None or (
+        collection is None
+        and not unresolved_named_crm
+        and _contains_any(lower, _RESEARCH_PATTERNS)
         and (not direct_crm_record_read or explicit_research_verb)
         and (not connector_read or explicit_prospect_research or hubspot_as_research_source)
     )
+    if existing_draft_only:
+        wants_research = False
+        wants_crm_read = True
+        if "internal_crm_source" not in context_requirements:
+            context_requirements.append("internal_crm_source")
+        context_requirements.append("existing_prospect_followup")
+        evidence.append(
+            _evidence(
+                field_path="context_requirements.existing_prospect_followup",
+                source="inferred_deterministic",
+                source_text=next(
+                    span for span in operational_positive_spans(text) if existing_prospect_followup_clause(span)
+                ),
+                normalized_value="existing_prospect_followup",
+                confidence=0.95,
+                rule_id="lexical.existing_prospect_followup",
+            )
+        )
     source_relations = source_relation_spans(text)
     source_kinds = {kind for kind, _ in source_relations}
     mixed_sources = {"internal_crm", "public"}.issubset(source_kinds)
@@ -1635,13 +1758,95 @@ def _interpret_instruction_pass(
                 reason="The research operation is explicit, but its source is unresolved.",
             )
         )
-    wants_research_report = _REPORT_SYNTHESIS_REQUEST.search(lower) is not None and not business_income_review_requested
+    report_text = without_verified_result_reference(text)
+    report_positive = ". ".join(operational_positive_spans(report_text)).lower()
+    mail_request_summary = wants_email_read and any(
+        mail_request_summary_clause(clause) for clause in _segment_clauses(text) if operational_positive_spans(clause)
+    )
+    if mail_request_summary:
+        context_requirements.append("mail_request_summary")
+    calendar_conflict_summary = "calendar" in read_sources and any(
+        calendar_conflict_summary_clause(clause)
+        for clause in _segment_clauses(text)
+        if operational_positive_spans(clause)
+    )
+    if calendar_conflict_summary:
+        context_requirements.append("calendar_conflict_summary")
+        # The dependent conflict clause does not independently request prospect discovery.
+        if not any(
+            _contains_any(clause, _RESEARCH_PATTERNS) and not calendar_conflict_summary_clause(clause)
+            for clause in _segment_clauses(text)
+        ):
+            wants_research = False
+    joint_commitments = (
+        joint_commitment_requested(text, learned_terms=learned_terms) and {"mail", "calendar"} <= read_sources
+    )
+    if joint_commitments:
+        context_requirements.append("joint_commitment_summary")
+        if not any(
+            _contains_any(span, _RESEARCH_PATTERNS)
+            and not joint_commitment_requested(span, learned_terms=learned_terms)
+            and not joint_commitment_summary_clause(span)
+            for span in operational_positive_spans(text)
+        ):
+            wants_research = False
+    wants_research_report = (
+        joint_commitments
+        or calendar_conflict_summary
+        or mail_request_summary
+        or market_report is not None
+        or _REPORT_SYNTHESIS_REQUEST.search(report_positive) is not None
+        or (wants_research and service_comparison_requested(positive))
+        or (
+            wants_research
+            and re.search(
+                r"\breport\s+(?:only\s+)?(?:the\s+)?verified\s+(?:matches|results|companies|candidates)\b",
+                report_positive,
+            )
+            is not None
+        )
+    ) and not business_income_review_requested
+    if wants_research and wants_research_report and requested_service_report(report_positive):
+        context_requirements.append("verified_service_report")
+        if strongest_match_requested(positive) and explicit_service_breadth_requested(positive):
+            context_requirements.append("verified_service_recommendation")
+    if (
+        wants_research_report
+        and strongest_match_requested(positive)
+        and not explicit_service_breadth_requested(positive)
+    ):
+        clarifications.append(
+            Clarification(
+                field="recommendation_criterion",
+                question="What should determine the strongest match: breadth of verified services, a particular service, or another criterion?",
+                reason="The requested recommendation has no confirmed comparison criterion.",
+            )
+        )
     # "Research companies in X from HubSpot" is market discovery using CRM as a source,
     # not a pure HubSpot record-read mission.
     if wants_research and hubspot_as_research_source and explicit_prospect_research:
         wants_crm_read = False
         connector_read = wants_email_read or wants_crm_read or wants_salesforce_query
-    wants_observe = _contains_any(positive, _OBSERVE_CONTACT_PATTERNS)
+    bound_contact_relation = collection is not None and collection.related_object == "contact"
+    bound_missing_relation = collection is not None and bool(collection.missing_attribute_fields)
+    bound_filter_relation = collection is not None and collection.attribute_filter is not None
+    bound_collection_relation = bound_contact_relation or bound_missing_relation or bound_filter_relation
+    contact_destination = (
+        wants_research
+        and crm_write_requested
+        and not internal_crm_requested
+        and not bound_collection_relation
+        and not existing_draft_only
+        and not ({"internal_crm_source", "hubspot_source"} & set(context_requirements))
+        and contact_destination_requested(text)
+    )
+    if contact_destination:
+        context_requirements.append("crm_contact_destination")
+    wants_observe = (
+        not existing_draft_only
+        and not bound_collection_relation
+        and (contact_destination or _contains_any(positive, _OBSERVE_CONTACT_PATTERNS))
+    )
     # Enrich only when explicitly requested — not invented from draft+qualify.
     wants_enrich = _contains_any(positive, _ENRICH_PATTERNS)
     wants_calendar = _contains_any(positive, _CALENDAR_PATTERNS) or "calendar" in read_sources
@@ -1655,7 +1860,8 @@ def _interpret_instruction_pass(
     wants_linkedin_read = _contains_any(positive, _LINKEDIN_READ_PATTERNS) and not wants_publish
     wants_github_read = _contains_any(positive, _GITHUB_READ_PATTERNS) or "github" in read_sources
     wants_contacts_read = (
-        _contains_any(positive, _CONTACTS_READ_PATTERNS)
+        not bound_collection_relation
+        and _contains_any(positive, _CONTACTS_READ_PATTERNS)
         and not wants_crm
         and not _contains_any(lower, _NO_EXTERNAL_ACTION_PATTERNS)
     )
@@ -1717,6 +1923,10 @@ def _interpret_instruction_pass(
     for vocab_hit in (hit for span in operational_positive_spans(text) for hit in match_outcome_phrases(span)):
         # Phrase/pattern matching is intentionally broad for legacy connector
         # wording, but a negated CRM clause must never create a read_crm outcome.
+        if bound_collection_relation and vocab_hit.outcome != "read_crm":
+            continue
+        if existing_draft_only and vocab_hit.outcome not in {"read_crm", "prepare_outreach"}:
+            continue
         if vocab_hit.outcome == "read_crm" and not wants_crm_read:
             continue
         if vocab_hit.outcome in {"update_crm", "persist_internal_crm"} and (
@@ -1896,7 +2106,9 @@ def _interpret_instruction_pass(
         outcomes.append("publish_content")
 
     # Calendar write/create language is understood via connector schema but not runtime-bound.
-    calendar_write_requested = _contains_any(lower, _CALENDAR_MUTATION_PATTERNS)
+    calendar_write_requested = _contains_any(
+        positive if calendar_write_exclusion_observations(text) else lower, _CALENDAR_MUTATION_PATTERNS
+    )
     calendar_read_intent = bool(
         re.search(
             r"\b(?:what(?:'s| is)|show|check|read|upcoming|brief(?:ing)?)\b.{0,40}\b(?:calend[ae]r|schedule)\b"
@@ -1968,13 +2180,15 @@ def _interpret_instruction_pass(
         # Do not let fuzzy re-introduce read_calendar from "my calendar" / "schedule" aliases.
         fuzzy_already.add("read_calendar")
     fuzzy_hits, fuzzy_components = fuzzy_outcome_candidates(
-        ". ".join(operational_positive_spans(text)),
+        ". ".join(operational_positive_spans(without_verified_result_reference(text))),
         enabled=bool(fuzzy_enabled),
         already=fuzzy_already,
     )
     components_active.extend(c for c in fuzzy_components if c not in components_active)
     medium_fuzzy: list[str] = []
     for fuzzy_hit in fuzzy_hits:
+        if bound_collection_relation and fuzzy_hit.outcome != "read_crm":
+            continue
         if fuzzy_hit.outcome == "read_crm" and (no_crm or not wants_crm_read):
             continue
         # Mentioning internal CRM records as a read source must not be
@@ -1997,6 +2211,7 @@ def _interpret_instruction_pass(
             continue
         fuzzy_connector_guards = {
             "read_email": wants_email_read,
+            "read_business_profile": wants_business_profile,
             "read_crm": wants_crm_read,
             "read_calendar": wants_calendar,
             "read_linkedin": wants_linkedin_read,
@@ -2004,6 +2219,8 @@ def _interpret_instruction_pass(
             "read_contacts": wants_contacts_read,
             "query_salesforce": wants_salesforce_query,
         }
+        if existing_draft_only and fuzzy_hit.outcome not in {"read_crm", "prepare_outreach"}:
+            continue
         if fuzzy_hit.outcome in fuzzy_connector_guards and not fuzzy_connector_guards[fuzzy_hit.outcome]:
             continue
         if fuzzy_hit.band == "high" and fuzzy_hit.outcome not in outcomes:
@@ -2074,6 +2291,18 @@ def _interpret_instruction_pass(
                         )
                     )
 
+        for path, (value, source_text) in conditional_predicate_evidence(text).items():
+            evidence.append(
+                _evidence(
+                    field_path=path,
+                    source="explicit" if source_text is not None else "inferred_deterministic",
+                    source_text=source_text,
+                    normalized_value=value,
+                    confidence=0.95,
+                    rule_id="lexical.conditional_predicate",
+                )
+            )
+
     if (
         wants_email_read
         and wants_draft
@@ -2134,6 +2363,22 @@ def _interpret_instruction_pass(
     constraints: list[str] = []
     forbidden: list[str] = []
     contradictions: list[Contradiction] = []
+    for token, candidates in uncertain_negative_operations(text):
+        clarifications.append(
+            Clarification(
+                field="prohibition_scope",
+                question=f"Which operation must be excluded: '{token}' ({', '.join(candidates)})?",
+                reason="An explicit restriction has an uncertain operation; its meaning cannot be silently dropped.",
+            )
+        )
+    for operand in unresolved_negative_evaluation_operands(text, qualification_concept_terms(semantic_selection)):
+        clarifications.append(
+            Clarification(
+                field="prohibition_scope",
+                question=f"What does the restriction '{operand[:240]}' refer to, so I can preserve it?",
+                reason="The explicit evaluation restriction has an unresolved operand; its meaning cannot be silently dropped.",
+            )
+        )
     if unresolved_qualification_scope:
         clarifications.append(
             Clarification(
@@ -2249,7 +2494,33 @@ def _interpret_instruction_pass(
                     reason="The request contains conflicting instructions about public sources.",
                 )
             )
+    write_policy = StructuredPolicy()
     if no_crm:
+        if collection is not None:
+            write_policy = StructuredPolicy(
+                mode="forbid",
+                condition="none",
+                source="explicit",
+                confidence=0.95,
+                rule_id="policy.collection_write_forbidden",
+            )
+            evidence.append(
+                _evidence(
+                    field_path="write_policy",
+                    source="explicit",
+                    source_text=next(
+                        (
+                            span
+                            for span in partition_clause_polarity(directive_text(text))[1]
+                            if _crm_write_prohibited(span)
+                        ),
+                        None,
+                    ),
+                    normalized_value="forbid",
+                    confidence=0.95,
+                    rule_id="policy.collection_write_forbidden",
+                )
+            )
         forbidden.append("gtm.crm_upsert")
         forbidden.append("record.write")
         constraints.append("Do not write contacts or CRM records")
@@ -2257,6 +2528,21 @@ def _interpret_instruction_pass(
             outcomes = [o for o in outcomes if o != "update_crm"]
         if "persist_internal_crm" in outcomes:
             outcomes = [o for o in outcomes if o != "persist_internal_crm"]
+    calendar_write_exclusions = calendar_write_exclusion_observations(text)
+    if calendar_write_exclusions:
+        constraints.append("Do not change the calendar")
+        forbidden.append("calendar.create_event")
+        for span in calendar_write_exclusions:
+            evidence.append(
+                _evidence(
+                    field_path="forbidden_actions.calendar.create_event",
+                    source="explicit",
+                    source_text=span,
+                    normalized_value="calendar.create_event",
+                    confidence=0.95,
+                    rule_id="lexical.calendar_write_exclusion",
+                )
+            )
     if no_publish:
         forbidden.append("gtm.social_publish")
         constraints.append("Do not publish or post to social channels")
@@ -2300,6 +2586,7 @@ def _interpret_instruction_pass(
             _evidence(
                 field_path="send_policy",
                 source=send_policy.source,
+                source_text=explicit_send_exclusions[0] if explicit_send_exclusions else None,
                 normalized_value="forbid",
                 confidence=send_policy.confidence,
                 rule_id=send_policy.rule_id,
@@ -2345,6 +2632,11 @@ def _interpret_instruction_pass(
             and 1 <= int(observed_count) <= 50
             else None
         )
+    if verified_selection is not None and not separate_source_operations:
+        count = _extract_count(verified_selection.antecedent_span)
+    if market_report is not None and not separate_source_operations:
+        count = market_report.quantity
+        local_token = market_report.quantity_token
     qualification_count = _extract_qualification_count(text)
     quantity: int | None
     quantity_provenance: ProvenanceSource | None
@@ -2572,6 +2864,46 @@ def _interpret_instruction_pass(
         label = f"{entities[0].industry or 'target'} in {entities[0].location or 'specified market'}"
     elif entities and entities[0].email:
         label = entities[0].email
+    elif entities and entities[0].type == "company_collection":
+        collection_observation = crm_collection_observation(text)
+        if collection_observation is not None:
+            evidence.append(
+                _evidence(
+                    field_path="target_entities[0]",
+                    source="explicit",
+                    source_text=collection_observation.span[:240],
+                    normalized_value=f"hubspot:company:{collection_observation.selection}",
+                    confidence=entities[0].confidence,
+                    rule_id="lexical.crm_collection",
+                )
+            )
+            for collection_relation in collection_observation.relations:
+                kind, span = collection_relation.kind, collection_relation.span
+                if kind == "contact":
+                    field_path = "target_entities[0].attributes.related_object"
+                    value = "company:associated:contact"
+                    rule = "lexical.crm_collection_reference"
+                elif kind == "missing":
+                    field_path = "target_entities[0].attributes.missing_attribute_fields"
+                    value = "company:missing:" + ",".join(collection_relation.values)
+                    rule = "lexical.crm_collection_attribute_predicate"
+                elif kind == "filter" and collection_observation.attribute_filter:
+                    field_path = "target_entities[0].attributes.company_attribute_filter"
+                    value = f"company:{collection_observation.attribute_filter[0]}:equals:{collection_observation.attribute_filter[1]}"
+                    rule = "lexical.crm_collection_attribute_predicate"
+                else:
+                    continue
+                evidence.append(
+                    _evidence(
+                        field_path=field_path,
+                        source="explicit",
+                        source_text=span[:240],
+                        normalized_value=value,
+                        confidence=0.95,
+                        rule_id=rule,
+                    )
+                )
+        label = "all companies in HubSpot"
     elif entities and entities[0].name:
         label = entities[0].name
     else:
@@ -2583,7 +2915,48 @@ def _interpret_instruction_pass(
     protected_entity_spans = [
         entity.name for entity in entities if isinstance(entity.name, str) and entity.name.strip()
     ]
-    for index, clause_text in enumerate(_segment_clauses(text, protected_spans=protected_entity_spans)):
+    # A standalone reporting constraint may follow a policy sentence. Retain
+    # its exact branch evidence and leave execution support to the planner.
+    report_constraints = {
+        text[row.start : row.end].strip()
+        for row in occurrences
+        if row.observation.parent is None
+        and row.observation.alternative is None
+        and re.fullmatch(
+            r"(?:report|return|include|show|list)\s+only\s+(?:the\s+)?verified\s+(?:results|matches|companies|records|candidates)",
+            row.observation.consequent,
+            re.I,
+        )
+    }
+    clauses: list[str] = []
+    if verified_selection is not None:
+        row = verified_selection.occurrence
+        condition_clause = text[row.start : row.end].strip(" .;")
+        report_constraints.add(condition_clause)
+        segments = [
+            *(
+                _segment_clauses(text[: row.start], protected_spans=protected_entity_spans)
+                if text[: row.start].strip(" .;")
+                else []
+            ),
+            condition_clause,
+            *(
+                _segment_clauses(text[row.end :], protected_spans=protected_entity_spans)
+                if text[row.end :].strip(" .;")
+                else []
+            ),
+        ]
+    else:
+        segments = _segment_clauses(text, protected_spans=protected_entity_spans)
+    for segment in segments:
+        prefix, separator, remainder = segment.partition(". ")
+        if separator and prefix in qualification_prohibitions and remainder in report_constraints:
+            clauses.extend((prefix, remainder))
+        else:
+            clauses.append(segment)
+    if bound_collection_relation and collection is not None and len(collection.relations) > 1:
+        clauses = [collection.span, *(relation.span for relation in collection.relations)]
+    for index, clause_text in enumerate(clauses):
         mapped, material, recognized = _classify_clause(
             clause_text,
             profile_mission=wants_business_profile,
@@ -2592,8 +2965,48 @@ def _interpret_instruction_pass(
             goal_progress_evaluation="evaluate_goal_progress" in outcomes,
             learned_terms=learned_terms,
         )
-        if qualification_prohibitions and clause_text in qualification_prohibitions:
+        if joint_commitments:
+            if joint_mail_calendar_read(clause_text, learned_terms=learned_terms):
+                mapped, material, recognized = ["read_email", "read_calendar"], True, True
+                if joint_commitment_requested(clause_text, learned_terms=learned_terms):
+                    mapped.append("synthesize_research_report")
+            elif joint_commitment_summary_clause(clause_text):
+                mapped, material, recognized = ["synthesize_research_report"], True, True
+        if existing_draft_only and any(
+            existing_prospect_followup_clause(span) for span in operational_positive_spans(clause_text)
+        ):
+            mapped, material, recognized = ["read_crm", "prepare_outreach"], True, True
+        if calendar_conflict_summary and calendar_conflict_summary_clause(clause_text):
+            mapped, material, recognized = ["synthesize_research_report"], True, True
+            if any(
+                row.source == "calendar" for row in source_read_observations(clause_text, learned_terms=learned_terms)
+            ):
+                mapped.insert(0, "read_calendar")
+        if mail_request_summary and mail_request_summary_clause(clause_text):
+            mapped, material, recognized = ["synthesize_research_report"], True, True
+        if bound_collection_relation and collection is not None:
+            # The lexical owner established both endpoints and their reference
+            # against the whole instruction; no independent contact-source job.
+            endpoints = {
+                span.casefold().strip(" .!?")
+                for span in (collection.span, text, *(relation.span for relation in collection.relations))
+            }
+            if clause_text.casefold().strip(" .!?") in endpoints:
+                mapped, material, recognized = ["read_crm"], True, True
+        if (
+            clause_text in qualification_prohibitions
+            or clause_text in report_constraints
+            or clause_text in calendar_write_exclusions
+        ):
             mapped, material, recognized = [], True, True
+        # A recognized local collection relation cannot silently become a
+        # generic CRM read when the aggregate cannot represent its source and
+        # dependent missingness result together with other operations.
+        local_collection = crm_collection_observation(clause_text) if collection is None else None
+        if local_collection is not None and local_collection.missing_attribute_fields:
+            material, recognized = True, False
+        if market_report is None and verified_market_report_observation(clause_text) is not None:
+            material, recognized = True, False
         # A leading source phrase is accounted only when linked to an actual
         # positive research operation by the source observation above.
         if re.fullmatch(
@@ -2720,6 +3133,30 @@ def _interpret_instruction_pass(
         quantity_source=quantity_provenance or "unresolved",
         label=label,
     )
+
+    if bound_contact_relation:
+        success.append(
+            SuccessCriterion(
+                description="Each company has a complete associated contact retrieval with provider identity evidence",
+                measurable=True,
+            )
+        )
+
+    if bound_missing_relation:
+        success.append(
+            SuccessCriterion(
+                description="Each requested company attribute has a provider-backed present or missing observation",
+                measurable=True,
+            )
+        )
+
+    if bound_filter_relation:
+        success.append(
+            SuccessCriterion(
+                description="All stored company records matching the explicit property predicate are returned; unknown values and zero matches are reported with evidence",
+                measurable=True,
+            )
+        )
 
     if qualification_prohibitions and "qualify_prospects" not in outcomes:
         success = [
@@ -2856,6 +3293,30 @@ def _interpret_instruction_pass(
                 )
             ]
 
+    if joint_commitments and set(outcomes) - {"read_email", "read_calendar", "synthesize_research_report"}:
+        clarifications.append(
+            Clarification(
+                field="commitment_summary_scope",
+                question="Should the review use only email and the primary calendar?",
+                reason="Joint review supports the named read sources without any external effects.",
+            )
+        )
+    if calendar_conflict_summary and set(outcomes) - {"read_calendar", "synthesize_research_report"}:
+        clarifications.append(
+            Clarification(
+                field="calendar_summary_scope",
+                question="Should conflicts be evaluated on the primary calendar alone or across other sources?",
+                reason="The evidence-bound conflict review supports one calendar.",
+            )
+        )
+    if mail_request_summary and set(outcomes) - {"read_email", "synthesize_research_report"}:
+        clarifications.append(
+            Clarification(
+                field="mail_summary_scope",
+                question="Should the request summary be based on email alone, or combine other sources?",
+                reason="The current evidence-bound summary supports one mailbox source.",
+            )
+        )
     emailish = wants_draft or "email" in lower or "message" in lower
     if (
         emailish
@@ -3026,6 +3487,7 @@ def _interpret_instruction_pass(
         quantity_provenance=quantity_provenance,
         qualification_quantity=qualification_count,
         send_policy=send_policy,
+        write_policy=write_policy,
         target_entities=entities,
         constraints=constraints,
         forbidden_outcomes=forbidden,

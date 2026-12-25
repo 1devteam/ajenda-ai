@@ -9,10 +9,10 @@ execution authority.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.services.mission_composition.artifact_schemas import crm_filtered_collection_evidence
 from backend.services.mission_composition.deliverable_completion import MaterializedArtifact
 from backend.services.tools.mission_input_binding import handler_output_for_task
 
@@ -66,7 +66,18 @@ def materialized_artifact_for_task(task: ExecutionTask) -> MaterializedArtifact 
                 return None
         else:
             return None
-    return MaterializedArtifact(artifact_key=artifact_key, payload=payload)
+    evidence = crm_filtered_collection_evidence(metadata, output) if artifact_key == "crm_records" else None
+    from backend.services.mission_acceptance import verified_fallback_evidence
+
+    verified_evidence = (
+        verified_fallback_evidence(metadata, output) if artifact_key == "verified_prospect_candidates" else None
+    )
+    return MaterializedArtifact(
+        artifact_key=artifact_key,
+        payload=payload,
+        crm_collection_evidence=evidence,
+        verified_result_evidence=verified_evidence,
+    )
 
 
 def collect_materialized_artifacts(tasks: list[ExecutionTask]) -> tuple[MaterializedArtifact, ...]:
@@ -84,16 +95,16 @@ def collect_materialized_artifacts(tasks: list[ExecutionTask]) -> tuple[Material
         first = payloads[0]
         if any(payload != first for payload in payloads[1:]):
             continue
-        collected.append(MaterializedArtifact(artifact_key=artifact_key, payload=first))
+        collected.append(first)
     return tuple(collected)
 
 
-def _group_materialized_payloads(tasks: list[ExecutionTask]) -> dict[str, list[Any]]:
-    grouped: dict[str, list[Any]] = defaultdict(list)
+def _group_materialized_payloads(tasks: list[ExecutionTask]) -> dict[str, list[MaterializedArtifact]]:
+    grouped: dict[str, list[MaterializedArtifact]] = defaultdict(list)
     for task in sorted(tasks, key=lambda item: str(item.id)):
         artifact = materialized_artifact_for_task(task)
         if artifact is not None:
-            grouped[artifact.artifact_key].append(artifact.payload)
+            grouped[artifact.artifact_key].append(artifact)
     return grouped
 
 

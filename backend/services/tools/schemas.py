@@ -147,6 +147,8 @@ class ActionResult(BaseModel):
 class RecordSearchInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    active_prospects_only: bool = False
+
     record_type: str = Field(min_length=1, max_length=80)
     query: str = Field(default="", max_length=240)
     filters: dict[str, Any] = Field(default_factory=dict)
@@ -253,7 +255,11 @@ class ResearchReportInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     objective: str = Field(min_length=1, max_length=1000)
-    source_kind: Literal["research", "internal_crm"] = "research"
+    source_kind: Literal["research", "internal_crm", "mail_requests", "calendar_conflicts", "joint_commitments"] = (
+        "research"
+    )
+    email_messages: dict[str, Any] | None = None
+    calendar_events: dict[str, Any] | None = None
     prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=100)
     binding_required: bool = False
     # A read-only result can explain a completed, source-proven empty search;
@@ -263,6 +269,8 @@ class ResearchReportInput(BaseModel):
 
 class FollowupDraftInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    prospects: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
 
     recipient_name: str = Field(default="there", max_length=160)
     topic: str = Field(default="next steps", max_length=240)
@@ -530,6 +538,7 @@ class GtmEmailCheckInput(BaseModel):
 
     query: str = Field(default="is:unread", min_length=1, max_length=500)
     limit: int = Field(default=5, ge=1, le=50)
+    include_body: bool = False
 
 
 class GtmCrmUpsertInput(BaseModel):
@@ -565,6 +574,7 @@ class WebResearchInput(BaseModel):
     fetch_public_page: bool = False
     # When true, governed public search (DDG) runs — elevates side-effect to EXTERNAL_READ.
     include_public_search: bool = False
+    public_only: bool = False
     local_fixture_only: bool = False
     limit: int = Field(default=5, ge=1, le=20)
     timeout_seconds: float = Field(default=5.0, ge=0.5, le=10.0)
@@ -591,7 +601,7 @@ class ResearchObserveContactsInput(BaseModel):
     local_fixture_only: bool = False
     # Company verification and contact observation are separate outcomes.
     collect_contacts: bool = True
-    minimum_verified_quantity: int | None = Field(default=None, ge=1, le=20)
+    minimum_verified_quantity: int | None = Field(default=None, ge=0, le=20)
     context: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

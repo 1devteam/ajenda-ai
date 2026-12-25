@@ -343,12 +343,21 @@ def test_rg_claimed_lease_survives_restart_boundary_and_completes_once(
     second_restart_session = session_factory()
     try:
         second_runtime = WorkerRuntimeService(second_restart_session, queue_adapter)
-        with pytest.raises(ValueError, match="task is not running"):
+        with pytest.raises(ValueError, match="completion requires the current active claim"):
             second_runtime.complete(
                 tenant_id=tenant_id,
                 lease_id=lease_id,
                 worker_id=worker_id,
             )
+        task_after_retry = second_restart_session.get(ExecutionTask, task_id)
+        lease_after_retry = second_restart_session.get(WorkerLease, lease_id)
+        assert task_after_retry is not None
+        assert task_after_retry.status == ExecutionTaskState.COMPLETED.value
+        assert lease_after_retry is not None
+        assert lease_after_retry.status == WorkerLeaseState.RELEASED.value
+        assert redis_client.llen(f"ajenda:queue:{tenant_id}:processing") == 0
+        assert redis_client.get(f"ajenda:queue:{tenant_id}:lease:{task_id}") is None
+        assert _audit_actions(second_restart_session, tenant_id).count("task_completed") == 1
     finally:
         second_restart_session.close()
 
@@ -732,7 +741,7 @@ def test_rg_duplicate_completion_rejected_without_processing_regression(
         [action for action in _audit_actions(pg_session, tenant_id) if action == "task_completed"]
     )
 
-    with pytest.raises(ValueError, match="task is not running"):
+    with pytest.raises(ValueError, match="completion requires the current active claim"):
         runtime.complete(tenant_id=tenant_id, lease_id=lease_id, worker_id=worker_id)
 
     pg_session.refresh(task)

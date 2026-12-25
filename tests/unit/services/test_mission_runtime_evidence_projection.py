@@ -136,6 +136,7 @@ def test_projection_names_declared_artifact_when_completed_output_is_missing() -
         id=uuid4(),
         execution_task_id=task.id,
         tenant_id=tenant_id,
+        mission_id=mission_id,
         collection_status="collected",
         evidence_type="execution_trace",
         evidence_source="test",

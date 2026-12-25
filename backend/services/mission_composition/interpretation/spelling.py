@@ -7,6 +7,7 @@ installed and AJENDA_MISSION_INTERPRETER_SPELLING_ENABLED is true.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 # High-confidence, domain-safe replacements only (never ability names / IDs).
@@ -52,7 +53,7 @@ class SpellingCorrection:
     original: str
     replacement: str
     confidence: float
-    source: str  # builtin | symspell
+    source: str  # builtin | symspell | contextual.<lexical_role>
 
 
 def apply_spelling_candidates(text: str) -> tuple[str, list[SpellingCorrection], list[str]]:
@@ -89,3 +90,36 @@ def apply_spelling_candidates(text: str) -> tuple[str, list[SpellingCorrection],
     # Available but unused without a shipped frequency dictionary (avoid unsafe guesses).
     _ = getattr(symspell_mod, "SymSpell", None)
     return out, corrections, components
+
+
+def single_edit_candidates(token: str, vocabulary: Iterable[str]) -> tuple[str, ...]:
+    """Find bounded lexical candidates; this never corrects or authorizes text.
+
+    A single insertion, deletion, substitution or adjacent transposition may
+    expose an uncertain operation. Existing vocabulary is supplied by its
+    owner; no mission-specific typo replacement list is introduced.
+    """
+    token = token.casefold()
+    if len(token) < 4 or not token.isalpha():
+        return ()
+    words = {word.casefold() for word in vocabulary if len(word) >= 4 and word.isalpha()}
+    if token in words:
+        return ()
+
+    def near(word: str) -> bool:
+        if len(word) == len(token):
+            positions = [i for i, (left, right) in enumerate(zip(token, word, strict=True)) if left != right]
+            if len(positions) == 1:
+                return True
+            return (
+                len(positions) == 2
+                and positions[1] == positions[0] + 1
+                and token[positions[0]] == word[positions[1]]
+                and token[positions[1]] == word[positions[0]]
+            )
+        if abs(len(word) - len(token)) != 1:
+            return False
+        longer, shorter = (word, token) if len(word) > len(token) else (token, word)
+        return any(longer[:i] + longer[i + 1 :] == shorter for i in range(len(longer)))
+
+    return tuple(sorted(word for word in words if near(word)))

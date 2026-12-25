@@ -11,6 +11,7 @@ from backend.db.tenant_session import activate_tenant_session
 from backend.repositories.durable_learning_signal_repository import DurableLearningSignalRepository
 from backend.repositories.evidence_repository import EvidenceRepository
 from backend.services.durable_experience_consolidation import DurableExperienceConsolidationService
+from backend.services.knowledge.context_resolution import resolve_durable_conditions
 from backend.services.knowledge.knowledge_applicability import (
     ContextConditionAssertion,
     KnowledgeApplicabilityContext,
@@ -185,6 +186,7 @@ class KnowledgeInformedDecisionSupportInput(BaseModel):
     criteria: tuple[KnowledgeDecisionCriterion, ...]
     query: KnowledgeRetrievalQuery
     applicability_context: KnowledgeApplicabilityContext
+    condition_source_evidence_ids: tuple[uuid.UUID, ...] = ()
 
 
 class ConsolidateLearningHistoryInput(BaseModel):
@@ -516,6 +518,23 @@ def knowledge_inform_decision(invocation: ToolInvocation, context: ActionRuntime
     try:
         activate_tenant_session(session, context.tenant_id)
         retrieval = retrieve_current_knowledge(session, tenant_id=context.tenant_id, query=payload.query)
+        if payload.condition_source_evidence_ids:
+            if payload.applicability_context.condition_assertions:
+                raise ValueError("Choose source evidence resolution or explicit assertions, not both")
+            required_keys = {
+                key
+                for match in retrieval.matches
+                for key in (*match.proposition.scope_conditions, *match.proposition.invalidation_conditions)
+            }
+            resolved_context = resolve_durable_conditions(
+                session=session,
+                tenant_id=context.tenant_id,
+                mission_id=context.mission_id,
+                context=payload.applicability_context,
+                required_keys=required_keys,
+                evidence_ids=(str(item) for item in payload.condition_source_evidence_ids),
+            )
+            payload = payload.model_copy(update={"applicability_context": resolved_context})
         applicability = resolve_knowledge_applicability(retrieval=retrieval, context=payload.applicability_context)
         support = evaluate_knowledge_decision_support(
             decision_id=payload.decision_id,
@@ -770,6 +789,8 @@ def _resolve_historical_episode_evidence(
         episode_id = reference.episode_id if reference is not None else f"legacy:{signal.signal_id}"
         if episode_id not in episode_ids:
             continue
+        if not signal.outcome_observation_lineages:
+            raise ValueError("Knowledge ancestry lacks verified outcome observation provenance")
         existing = resolved.get(episode_id)
         candidate = (str(record.id), signal)
         if existing is not None and existing[1] != signal:

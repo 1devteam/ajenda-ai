@@ -16,7 +16,7 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     PlannedStepPreview,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOB_CATALOG, BUSINESS_JOBS_BY_KEY
+from backend.services.mission_composition.job_catalog import BUSINESS_JOB_CATALOG
 from backend.services.mission_composition.plan_compiler import temporal_read_dependency
 from backend.services.ontology.algorithms import evaluate_composition_algorithms
 
@@ -51,7 +51,8 @@ def collect_layer_gaps(
     """Collect interpreter, algorithm, and planner gaps together. Never invent work."""
 
     gaps: list[LayerGap] = []
-    job_keys = {job.job_key for job in jobs}
+    jobs_by_key = {job.job_key: job for job in jobs}
+    job_keys = set(jobs_by_key)
     produced = {output for job in jobs for output in job.produced_outputs}
     sources = intent_input_sources(intent) | produced
 
@@ -71,6 +72,11 @@ def collect_layer_gaps(
         # These new meaning fields are not yet guaranteed by a declared artifact
         # contract. Do not silently assert a complete executable proposal.
         for requirement in intent.deliverable_request.fields:
+            if requirement.field_key == "services" and {
+                "research.verify_public_candidates",
+                "research.synthesize_report",
+            } <= {step.action_name for step in planned_steps if not step.compile_gap}:
+                continue
             if requirement.field_key in {"business_information", "services"}:
                 gaps.append(
                     _gap(
@@ -313,15 +319,36 @@ def collect_layer_gaps(
                 message="The comparison operands are understood; the current compiler cannot bind both operands and a comparison result.",
             )
         )
-    if "conditional_operation_scope" in intent.context_requirements:
-        gaps.append(
-            _gap(
-                layer="planner",
-                code="conditional_plan_unsupported",
-                field="planned_steps",
-                message="The conditional relationship is understood; the existing compiler cannot yet bind its predicate and conditional branches.",
-            )
+    fallback_bound = (
+        intent.verified_result_target is not None
+        and {step.action_name for step in planned_steps if not step.compile_gap}
+        == {"web.research", "research.verify_public_candidates"}
+        and any(
+            step.action_name == "research.verify_public_candidates"
+            and step.tool_input.get("minimum_verified_quantity") == 0
+            for step in planned_steps
         )
+    )
+    if "conditional_operation_scope" in intent.context_requirements and not fallback_bound:
+        conditions = [
+            entry
+            for entry in intent.interpretation_evidence
+            if entry.rule_id == "lexical.conditional_relation" and entry.field_path.endswith(".condition")
+        ]
+        for condition_entry in [*conditions] if conditions else [None]:
+            field = condition_entry.field_path if condition_entry is not None else "planned_steps"
+            predicate = condition_entry.source_text if condition_entry is not None else None
+            message = "The conditional relationship has no qualified execution binding."
+            if predicate:
+                message += f" Condition: {predicate[:650]}."
+            gaps.append(
+                _gap(
+                    layer="planner",
+                    code="conditional_plan_unsupported",
+                    field=field,
+                    message=message + " Named work is retained as a blocked preview.",
+                )
+            )
     if quantity_unsupported:
         gaps.append(
             _gap(
@@ -440,7 +467,7 @@ def collect_layer_gaps(
                     ),
                 )
             )
-        step_job = BUSINESS_JOBS_BY_KEY.get(step.job_key)
+        step_job = jobs_by_key.get(step.job_key)
         if step_job is None:
             continue
         bound_outputs = {binding.get("output_path", "").lstrip("$.") for binding in step.input_bindings}
@@ -463,9 +490,9 @@ def collect_layer_gaps(
             )
 
     unique: list[LayerGap] = []
-    seen: set[tuple[str, str, str]] = set()
+    seen: set[tuple[str, str, str, str, bool]] = set()
     for gap in gaps:
-        key = (gap.layer, gap.code, gap.field)
+        key = (gap.layer, gap.code, gap.field, gap.message, gap.blocking)
         if key in seen:
             continue
         seen.add(key)
@@ -493,7 +520,6 @@ def clarifications_from_layer_gaps(
             "research_source_unresolved",
             "repeated_source_plan_unsupported",
             "quantity_plan_unsupported",
-            "conditional_plan_unsupported",
             "comparison_plan_unsupported",
             "temporal_plan_unsupported",
             "temporal_plan_incomplete",
@@ -504,6 +530,11 @@ def clarifications_from_layer_gaps(
             continue
         field = f"{gap.layer}.{gap.code}"
         question = gap.message
+        if gap.code == "conditional_plan_unsupported":
+            field = gap.field
+            question = (gap.message + " Restate the complete mission with the intended condition and consequence.")[
+                :1000
+            ]
         key = (field, question)
         if key in seen:
             continue

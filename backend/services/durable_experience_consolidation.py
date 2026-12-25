@@ -107,7 +107,11 @@ def _episode_input(signal: DecisionLearningSignal) -> ExperienceEpisodeInput:
     return ExperienceEpisodeInput(
         episode_id=reference.episode_id if reference else f"legacy:{signal.signal_id}",
         signal=signal,
-        observation_time_provenance=_observation_provenance(signal),
+        observation_time_provenance=(
+            _observation_provenance(signal)
+            if signal.outcome_observation_lineages
+            else ObservationTimeProvenance.UNKNOWN
+        ),
     )
 
 

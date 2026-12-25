@@ -175,6 +175,36 @@ def execute_canonical_action(
         return record
 
 
+def observe_fixture_measurement(*, factory, queue_adapter, tenant_id, mission_id, subject_id, metric, value, label):
+    """Seed a synthetic measurement source and observe it through the real read owner."""
+    observed_at = datetime.now(UTC)
+    record_id = f"measurement-{label}"
+    with factory() as setup:
+        TenantInternalRecordRepository(setup).write_record(
+            tenant_id=tenant_id,
+            record_type="document",
+            record_id=record_id,
+            data={
+                "subject_type": "opportunity",
+                "subject_id": subject_id,
+                "metric": metric,
+                "observed_value": value,
+                "observed_at": observed_at.isoformat(),
+            },
+        )
+        setup.commit()
+    record = execute_canonical_action(
+        factory=factory,
+        queue_adapter=queue_adapter,
+        tenant_id=tenant_id,
+        mission_id=mission_id,
+        action="record.read",
+        action_input={"record_type": "document", "record_id": record_id},
+        worker_label=f"measurement-{label}",
+    )
+    return observed_at, record
+
+
 def materialize_canonical_decision_episode(
     *,
     factory: Any,
@@ -264,7 +294,16 @@ def materialize_canonical_decision_episode(
         runtime_authority_metadata=execution_authority,
     )
     executed_at = datetime.fromisoformat(str(execution.structured_payload["executed_at"]))
-    observed_at = executed_at + timedelta(milliseconds=1)
+    observed_at, observation = observe_fixture_measurement(
+        factory=factory,
+        queue_adapter=queue_adapter,
+        tenant_id=tenant_id,
+        mission_id=mission_id,
+        subject_id=subject_id,
+        metric="conversion",
+        value=1.0,
+        label=str(index),
+    )
     outcome = execute_canonical_action(
         factory=factory,
         queue_adapter=queue_adapter,
@@ -300,7 +339,7 @@ def materialize_canonical_decision_episode(
                 }
             ],
             "source_observed_at": observed_at.isoformat(),
-            "evidence_ids": [str(execution.id)],
+            "evidence_ids": [str(execution.id), str(observation.id)],
             "attribution_evidence": {
                 "executed_at": executed_at.isoformat(),
                 "execution_evidence_ids": [str(execution.id)],

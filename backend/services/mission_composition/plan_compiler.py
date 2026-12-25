@@ -15,7 +15,12 @@ from backend.services.mission_composition.contracts import (
     MissionIntent,
     PlannedStepPreview,
 )
-from backend.services.mission_composition.job_catalog import BUSINESS_JOBS_BY_KEY, job_for_intent
+from backend.services.mission_composition.job_catalog import (
+    BUSINESS_JOBS_BY_KEY,
+    crm_uses_observed_contact_destination,
+    draft_uses_existing_prospects,
+    job_for_intent,
+)
 from backend.services.tools.action_registry import get_default_action_registry
 from backend.services.tools.schemas import SideEffectClass
 
@@ -60,7 +65,7 @@ def _binding_input_path(*, action_name: str, output_name: str) -> str | None:
     }:
         return "$.input.prospects"
     if action_name == "research.synthesize_report":
-        return "$.input.prospects"
+        return f"$.input.{output_name}" if output_name in {"email_messages", "calendar_events"} else "$.input.prospects"
     if action_name in {"vertical.finance.prepare_reconciliation", "vertical.finance.prepare_invoice_drafts"}:
         return "$.input.revenue_records"
     if action_name == "decision.recommend_next_action":
@@ -87,6 +92,7 @@ def _binding_input_path(*, action_name: str, output_name: str) -> str | None:
             "qualified_prospects",
             "enriched_prospects",
             "researched_prospects",
+            "verified_prospect_candidates",
         }:
             return f"$.input.context.{output_name}"
         return "$.input.context.upstream"
@@ -138,7 +144,28 @@ def _temporal_read_binding(intent: MissionIntent | None) -> tuple[tuple[str, str
     if (
         intent is None
         or intent.interpreter_version
-        not in {"29", "30", "31", "32", "33", "35", "36", "38", "39", "40", "41", "42", "43", "44"}
+        not in {
+            "29",
+            "30",
+            "31",
+            "32",
+            "33",
+            "35",
+            "36",
+            "38",
+            "39",
+            "40",
+            "41",
+            "42",
+            "43",
+            "44",
+            "45",
+            "46",
+            "47",
+            "48",
+            "49",
+            "50",
+        }
         or "temporal_operation_scope" not in intent.context_requirements
     ):
         return None
@@ -183,7 +210,7 @@ def _temporal_read_binding(intent: MissionIntent | None) -> tuple[tuple[str, str
     )
 
     terms = resolved_temporal_source_terms(
-        intent.raw_instruction, intent.normalized_instruction, intent.temporal_source_overrides
+        intent.language_source(), intent.normalized_instruction, intent.temporal_source_overrides
     )
     return (first[1], second[1]), {
         first[1]: canonical_ordered_read_span(row["before"], terms),
@@ -310,6 +337,12 @@ def _relationship_contract_valid(intent: MissionIntent | None) -> bool:
         "42",
         "43",
         "44",
+        "45",
+        "46",
+        "47",
+        "48",
+        "49",
+        "50",
     }:
         return True
     try:
@@ -317,6 +350,9 @@ def _relationship_contract_valid(intent: MissionIntent | None) -> bool:
     except ValueError:
         return False
     return True
+
+
+CONDITIONAL_PREVIEW_GAP = "Conditional relationship has no qualified execution binding; preview only."
 
 
 def compile_planned_steps(
@@ -333,14 +369,29 @@ def compile_planned_steps(
         "unresolved_research_source",
         "repeated_source_scope",
         "quantity_scope_unsupported",
-        "conditional_operation_scope",
         "comparison_scope",
         "reference_language_scope",
         "inbox_draft_scope",
         "quotation_unresolved",
     }.intersection(intent.context_requirements):
         return []  # Existing compiler lacks source-specific quantity and artifact binding.
+    # Named work survives an unresolved condition. The existing preview
+    # contract carries its gap, but no executable graph or plan is emitted.
+    from backend.services.mission_composition.interpretation.lexical import conditional_occurrences
+
+    has_condition = intent is not None and (
+        "conditional_operation_scope" in intent.context_requirements
+        or bool(conditional_occurrences(intent.normalized_instruction))
+    )
+    conditional_hold = has_condition
     ready = [item for item in selections if item.selection_status == "selected" and item.readiness == "ready"]
+    if conditional_hold and intent is not None and intent.verified_result_target is not None:
+        # Only the existing source + identity-verification lane is supported.
+        # No conditional writes, sends, or reports are authorized by this binding.
+        conditional_hold = len(ready) != 2 or {item.action_name for item in ready} != {
+            "web.research",
+            "research.verify_public_candidates",
+        }
     selected_keys = {item.job_key for item in ready}
     temporal_binding = _temporal_read_binding(intent)
     temporal = temporal_binding[0] if temporal_binding else None
@@ -353,6 +404,8 @@ def compile_planned_steps(
 
     for index, selection in enumerate(ready, start=1):
         job = BUSINESS_JOBS_BY_KEY.get(selection.job_key)
+        if job is not None and draft_uses_existing_prospects(intent):
+            job = job_for_intent(job, intent)
         produced = job.produced_outputs[0] if job and job.produced_outputs else f"{selection.action_name}_result"
         depends_on: list[str] = []
         input_bindings: list[dict[str, str]] = []
@@ -395,6 +448,21 @@ def compile_planned_steps(
                 input_path = _binding_input_path(action_name=selection.action_name, output_name=output_name)
                 if input_path is None:
                     continue
+                if (
+                    dep_job == "research.observe_sources"
+                    and selection.action_name == "gtm.crm_upsert"
+                    and crm_uses_observed_contact_destination(intent)
+                ):
+                    output_name = "observed_contacts"
+                    input_path = "$.input.context.observed_contacts"
+                if (
+                    dep_job == "research.observe_sources"
+                    and selection.action_name in {"sales.qualify", "sales.score_lead"}
+                    and "research.verify_public_candidates" in selected_keys
+                ):
+                    # The independent identity verifier owns the company set.
+                    output_name = "observed_contacts"
+                    input_path = "$.input.context.observed_contacts"
                 input_bindings.append(
                     {
                         "from_step": dep_step.step_key,
@@ -403,10 +471,15 @@ def compile_planned_steps(
                         "input_path": input_path,
                     }
                 )
-                if dep_job == "research.observe_sources" and selection.action_name in {
-                    "sales.qualify",
-                    "sales.score_lead",
-                }:
+                if (
+                    dep_job == "research.observe_sources"
+                    and "research.verify_public_candidates" not in selected_keys
+                    and selection.action_name
+                    in {
+                        "sales.qualify",
+                        "sales.score_lead",
+                    }
+                ):
                     input_bindings.append(
                         {
                             "from_step": dep_step.step_key,
@@ -436,6 +509,10 @@ def compile_planned_steps(
                 compile_gap = str(exc)[:500]
                 tool_input = {}
 
+        if conditional_hold:
+            compile_gap = CONDITIONAL_PREVIEW_GAP + (f" Input: {compile_gap}" if compile_gap else "")
+            compile_gap = compile_gap[:500]
+
         step = PlannedStepPreview(
             step_key=f"ability-{_slug(selection.action_name)}",
             sequence=index,
@@ -455,6 +532,28 @@ def compile_planned_steps(
         steps.append(step)
         step_by_job[selection.job_key] = step
 
+    if has_condition and not conditional_hold:
+        discovery = next((step for step in steps if step.action_name == "web.research"), None)
+        verifier = next((step for step in steps if step.action_name == "research.verify_public_candidates"), None)
+        if (
+            discovery is None
+            or verifier is None
+            or any(step.compile_gap for step in steps)
+            or discovery.tool_input.get("include_public_search") is not True
+            or verifier.tool_input.get("local_fixture_only") is not False
+            or verifier.tool_input.get("minimum_verified_quantity") != 0
+            or discovery.step_key not in verifier.depends_on
+        ):
+            steps = [
+                step.model_copy(
+                    update={
+                        "compile_gap": (
+                            CONDITIONAL_PREVIEW_GAP + (f" Input: {step.compile_gap}" if step.compile_gap else "")
+                        )[:500]
+                    }
+                )
+                for step in steps
+            ]
     # Re-number sequences after dependency-preserving order (already catalog-sorted upstream).
     for index, step in enumerate(steps, start=1):
         steps[index - 1] = step.model_copy(update={"sequence": index})
@@ -507,6 +606,10 @@ def compile_task_graph_preview(
     *,
     selections: list[AbilitySelection] | None = None,
 ) -> dict[str, Any]:
+    # Prevent partial admission even when a caller uses this compiler directly.
+    # The semantic proposal retains the steps; the executable graph does not.
+    if any((step.compile_gap or "").startswith(CONDITIONAL_PREVIEW_GAP) for step in steps):
+        steps = []
     nodes: list[dict[str, Any]] = []
     edges: list[dict[str, Any]] = []
     for step in steps:
@@ -596,6 +699,8 @@ def compile_plan_payload(
 ) -> dict[str, Any]:
     """Payload compatible with MissionPlanCreate / build_mission_plan_contract_metadata."""
 
+    if any((step.compile_gap or "").startswith(CONDITIONAL_PREVIEW_GAP) for step in steps):
+        steps = []
     planned_steps: list[dict[str, Any]] = []
     key_to_sequence = {step.step_key: step.sequence for step in steps}
     for step in steps:

@@ -405,3 +405,50 @@ def test_local_fixture_read_still_requires_manifest_approval_and_binds_payload(
     task.metadata_json["tool_invocation"]["input"]["local_fixture_only"] = False
     with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
         authority.authorize(task=task, context=_context())
+
+
+def test_public_discovery_and_bound_verification(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provider checks repeat after binding and reject a private candidate."""
+    _allow_promotion(monkeypatch)
+    authority = ToolRuntimeAuthority()
+    search = _task(
+        action="web.research",
+        input_payload={"query": "Dallas library", "include_public_search": True, "public_only": True},
+    )
+    authority.authorize(task=search, context=_context())
+    verify = _task(
+        action="research.verify_public_candidates",
+        input_payload={
+            "binding_required": True,
+            "context": {"source": "public_search"},
+            "prospects": [{"source_scope": "public_search", "company": "Library"}],
+        },
+    )
+    authority.authorize(task=verify, context=_context())
+    verify.metadata_json["tool_invocation"]["input"]["prospects"][0]["source_scope"] = "tenant_internal"
+    with pytest.raises(ToolRuntimeAuthorityError, match="current task-bound human approval"):
+        authority.authorize(task=verify, context=_context())
+
+
+def test_public_search_cannot_read_private_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    from backend.services.tools import standalone_actions as actions
+    from backend.services.tools.schemas import ActionRuntimeContext
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        pytest.fail("private source accessed")
+
+    for name in (
+        "resolve_record_store",
+        "default_crm_client",
+        "default_company_and_domain",
+        "resolve_business_context",
+    ):
+        monkeypatch.setattr(actions, name, unexpected)
+    monkeypatch.setattr(actions, "_fetch_duckduckgo_instant_answer", lambda **kw: {"real": True, "results": []})
+    result = actions.web_research(
+        ToolInvocation(
+            action="web.research", input={"query": "Dallas library", "include_public_search": True, "public_only": True}
+        ),
+        ActionRuntimeContext(tenant_id="tenant", task_id=uuid.uuid4(), worker_id="worker", lease_id="lease"),
+    )
+    assert result.output["internal_records"] == result.output["crm_brain_matches"] == []

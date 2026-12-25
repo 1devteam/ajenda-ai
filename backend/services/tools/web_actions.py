@@ -1190,7 +1190,7 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         and item.get("kind") in {"email", "phone"}
         and str(item.get("value") or "").strip()
     }
-    minimum = payload.minimum_verified_quantity or limit
+    minimum = limit if payload.minimum_verified_quantity is None else payload.minimum_verified_quantity
     accept_met = (
         len(accepted_observation_urls) >= limit
         if payload.collect_contacts
@@ -1212,6 +1212,24 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
         and bool(pages)
         and all(page.get("real") is True for page in pages)
     )
+    empty_evidence = (
+        not raw_prospects
+        and bool(valid_empty_upstream)
+        and all(
+            item.get("evidence_coverage") != "incomplete"
+            and item.get("source_action") == "web.research"
+            and item["source_task_id"].strip()
+            for item in valid_empty_upstream
+        )
+    ) or (
+        completed_identity_rejection
+        and all(
+            prospect_source_url(prospect) in {page.get("url") for page in pages if page.get("real") is True}
+            for prospect in raw_prospects
+        )
+    )
+    if not payload.collect_contacts and minimum == 0 and not verified_prospect_candidates:
+        accept_met = empty_evidence
     identity_urls: list[str] = []
     for candidate in verified_prospect_candidates:
         candidate_identity_urls = candidate.get("identity_evidence_urls")
@@ -1278,12 +1296,15 @@ def research_observe_contacts(invocation: ToolInvocation, context: ActionRuntime
                     else {}
                 ),
             }
-            if not raw_prospects and valid_empty_upstream and not payload.collect_contacts
+            if not raw_prospects
+            and valid_empty_upstream
+            and not payload.collect_contacts
+            and (minimum != 0 or empty_evidence)
             else {
                 "classification": "valid_empty",
                 "reason": "completed public identity verification rejected all candidate sources",
             }
-            if completed_identity_rejection
+            if completed_identity_rejection and (minimum != 0 or empty_evidence)
             else None
         ),
         "real": (

@@ -21,6 +21,7 @@ from backend.domain.lineage_record import LineageRecord
 from backend.domain.worker_lease import WorkerLease
 from backend.repositories.runtime_queue_dispatch_repository import QueuePublicationObservation
 from backend.services.mission_composition.deliverable_runtime_artifacts import declared_artifact_key
+from backend.services.runtime_information_observation import observe_information
 from backend.services.tools.mission_input_binding import graph_node_key_for_task, handler_output_for_task
 
 
@@ -68,6 +69,7 @@ class MissionRuntimeEvidenceProjection(BaseModel):
     contradictions: list[str] = Field(default_factory=list)
     missing_evidence: list[str] = Field(default_factory=list)
     first_divergence: str | None = None
+    information_observation: dict[str, Any] = Field(default_factory=dict)
 
 
 def _metadata(metadata: dict[str, Any], key: str) -> dict[str, Any]:
@@ -345,11 +347,19 @@ def build_mission_runtime_evidence_projection(
             leases_by_task.setdefault(str(lease.task_id), []).append(lease)
     lineage_by_task: dict[str, list[LineageRecord]] = {}
     for lineage_record in lineage:
-        if lineage_record.tenant_id == tenant_id and lineage_record.task_id is not None:
+        if (
+            lineage_record.tenant_id == tenant_id
+            and lineage_record.mission_id == mission_id
+            and str(lineage_record.task_id) in scoped_task_ids
+        ):
             lineage_by_task.setdefault(str(lineage_record.task_id), []).append(lineage_record)
     evidence_by_task: dict[str, list[EvidenceRecord]] = {}
     for evidence_record in evidence:
-        if evidence_record.tenant_id == tenant_id and evidence_record.execution_task_id is not None:
+        if (
+            evidence_record.tenant_id == tenant_id
+            and evidence_record.mission_id == mission_id
+            and str(evidence_record.execution_task_id) in scoped_task_ids
+        ):
             evidence_by_task.setdefault(str(evidence_record.execution_task_id), []).append(evidence_record)
 
     queue = _metadata(mission_metadata, "runtime_queue_admission")
@@ -390,14 +400,7 @@ def build_mission_runtime_evidence_projection(
         if task_id not in materialized_ids:
             contradictions.append(f"task:{task_id}:exists_without_materialization_reference")
 
-        queue_observed = task_id in admitted_ids or task.status in {
-            "queued",
-            "claimed",
-            "running",
-            "completed",
-            "failed",
-            "dead_lettered",
-        }
+        queue_observed = task_id in admitted_ids
         nodes.append(
             RuntimeEvidenceNode(
                 id=f"queue:{task_id}",
@@ -543,6 +546,15 @@ def build_mission_runtime_evidence_projection(
                     )
                     continue
                 if not isinstance(raw_record, dict):
+                    record_flows.append(
+                        {
+                            "task_id": task_id,
+                            "artifact_key": str(artifact_key),
+                            "record_index": record_index,
+                            "record_id": None,
+                            "output_summary": _output_summary(raw_record),
+                        }
+                    )
                     continue
                 record_flows.append(
                     {
@@ -632,16 +644,7 @@ def build_mission_runtime_evidence_projection(
                 "queue_publication": _queue_publication_observation(
                     publications.get(task_id, []), available=queue_publications is not None
                 ),
-                "queue_admitted": task_id in admitted_ids
-                or task.status
-                in {
-                    "queued",
-                    "claimed",
-                    "running",
-                    "completed",
-                    "failed",
-                    "dead_lettered",
-                },
+                "queue_admitted": task_id in admitted_ids,
                 "lease_ids": [str(item.id) for item in leases_by_task.get(task_id, [])],
                 "lineage_ids": [str(item.id) for item in lineage_by_task.get(task_id, [])],
                 "evidence_ids": [str(item.id) for item in evidence_by_task.get(task_id, [])],
@@ -649,9 +652,9 @@ def build_mission_runtime_evidence_projection(
             }
         )
 
-    if not tasks:
+    if not task_by_id:
         missing.append("mission:execution_tasks")
-    if tasks and not admitted_ids:
+    if task_by_id and not (admitted_ids & scoped_task_ids):
         missing.append("mission:queue_admission")
 
     first_divergence = None
@@ -690,7 +693,7 @@ def build_mission_runtime_evidence_projection(
             "payload": event.payload_json,
         }
         for event in sorted(audit_events or [], key=lambda item: item.created_at)
-        if event.tenant_id == tenant_id and (event.mission_id is None or event.mission_id == mission_id)
+        if event.tenant_id == tenant_id and event.mission_id == mission_id
     ]
 
     return MissionRuntimeEvidenceProjection(
@@ -708,4 +711,5 @@ def build_mission_runtime_evidence_projection(
         contradictions=sorted(set(contradictions)),
         missing_evidence=sorted(set(missing)),
         first_divergence=first_divergence,
+        information_observation=observe_information(mission_metadata, task_flows, mission_status),
     )

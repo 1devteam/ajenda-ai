@@ -10,14 +10,14 @@ Task state machine (with 'recovering' state added in migration 0004,
 'pending_review' added in migration 0008):
 
     planned → queued | pending_review | cancelled
-    queued → claimed | cancelled
+    queued → claimed | cancelled | pending_review (approval withdrawn)
     claimed → queued | running | cancelled | dead_lettered
-    running → blocked | completed | failed | recovering
+    running → blocked | completed | failed | recovering | cancelled
     recovering → queued | dead_lettered
     blocked → queued
     failed → queued | pending_review | dead_lettered
     dead_lettered → queued | pending_review
-    pending_review → queued | cancelled
+    pending_review → queued | cancelled | blocked
 
 The 'recovering' state is entered when a worker's lease expires while the
 task is in 'running' state. RuntimeMaintainer transitions running→recovering,
@@ -60,7 +60,7 @@ class StateMachine:
         "approved": {"queued", "running", "cancelled"},
         "queued": {"running", "cancelled"},
         "running": {"paused", "completed", "failed", "cancelled"},
-        "paused": {"running"},
+        "paused": {"running", "cancelled"},
         "completed": {"archived"},
         # A governed task retry may re-open the current execution projection.
         # Earlier failed acceptance remains in immutable audit/history.
@@ -90,9 +90,9 @@ class StateMachine:
 
     _TASK_ALLOWED: ClassVar[dict[str, set[str]]] = {
         "planned": {"queued", "pending_review", "cancelled", "blocked"},
-        "queued": {"claimed", "cancelled", "blocked"},
+        "queued": {"claimed", "cancelled", "blocked", "pending_review"},
         "claimed": {"queued", "running", "cancelled", "blocked", "dead_lettered"},
-        "running": {"blocked", "completed", "failed", "recovering"},
+        "running": {"blocked", "completed", "failed", "recovering", "cancelled"},
         # recovering: transient state entered when a worker crashes mid-execution.
         # The runtime_maintainer transitions stale running tasks into recovering
         # before re-queuing them for retry or dead-lettering on max retries.
@@ -105,7 +105,7 @@ class StateMachine:
         # pending_review: entered by PolicyGuardian when a task requires human
         # approval before execution (e.g. employment/financial decisions in
         # regulated jurisdictions). Approved → queued; rejected → cancelled.
-        "pending_review": {"queued", "cancelled"},
+        "pending_review": {"queued", "cancelled", "blocked"},
     }
 
     _BRANCH_ALLOWED: ClassVar[dict[str, set[str]]] = {

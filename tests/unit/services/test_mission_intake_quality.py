@@ -227,3 +227,21 @@ def test_denied_error_detail_is_structured() -> None:
     assert detail["schema_version"] == 2
     assert detail["violations"]
     assert detail["violations"][0]["field"] == "objective"
+
+
+def test_learned_scope_consumed_only_from_server_selected_source_relation():
+    instruction = "Review unread dawn compass and summarize outstanding requests."
+    with pytest.raises(MissionIntakeQualityDeniedError) as rejected:
+        validate_mission_intake_prompt(objective=instruction, success_criteria=[_valid_criterion()])
+    assert any(item.code == "objective_lacks_scope_signal" for item in rejected.value.violations)
+    validate_mission_intake_prompt(
+        objective=instruction,
+        success_criteria=[_valid_criterion()],
+        learned_source_terms=(("dawn compass", "mail", "inbox"),),
+    )
+    with pytest.raises(MissionIntakeQualityDeniedError):
+        validate_mission_intake_prompt(
+            objective=instruction,
+            success_criteria=[_valid_criterion()],
+            learned_source_terms=(("dawn compass", "calendar", "calendar"),),
+        )
