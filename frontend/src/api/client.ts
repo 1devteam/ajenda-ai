@@ -758,7 +758,7 @@ export async function createMission(
 
 export async function composeMission(
   caller: AuthedCaller,
-  body: { instruction: string; interpretation_thread_id?: string },
+  body: { instruction: string; interpretation_thread_id?: string; allowed_actions?: string[] },
 ): Promise<MissionComposeResponse> {
   return withAuthedRuntime(caller, (config) =>
     request<MissionComposeResponse>(

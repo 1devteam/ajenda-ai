@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.services.mission_composition.contracts import MissionIntent
+from backend.services.mission_composition.contracts import MissionIntent, ScopedCompositionPreview
 
 
 class MissionAcceptanceContract(BaseModel):
@@ -31,6 +31,7 @@ class MissionAcceptanceContract(BaseModel):
     calendar_conflict_summary_required: bool = False
     joint_commitment_summary_required: bool = False
     market_opportunities_min: int = Field(default=0, ge=0)
+    approved_profile_required: bool = False
     business_review_required: bool = False
     business_opportunities_min: int = Field(default=0, ge=0)
     internal_crm_records_min: int = Field(default=0, ge=0)
@@ -70,6 +71,7 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
         # No canonical intent outcome requests a specific commercial-opportunity
         # count in a generic research report. Never manufacture one.
         market_opportunities_min=0,
+        approved_profile_required=outcomes == {"read_business_profile"},
         business_review_required="review_business_income" in outcomes,
         business_opportunities_min=3 if "review_business_income" in outcomes else 0,
         internal_crm_records_min=crm_quantity if "persist_internal_crm" in outcomes else 0,
@@ -80,7 +82,7 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
         require_observed_contacts="observe_contacts" in outcomes,
     )
     result = contract.model_dump(mode="json")
-    for key in ("verified_service_report_required", "service_breadth_recommendation_required"):
+    for key in ("verified_service_report_required", "service_breadth_recommendation_required", "approved_profile_required"):
         if not result[key]:
             result.pop(key)
     if not result["joint_commitment_summary_required"]:
@@ -94,3 +96,72 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
     if target is None:
         result.pop("verified_candidate_target", None)
     return result
+
+
+def scoped_acceptance_requirement(intent: MissionIntent, preview: ScopedCompositionPreview) -> dict[str, object] | None:
+    """Declare only result contracts whose evidence owner can verify their scope.
+
+    The existing local-record collection is the first qualified source lane.
+    Unsupported source/attribute/binding combinations remain visible in their
+    local plans instead of being recast as generic local record reads.
+    """
+    if not preview.local_plan_ready or len(preview.planned_steps) != 1:
+        return None
+    step = preview.planned_steps[0]
+    # The profile producer has a different result shape and source owner.
+    # A profile read is a fact snapshot, not a fabricated record count.
+    if (
+        intent.requested_outcomes == ["read_business_profile"]
+        and not intent.context_requirements and not intent.target_entities
+        and intent.requested_quantity is None
+        and step.action_name == "retrieval.hybrid_search"
+        and step.output_contract == "business_profile_facts"
+        and not step.depends_on and not step.input_bindings and not step.credential_reference
+        and preview.expected_deliverable is None
+        and preview.named_job_keys == ("intelligence.retrieve_business_profile",)
+        and set(step.tool_input) == {"query", "limit"}
+    ):
+        return {
+            "scope_id": preview.scope_id,
+            "node_key": step.step_key,
+            "action": step.action_name,
+            "artifact": step.output_contract,
+            "input": step.tool_input,
+            "quantity": None,
+            "acceptance": preview.acceptance_contract,
+            "deliverable": None,
+        }
+    quantity = intent.requested_quantity
+    if (
+        intent.requested_outcomes != ["read_crm"]
+        or set(intent.context_requirements) != {"internal_crm_source"}
+        or intent.target_entities or not quantity
+        or step.action_name != "record.search" or step.output_contract != "crm_records"
+        or step.depends_on or step.input_bindings or step.credential_reference
+        or step.tool_input != {"record_type": "account", "query": "", "limit": quantity}
+        or preview.expected_deliverable is None
+        or {f.field_key for f in preview.expected_deliverable.fields} != {"company_name"}
+    ):
+        return None
+    return {
+        "scope_id": preview.scope_id,
+        "node_key": step.step_key,
+        "action": step.action_name,
+        "artifact": step.output_contract,
+        "input": step.tool_input,
+        "quantity": quantity,
+        "acceptance": preview.acceptance_contract,
+        "deliverable": preview.expected_deliverable.model_dump(mode="json"),
+    }
+
+
+def composition_acceptance_contract(record, *, score_threshold_10: int) -> dict[str, object]:
+    if record.intent.objective_scope_status is None:
+        return build_mission_acceptance_contract(record.intent, score_threshold_10=score_threshold_10)
+    requirements = [
+        scoped_acceptance_requirement(scope.intent, preview)
+        for scope, preview in zip(record.intent.objective_scopes, record.scoped_previews, strict=True)
+    ]
+    if not record.ready_to_start or not requirements or any(r is None for r in requirements):
+        raise ValueError("independent objectives lack complete result contracts")
+    return {"schema_version": 1, "scope_requirements": requirements, "require_observed_contacts": False}

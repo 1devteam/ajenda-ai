@@ -270,3 +270,83 @@ def assert_action_allowed(
             message=f"Action {action_name!r} requires prepare permission in the operating charter.",
             action=action_name,
         )
+
+
+def canonical_scope_actions(actions: list[str]) -> tuple[str, ...]:
+    """Resolve known registered aliases; unknown names cannot grant authority."""
+    from backend.services.tools.action_registry import get_default_action_registry
+
+    registry = get_default_action_registry()
+    names: set[str] = set()
+    for item in actions:
+        try:
+            names.add(registry.get(item).name)
+        except (TypeError, ValueError):
+            continue
+    return tuple(sorted(names))
+
+
+def narrow_operating_charter(charter: OperatingCharter, actions: list[str] | None) -> OperatingCharter:
+    """Apply a user-selected mission ceiling without changing tenant authority."""
+    if actions is None:
+        return charter
+    from dataclasses import replace
+
+    names = canonical_scope_actions(actions)
+    return replace(
+        charter,
+        may_prepare=tuple(name for name in names if _list_allows(name, charter.may_prepare)),
+        may_perform=tuple(name for name in names if _list_allows(name, charter.may_perform)),
+    )
+
+
+def requested_mission_actions(metadata: dict[str, Any]) -> list[str] | None:
+    """Absent means no explicit operator ceiling; malformed or empty means deny."""
+    from backend.domain.mission import MISSION_INTAKE_METADATA_KEY
+
+    intake = metadata.get(MISSION_INTAKE_METADATA_KEY)
+    if not isinstance(intake, dict) or "requested_allowed_actions" not in intake:
+        return None
+    raw = intake["requested_allowed_actions"]
+    if not isinstance(raw, list) or any(not isinstance(item, str) or not item.strip() for item in raw):
+        return []
+    return list(raw)
+
+
+def assert_mission_action_scope(*, metadata: dict[str, Any], action_name: str) -> None:
+    """Existing governance owner's mission ceiling. Never a sufficient grant."""
+    selected = requested_mission_actions(metadata)
+    if selected is None:
+        return
+    names = canonical_scope_actions(selected)
+    action = canonical_scope_actions([action_name])
+    if not action or action[0] not in names:
+        raise OperatingCharterViolation(
+            code="MISSION_ACTION_NOT_ALLOWED",
+            message=f"Action {action_name!r} is outside the operator-selected mission scope.",
+            action=action_name,
+        )
+
+
+def assert_task_mission_scope(*, session: Any, task: Any) -> None:
+    """Look up the canonical mission instead of trusting task-supplied scope."""
+    from backend.repositories.mission_repository import MissionRepository
+
+    if task.mission_id is None:
+        return
+    mission = MissionRepository(session).read_for_tenant(mission_id=task.mission_id, tenant_id=task.tenant_id)
+    if mission is None:
+        raise OperatingCharterViolation(
+            code="MISSION_SCOPE_UNAVAILABLE",
+            message="Task mission is not available under its tenant scope.",
+            action="mission_scope",
+        )
+    metadata = getattr(mission, "metadata_json", None)
+    if not isinstance(metadata, dict) or requested_mission_actions(metadata) is None:
+        return
+    invocation = (task.metadata_json or {}).get("tool_invocation")
+    action_name = invocation.get("action") if isinstance(invocation, dict) else None
+    if not isinstance(action_name, str):
+        # Non-tool work has no permission to invoke an action; the worker's existing handler authority remains separate.
+        return
+    assert_mission_action_scope(metadata=metadata, action_name=action_name)

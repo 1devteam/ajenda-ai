@@ -30,6 +30,7 @@ from backend.services.abilities.runtime_governance import (
 )
 from backend.services.mission_bridge.queue_admission import record_reviewed_task_admission
 from backend.services.policy_guardian import PolicyGuardian
+from backend.services.operating_charter import OperatingCharterViolation, assert_task_mission_scope
 from backend.services.runtime_governor import RuntimeGovernor
 from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.action_registry import get_default_action_registry
@@ -107,6 +108,12 @@ class ExecutionCoordinator:
                 state=task.status,
                 reason=decision.reason,
             )
+
+        try:
+            assert_task_mission_scope(session=self._session, task=task)
+        except OperatingCharterViolation as exc:
+            self._emit_denial(task=task, tenant_id=tenant_id, reason=exc.message)
+            return CoordinationResult(False, task.id, task.status, exc.message)
 
         if self._requires_unapproved_side_effect_review(task):
             self._place_in_review(
@@ -523,6 +530,12 @@ class ExecutionCoordinator:
         if not governor.execution_allowed:
             self._emit_denial(task=task, tenant_id=tenant_id, reason=governor.reason)
             return CoordinationResult(False, task.id, task.status, governor.reason)
+        try:
+            assert_task_mission_scope(session=self._session, task=task)
+        except OperatingCharterViolation as exc:
+            self._emit_denial(task=task, tenant_id=tenant_id, reason=exc.message)
+            return CoordinationResult(False, task.id, task.status, exc.message)
+
         if self._requires_unapproved_side_effect_review(task):
             self._place_in_review(
                 task=task,

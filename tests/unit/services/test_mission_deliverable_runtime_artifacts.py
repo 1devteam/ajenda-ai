@@ -110,3 +110,23 @@ def test_collect_materialized_artifacts_omits_conflicting_duplicate_payloads() -
     )
 
     assert collect_materialized_artifacts([first, conflicting]) == ()
+
+
+def test_same_artifact_type_in_distinct_objective_scopes_is_not_a_conflict() -> None:
+    first = _task(artifact="crm_records", payload=[{"id": "a"}])
+    second = _task(artifact="crm_records", payload=[{"id": "a"}, {"id": "b"}],
+                   task_id="00000000-0000-0000-0000-000000000002")
+    first.metadata_json["expected_output_contract"]["objective_scope_id"] = "scope-a"
+    second.metadata_json["expected_output_contract"]["objective_scope_id"] = "scope-b"
+
+    artifacts = collect_materialized_artifacts([first, second])
+    assert [(a.objective_scope_id, len(a.payload)) for a in artifacts] == [("scope-a", 1), ("scope-b", 2)]
+    second.metadata_json["expected_output_contract"]["objective_scope_id"] = "scope-a"
+    assert collect_materialized_artifacts([first, second]) == ()
+
+
+def test_scoped_task_cannot_succeed_if_acceptance_envelope_is_lost() -> None:
+    from backend.services.mission_acceptance import evaluate_mission_acceptance
+    task = _task(artifact="crm_records", payload=[{"id": "a"}])
+    task.metadata_json["expected_output_contract"]["objective_scope_id"] = "scope-a"
+    assert evaluate_mission_acceptance(tasks=[task], contract={})[0] is False

@@ -96,11 +96,13 @@ class MissionCompositionProposalRepository:
         self._session.flush()
         return existing
 
-    def get(self, *, tenant_id: str, proposal_id: str) -> MissionCompositionProposal | None:
+    def get(self, *, tenant_id: str, proposal_id: str, lock: bool = False) -> MissionCompositionProposal | None:
         stmt = select(MissionCompositionProposal).where(
             MissionCompositionProposal.tenant_id == tenant_id,
             MissionCompositionProposal.proposal_id == proposal_id,
         )
+        if lock:
+            stmt = stmt.with_for_update()
         return self._session.execute(stmt).scalar_one_or_none()
 
     def mark_superseded(

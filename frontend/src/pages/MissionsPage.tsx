@@ -14,6 +14,12 @@ import type {
   MissionListItem,
 } from "../types";
 import { newIdempotencyKey } from "../utils/errors";
+import { PREPARE_ACTION_OPTIONS, PERFORM_ACTION_OPTIONS, NEVER_DO_OPTIONS, toggleActionList } from "../config/operatingCharter";
+
+const PERMISSION_OPTIONS = [
+  ...new Map([...PREPARE_ACTION_OPTIONS, ...PERFORM_ACTION_OPTIONS, ...NEVER_DO_OPTIONS]
+    .map((item) => [item.action, item] as const)).values(),
+];
 
 const PLACEHOLDER =
   "Search Ajenda's approved business profile and governed internal memory, then prepare an evidence-backed company brief and a draft introduction explaining who Ajenda is, what it provides, who it serves, and why it is different. Do not browse the web, contact anyone, send email, modify CRM records, or perform any external action.";
@@ -22,6 +28,15 @@ export default function MissionsPage() {
   const { session } = useAuth();
   const navigate = useNavigate();
   const [instruction, setInstruction] = useState("");
+  // null = inherit existing governance; [] = explicitly authorize no actions.
+  const [selectedActions, setSelectedActions] = useState<string[] | null>(null);
+  const [showPermissions, setShowPermissions] = useState(false);
+  function replacePermissionSelection(next: string[] | null) {
+    setSelectedActions(next);
+    setProposal(null);
+    setConfirmed(null);
+    setConfirmIdempotencyKey(null);
+  }
   const [interpretationThreadId, setInterpretationThreadId] = useState<string | null>(null);
   const [proposal, setProposal] = useState<MissionComposeResponse | null>(null);
   const [confirmed, setConfirmed] = useState<MissionComposeConfirmResponse | null>(null);
@@ -74,6 +89,7 @@ export default function MissionsPage() {
       const result = await composeMission(session, {
         instruction,
         interpretation_thread_id: interpretationThreadId ?? undefined,
+        allowed_actions: selectedActions ?? undefined,
       });
       setProposal(result);
       // One UUID v4 per proposal; reused on confirm retries (middleware requires UUID).
@@ -89,7 +105,7 @@ export default function MissionsPage() {
   }
 
   async function handleConfirm() {
-    if (!session || !proposal) {
+    if (!session || !proposal || loading || confirming || !proposal.ready_to_start) {
       return;
     }
     setConfirming(true);
@@ -107,6 +123,8 @@ export default function MissionsPage() {
       setConfirmed(result);
       setProposal(null);
       setInstruction("");
+      setSelectedActions(null);
+      setShowPermissions(false);
       setInterpretationThreadId(null);
       setConfirmIdempotencyKey(null);
       await refreshMissions();
@@ -118,6 +136,17 @@ export default function MissionsPage() {
       setConfirming(false);
     }
   }
+
+  const sourceIntent = proposal?.composition?.intent as {
+    objective_scope_status?: "complete" | "partial" | null;
+    objective_scopes?: Array<{
+      scope_id: string; source_text: string; intent: {requested_quantity?: number | null; requested_outcomes?: string[]};
+    }>;
+  } | undefined;
+  const localScopePreviews = proposal?.composition?.scoped_previews as Array<{
+    scope_id: string; local_plan_ready: boolean; named_job_keys?: string[];
+  }> | undefined;
+  const scopedResultPending = Boolean(sourceIntent?.objective_scope_status);
 
   return (
     <main>
@@ -152,9 +181,44 @@ export default function MissionsPage() {
               }}
               placeholder={PLACEHOLDER}
               rows={4}
+              disabled={loading || confirming}
               required
             />
           </label>
+
+          <fieldset disabled={loading || confirming}>
+            <legend>Mission permissions</legend>
+            <label>
+              <input type="checkbox" checked={selectedActions !== null}
+                onChange={(event) => {
+                  replacePermissionSelection(event.target.checked ? [] : null);
+                  setShowPermissions(event.target.checked);
+                }} />
+              Limit actions for this mission
+            </label>
+            <p className="field-hint">Choose which actions Ajenda may consider. The existing operating charter,
+              credentials, and approval requirements still apply. Selecting an action never grants execution authority.</p>
+            {selectedActions !== null ? (
+              <>
+                <button type="button" className="ghost-button"
+                  onClick={() => setShowPermissions((current) => !current)}>
+                  {showPermissions ? "Hide action list" : "Show action list"} ({selectedActions.length} selected)
+                </button>
+                {selectedActions.length === 0 ? <p className="field-hint">No actions selected. Ajenda can interpret the mission, but cannot run actions.</p> : null}
+                {showPermissions ? (
+                  <div className="mission-permission-options">
+                    {PERMISSION_OPTIONS.map((item) => (
+                      <label key={item.action}>
+                        <input type="checkbox" checked={selectedActions.includes(item.action)}
+                          onChange={(event) => replacePermissionSelection(toggleActionList(selectedActions, item.action, event.target.checked))} />
+                        {item.label}
+                      </label>
+                    ))}
+                  </div>
+                ) : null}
+              </>
+            ) : <p className="field-hint">Using existing governance settings.</p>}
+          </fieldset>
 
           <div className="cc-composer-actions">
             <span>Enter the details Ajenda needs to define success.</span>
@@ -169,7 +233,7 @@ export default function MissionsPage() {
       {proposal ? (
         <aside className="cc-mission-brief">
           <p className="cc-section-kicker">Mission brief</p>
-          <h2>{proposal.clarifications.length > 0 ? "Needs clarity" : "Ready to review"}</h2>
+          <h2>{proposal.ready_to_start ? "Ready to review" : "Needs attention"}</h2>
           <p className="mission-card-objective">{proposal.mission_brief.objective}</p>
 
           {proposal.mission_brief.success_criteria.length > 0 ? (
@@ -189,8 +253,26 @@ export default function MissionsPage() {
             </p>
           ) : null}
 
+          {scopedResultPending && (
+            <div className="mission-card-meta">
+              <strong>{sourceIntent?.objective_scope_status === "complete" ? "Independent objectives reconstructed" : "Partially reconstructed objectives"}</strong>
+              <ul>
+                {sourceIntent?.objective_scopes?.map((scope) => {
+                  const local = localScopePreviews?.find((item) => item.scope_id === scope.scope_id);
+                  return <li key={scope.scope_id}>
+                    <strong>{scope.source_text}</strong>
+                    {typeof scope.intent.requested_quantity === "number" ? <span> · Quantity: {scope.intent.requested_quantity}</span> : null}
+                    <p>{local?.named_job_keys?.join(", ")}</p>
+                    <span>{local?.local_plan_ready ? "Local plan prepared" : "Local capability or input needs attention"}</span>
+                  </li>;
+                })}
+              </ul>
+              <p className="field-hint">{proposal.ready_to_start ? "Each objective has its own executable result contract; runtime will verify them separately." : "The combined plan is not executable until each objective is bound to its own result and acceptance evidence."}</p>
+            </div>
+          )}
+
           <div className="mission-card-meta">
-            <strong>Work Ajenda will run</strong>
+            <strong>{scopedResultPending ? "Executable combined plan" : "Work Ajenda will run"}</strong>
             <ol>
               {proposal.planned_steps.map((step) => (
                 <li key={step.step_key}>{step.title}</li>
@@ -219,11 +301,20 @@ export default function MissionsPage() {
             </div>
           ) : null}
 
-          {proposal.clarifications.length > 0 ? (
+          {proposal.clarifications.some((item) => item.field.startsWith("algorithm.charter")) ? (
+            <div className="cc-clarification">
+              <strong>Blocked by governance</strong>
+              <ul>{proposal.clarifications.filter((item) => item.field.startsWith("algorithm.charter"))
+                .map((item) => <li key={item.field + item.question}>{item.question}</li>)}</ul>
+              <p>Review the mission's action selections and current operating charter. Changing the objective is not required to resolve a permission denial.</p>
+            </div>
+          ) : null}
+
+          {proposal.clarifications.some((item) => !item.field.startsWith("algorithm.charter") && item.field !== "planner.scoped_result_binding") ? (
             <div className="cc-clarification">
               <strong>Restate the complete mission</strong>
               <ul>
-                {proposal.clarifications.map((item) => (
+                {proposal.clarifications.filter((item) => !item.field.startsWith("algorithm.charter") && item.field !== "planner.scoped_result_binding").map((item) => (
                   <li key={`${item.field}-${item.question}`}>{item.question}</li>
                 ))}
               </ul>
@@ -263,8 +354,7 @@ export default function MissionsPage() {
           </div>
           {!proposal.ready_to_start ? (
             <p className="field-hint">
-              Not ready yet — resolve connections or restate the complete mission with the missing
-              detail, then plan again.
+              Not ready yet. Resolve the reported permission, connection, or interpretation issue, then plan again.
             </p>
           ) : null}
         </aside>

@@ -89,6 +89,7 @@ def interpret_instruction_with_profile(
     *,
     profile: Any,
     feedback_providers: Iterable[FeedbackProvider] = (),
+    reconstruct_scopes: bool = True,
 ) -> tuple[MissionIntent, tuple[TenantSemanticOverride, ...], tuple[str, ...]]:
     """Share the canonical interpreter input contract across mission entry points.
 
@@ -96,20 +97,29 @@ def interpret_instruction_with_profile(
     action or replaces the structured intake's explicit policies and limits.
     """
     overrides, override_conflicts = _tenant_semantic_overrides(profile)
-    concept_selection = build_semantic_selection(
-        instruction=normalize_interpretation_source(instruction).normalized,
-        requested_outcomes=(),
-        selected_job_keys=(),
-        tenant_overrides=overrides,
-        tenant_override_conflicts=override_conflicts,
-        validate_job_bindings=False,
-    )
-    intent = interpret_instruction(
-        instruction,
-        profile_context=_profile_context(profile),
-        semantic_selection=concept_selection,
-        feedback_providers=feedback_providers,
-    )
+    def interpret_local(source: str, *, use_feedback: bool = False) -> MissionIntent:
+        concept_selection = build_semantic_selection(
+            instruction=normalize_interpretation_source(source).normalized,
+            requested_outcomes=(),
+            selected_job_keys=(),
+            tenant_overrides=overrides,
+            tenant_override_conflicts=override_conflicts,
+            validate_job_bindings=False,
+        )
+        return interpret_instruction(
+            source,
+            profile_context=_profile_context(profile),
+            semantic_selection=concept_selection,
+            feedback_providers=feedback_providers if use_feedback else (),
+        )
+
+    intent = interpret_local(instruction, use_feedback=True)
+    if reconstruct_scopes and not override_conflicts:
+        from backend.services.mission_composition.interpretation.tgse_grouping import reconstruct_objective_scopes
+        intent = reconstruct_objective_scopes(instruction, intent, interpret_local)
+        # Check source and round-trip validation before any consumer sees it.
+        if intent.objective_scope_status is not None:
+            intent = MissionIntent.model_validate(intent.model_dump(mode="json"))
     return intent, overrides, override_conflicts
 
 
@@ -207,6 +217,13 @@ def reciprocal_material(intent: MissionIntent) -> dict[str, Any]:
             "components_active",
         },
     )
+    # Preserve the source-bound scoped contribution while excluding incidental
+    # local interpretation telemetry from the reciprocal material comparison.
+    if intent.objective_scopes:
+        material["objective_scopes"] = [
+            {**scope.model_dump(mode="python", exclude={"intent"}), "intent": reciprocal_material(scope.intent)}
+            for scope in intent.objective_scopes
+        ]
     if intent.verified_result_target is not None:
         material["verified_result_selection"] = {
             "target": intent.verified_result_target,

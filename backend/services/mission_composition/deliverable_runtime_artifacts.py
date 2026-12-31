@@ -75,6 +75,7 @@ def materialized_artifact_for_task(task: ExecutionTask) -> MaterializedArtifact 
     return MaterializedArtifact(
         artifact_key=artifact_key,
         payload=payload,
+        objective_scope_id=raw_contract.get("objective_scope_id") if isinstance(raw_contract, dict) else None,
         crm_collection_evidence=evidence,
         verified_result_evidence=verified_evidence,
     )
@@ -104,7 +105,11 @@ def _group_materialized_payloads(tasks: list[ExecutionTask]) -> dict[str, list[M
     for task in sorted(tasks, key=lambda item: str(item.id)):
         artifact = materialized_artifact_for_task(task)
         if artifact is not None:
-            grouped[artifact.artifact_key].append(artifact)
+            identity = (
+                f"{artifact.objective_scope_id}:{artifact.artifact_key}"
+                if artifact.objective_scope_id else artifact.artifact_key
+            )
+            grouped[identity].append(artifact)
     return grouped
 
 

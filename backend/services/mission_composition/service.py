@@ -34,7 +34,9 @@ from backend.repositories.provider_runtime_credential_repository import (
     ProviderRuntimeCredentialRepository,
 )
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
-from backend.services.mission_composition.acceptance_contract import build_mission_acceptance_contract
+from backend.services.mission_composition.acceptance_contract import (
+    build_mission_acceptance_contract, composition_acceptance_contract, scoped_acceptance_requirement,
+)
 from backend.services.mission_composition.capability_resolver import resolve_jobs, route_jobs_for_intent
 from backend.services.mission_composition.contracts import (
     COMPOSITION_SCHEMA_VERSION,
@@ -42,6 +44,9 @@ from backend.services.mission_composition.contracts import (
     CompositionProvenance,
     MissionCompositionRecord,
     MissionIntent,
+    ScopedActionInput,
+    ScopedCompositionPreview,
+    Clarification,
     is_ranking_only_instruction,
 )
 from backend.services.mission_composition.coverage import (
@@ -66,6 +71,7 @@ from backend.services.mission_composition.interpretation.entrypoint import (
     _profile_context,  # noqa: F401 - legacy import for existing callers
     _tenant_semantic_overrides,  # noqa: F401 - compatibility with tenant terminology tests
     interpret_instruction_with_profile,
+    reciprocal_material,
 )
 from backend.services.mission_composition.interpretation.lexical import (
     express_company_attribute_filter,
@@ -77,6 +83,7 @@ from backend.services.mission_composition.plan_compiler import (
     compile_plan_payload,
     compile_planned_steps,
     compile_task_graph_preview,
+    scope_planned_steps,
 )
 from backend.services.mission_composition.proposal_store import (
     get_proposal,
@@ -101,7 +108,9 @@ from backend.services.mission_intake_quality import (
     validate_mission_intake_prompt,
 )
 from backend.services.mission_runtime_projection import supersede_runtime_task_materialization
-from backend.services.operating_charter import default_operating_charter, load_operating_charter
+from backend.services.operating_charter import (
+    default_operating_charter, load_operating_charter, narrow_operating_charter, requested_mission_actions,
+)
 from backend.services.quota_enforcement import (
     BudgetGateDeniedError,
     QuotaEnforcementService,
@@ -334,6 +343,9 @@ class MissionCompositionService:
         instruction: str,
         actor_id: str | None = None,
         interpretation_thread_id: str | None = None,
+        requested_allowed_actions: list[str] | None = None,
+        persist_proposal: bool = True,
+        reconstruct_scopes: bool = True,
     ) -> MissionCompositionRecord:
         if not instruction or not instruction.strip():
             raise MissionCompositionError(code="INSTRUCTION_REQUIRED", message="instruction is required")
@@ -354,7 +366,12 @@ class MissionCompositionService:
         intent, tenant_semantic_overrides, tenant_override_conflicts = interpret_instruction_with_profile(
             raw_instruction,
             profile=profile,
+            reconstruct_scopes=reconstruct_scopes,
         )
+        if intent.objective_scope_status is not None:
+            return self._compose_scope_preview(tenant_id=tenant_id, instruction=raw_instruction, intent=intent,
+                actor_id=actor_id, thread_id=thread_id, requested_allowed_actions=requested_allowed_actions,
+                persist_proposal=persist_proposal)
         # Escalation only for same actor+thread interpretation failures (durable required).
         if prior and prior.get("durable") and intent.ambiguity and not intent.interpretation_ready:
             shared = set(prior.get("unresolved_fields") or []) & {c.field for c in intent.ambiguity}
@@ -381,7 +398,7 @@ class MissionCompositionService:
                         escalated.append(item)
                 intent = intent.model_copy(update={"ambiguity": escalated})
 
-        charter = _load_charter(self._db, tenant_id)
+        charter = narrow_operating_charter(_load_charter(self._db, tenant_id), requested_allowed_actions)
         connected_ids, connected_integrations, preferred_creds, type_by_id = _connected_sets(self._db, tenant_id)
         internal_capacity: int | None = None
         if self._db is not None and coverage_mode_for_intent(intent) == "internal_crm":
@@ -555,6 +572,7 @@ class MissionCompositionService:
             forbidden_actions=forbidden,
             allowed_actions=allowed_actions,
             allowed_actions_provenance=AllowedActionsProvenance(),
+            requested_allowed_actions=requested_allowed_actions,
             missing_connections=missing,
             approval_gates=sorted(set(approval_gates)),
             planned_steps=planned_steps,
@@ -583,23 +601,113 @@ class MissionCompositionService:
         if proposal_status == "interpretation_failed" and prior and prior.get("durable"):
             failure_count = int(prior.get("repeated_failure_count") or 0)
             superseded_id = str(prior["proposal_id"]) if prior.get("proposal_id") else None
-        put_proposal(
-            tenant_id=tenant_id,
-            record=record,
-            db=self._db,
-            actor_id=actor_id,
-            normalized_instruction=intent.normalized_instruction or raw_instruction,
-            repeated_failure_count=failure_count,
-            superseded_proposal_id=superseded_id,
-            require_durable=False,
-        )
-        if superseded_id and proposal_status == "interpretation_failed":
-            mark_superseded(
+        if persist_proposal:
+            put_proposal(
                 tenant_id=tenant_id,
-                proposal_id=superseded_id,
-                superseding_proposal_id=record.proposal_id,
+                record=record,
                 db=self._db,
+                actor_id=actor_id,
+                normalized_instruction=intent.normalized_instruction or raw_instruction,
+                repeated_failure_count=failure_count,
+                superseded_proposal_id=superseded_id,
+                require_durable=False,
             )
+            if superseded_id and proposal_status == "interpretation_failed":
+                mark_superseded(
+                    tenant_id=tenant_id,
+                    proposal_id=superseded_id,
+                    superseding_proposal_id=record.proposal_id,
+                    db=self._db,
+                )
+        return record
+
+    def _compose_scope_preview(
+        self, *, tenant_id: str, instruction: str, intent: MissionIntent,
+        actor_id: str | None, thread_id: str, requested_allowed_actions: list[str] | None,
+        persist_proposal: bool,
+    ) -> MissionCompositionRecord:
+        """Reuse ordinary composition for each verified local meaning.
+
+        Scope readiness is not global execution readiness. The single-mission
+        artifact/acceptance owner must be made scope-aware before combined
+        work can be persisted as an executable graph.
+        """
+        from backend.services.mission_composition.action_inputs import build_action_input
+        from backend.services.tools.action_registry import get_default_action_registry
+
+        previews = []
+        children = MissionCompositionService(self._db)  # existing deterministic planner; no external planner call
+        clarifications = []
+        for scope in intent.objective_scopes:
+            child = children.compose(
+                tenant_id=tenant_id, instruction=scope.canonical_instruction,
+                requested_allowed_actions=requested_allowed_actions,
+                persist_proposal=False, reconstruct_scopes=False,
+            )
+            if reciprocal_material(child.intent) != reciprocal_material(scope.intent):
+                raise MissionCompositionError(code="SCOPE_RECONSTRUCTION_DIVERGED",
+                                              message="Local meaning changed during plan reconstruction")
+            witnesses = []
+            for selection in child.ability_selections:
+                try:
+                    payload = build_action_input(action_name=selection.action_name,
+                                                 intent=child.intent, vertical_role=selection.vertical_role)
+                    definition = get_default_action_registry().get(selection.action_name)
+                    if definition.input_model is not None:
+                        definition.input_model.model_validate(payload)
+                    witnesses.append(ScopedActionInput(job_key=selection.job_key, action_name=selection.action_name, input=payload))
+                except (ValueError, TypeError, KeyError) as exc:
+                    witnesses.append(ScopedActionInput(job_key=selection.job_key, action_name=selection.action_name, error=str(exc)[:500]))
+            previews.append(ScopedCompositionPreview(
+                scope_id=scope.scope_id,
+                named_job_keys=child.intelligence_envelope.named_job_keys if child.intelligence_envelope else (),
+                job_assignments=child.job_assignments,
+                ability_selections=child.ability_selections,
+                planned_steps=scope_planned_steps(scope.scope_id, child.planned_steps),
+                action_inputs=witnesses,
+                clarifications=child.clarifications,
+                local_plan_ready=child.ready_to_start and not any(w.error for w in witnesses),
+                acceptance_contract=build_mission_acceptance_contract(child.intent, score_threshold_10=_acceptance_score_threshold(child.intent)),
+                expected_deliverable=_runtime_deliverable_request(child.intent),
+            ))
+            clarifications.extend(child.clarifications)
+        ready = (
+            intent.objective_scope_status == "complete"
+            and all(scoped_acceptance_requirement(scope.intent, preview) is not None
+                    for scope, preview in zip(intent.objective_scopes, previews, strict=True))
+        )
+        steps = []
+        if ready:
+            for preview in previews:
+                for step in preview.planned_steps:
+                    steps.append(step.model_copy(update={"sequence": len(steps) + 1}))
+        selections = [item for preview in previews for item in preview.ability_selections] if ready else []
+        assignments = [item for preview in previews for item in preview.job_assignments] if ready else []
+        actions = sorted({item.action_name for item in selections if item.selection_status == "selected" and item.readiness == "ready"})
+        code = "independent_scope_runtime_binding" if intent.objective_scope_status == "complete" else "source_scope_unresolved"
+        message = ("Independent objectives reconstructed; the existing combined artifact and acceptance contract "
+                   "does not yet bind each scope to its terminal result. No executable graph was created."
+                   if intent.objective_scope_status == "complete" else
+                   "Some independent objectives were reconstructed, but remaining material source is unresolved. No executable graph was created.")
+        # Pending structural work is reported separately from language-related
+        # clarifications. No substitution of a flattened global selection.
+        structural = Clarification(field="planner.scoped_result_binding", question=message, reason=code)
+        clarification_items = [structural, *clarifications]
+        record = MissionCompositionRecord(
+            schema_version=COMPOSITION_SCHEMA_VERSION,
+            proposal_id=str(uuid.uuid4()), interpretation_thread_id=thread_id,
+            proposal_status="proposal_ready" if ready else "gaps_open", instruction=instruction, raw_instruction=instruction,
+            normalized_instruction=intent.normalized_instruction or instruction,
+            intent=intent, requested_allowed_actions=requested_allowed_actions,
+            scoped_previews=previews, forbidden_actions=intent.effective_forbidden_actions(),
+            allowed_actions=actions, job_assignments=assignments, ability_selections=selections, planned_steps=steps,
+            task_graph_preview=compile_task_graph_preview(steps, selections=selections),
+            clarifications=[] if ready else clarification_items[:40], ready_to_start=ready,
+        )
+        if persist_proposal:
+            put_proposal(tenant_id=tenant_id, record=record, db=self._db,
+                         actor_id=actor_id, normalized_instruction=record.normalized_instruction,
+                         require_durable=False)
         return record
 
     def confirm(
@@ -618,75 +726,39 @@ class MissionCompositionService:
         if self._db is None:
             raise MissionCompositionError(code="DB_REQUIRED", message="database session is required for confirm")
 
-        # Idempotent retry: same tenant + proposal + key returns prior mission receipt.
         key = (idempotency_key or "").strip() or None
-        if key and proposal_id:
-            prior_record = get_proposal(tenant_id=tenant_id, proposal_id=proposal_id, db=self._db)
-            if prior_record is not None and isinstance(prior_record.confirm_receipt, dict):
-                receipt = prior_record.confirm_receipt
-                if str(receipt.get("idempotency_key") or "") == key and receipt.get("mission_id"):
-                    return {
-                        "mission_id": str(receipt["mission_id"]),
-                        "proposal_id": str(receipt.get("proposal_id") or proposal_id),
-                        "plan_id": str(receipt.get("plan_id") or ""),
-                        "allowed_actions": list(receipt.get("allowed_actions") or prior_record.allowed_actions),
-                        "forbidden_actions": list(receipt.get("forbidden_actions") or prior_record.forbidden_actions),
-                        "task_graph": dict(receipt.get("task_graph") or prior_record.task_graph_preview or {}),
-                        "ready_to_start": bool(receipt.get("ready_to_start", True)),
-                        "runtime_queued": False,
-                        "grants_execution_authority": False,
-                        "next_steps": list(
-                            receipt.get("next_steps")
-                            or [
-                                "Review the mission plan",
-                                "Use runtime-queue-admission when ready to execute",
-                            ]
-                        ),
-                    }
-
-        # Never trust client-supplied ability selections / ready flags. Resolve the
-        # instruction, then re-run server-side composition (charter + credentials).
-        instruction: str | None = None
-        client_proposal_id = proposal_id
+        if not proposal_id:
+            raise MissionCompositionError(code="PROPOSAL_REQUIRED", message="server proposal identity is required")
+        cached = get_proposal(tenant_id=tenant_id, proposal_id=proposal_id, db=self._db, lock=True)
+        if cached is None:
+            raise MissionCompositionError(code="PROPOSAL_NOT_FOUND", message="proposal_id not found for tenant")
         if composition is not None:
-            if isinstance(composition, MissionCompositionRecord):
-                instruction = composition.instruction
-                client_proposal_id = composition.proposal_id or proposal_id
-            elif isinstance(composition, dict):
-                raw_instruction = composition.get("instruction")
-                if isinstance(raw_instruction, str) and raw_instruction.strip():
-                    instruction = raw_instruction.strip()
-                raw_pid = composition.get("proposal_id")
-                if isinstance(raw_pid, str) and raw_pid.strip():
-                    client_proposal_id = raw_pid.strip()
-            else:
-                raise MissionCompositionError(code="INVALID_COMPOSITION", message="composition must be a full record")
-
-        if instruction is None and proposal_id:
-            cached = get_proposal(tenant_id=tenant_id, proposal_id=proposal_id, db=self._db)
-            if cached is None:
-                raise MissionCompositionError(
-                    code="PROPOSAL_NOT_FOUND",
-                    message="proposal_id not found for tenant; recompose or pass composition.instruction",
-                )
-            instruction = cached.instruction
-            client_proposal_id = cached.proposal_id
-
-        if not instruction:
-            if proposal_id:
-                raise MissionCompositionError(
-                    code="PROPOSAL_NOT_FOUND",
-                    message="proposal_id not found for tenant; recompose or pass composition.instruction",
-                )
-            raise MissionCompositionError(
-                code="PROPOSAL_REQUIRED",
-                message="proposal_id or composition.instruction is required",
-            )
-
-        record = self.compose(tenant_id=tenant_id, instruction=instruction)
-        if client_proposal_id:
-            record = record.model_copy(update={"proposal_id": client_proposal_id})
-            put_proposal(tenant_id=tenant_id, record=record)
+            supplied = composition.model_dump() if isinstance(composition, MissionCompositionRecord) else composition
+            if not isinstance(supplied, dict) or (
+                supplied.get("proposal_id", proposal_id) != proposal_id
+                or supplied.get("instruction", cached.instruction) != cached.instruction
+                or ("requested_allowed_actions" in supplied and supplied["requested_allowed_actions"] != cached.requested_allowed_actions)
+            ):
+                raise MissionCompositionError(code="PROPOSAL_CONFLICT", message="client composition differs from server proposal; recompose")
+        receipt = cached.confirm_receipt
+        if isinstance(receipt, dict) and receipt.get("mission_id"):
+            return {
+                "mission_id": str(receipt["mission_id"]),
+                "proposal_id": proposal_id,
+                "plan_id": str(receipt["plan_id"]),
+                "allowed_actions": list(receipt["allowed_actions"]),
+                "forbidden_actions": list(receipt["forbidden_actions"]),
+                "task_graph": dict(receipt["task_graph"]),
+                "ready_to_start": bool(receipt["ready_to_start"]),
+                "runtime_queued": False,
+                "grants_execution_authority": False,
+                "next_steps": list(receipt["next_steps"]),
+            }
+        record = self.compose(
+            tenant_id=tenant_id, instruction=cached.instruction, actor_id=actor_id,
+            interpretation_thread_id=cached.interpretation_thread_id,
+            requested_allowed_actions=cached.requested_allowed_actions, persist_proposal=False,
+        ).model_copy(update={"proposal_id": proposal_id})
 
         if not record.allowed_actions:
             raise MissionCompositionError(
@@ -802,7 +874,7 @@ class MissionCompositionService:
             raise MissionCompositionError(code="QUOTA_EXCEEDED", message=str(exc)) from exc
 
         deliverable_runtime_state = build_deliverable_runtime_state(
-            _runtime_deliverable_request(record.intent),
+            _runtime_deliverable_request(record.intent) if not record.scoped_previews else None,
             coverage_assessment=record.coverage_assessment,
             epistemic_context=record.epistemic_context,
             know_how=select_vertical_know_how(
@@ -861,8 +933,8 @@ class MissionCompositionService:
                         if deliverable_runtime_state is not None
                         else {}
                     ),
-                    "acceptance_contract": build_mission_acceptance_contract(
-                        record.intent, score_threshold_10=_acceptance_score_threshold(record.intent)
+                    "acceptance_contract": composition_acceptance_contract(
+                        record, score_threshold_10=_acceptance_score_threshold(record.intent)
                     ),
                 }
             },
@@ -872,6 +944,7 @@ class MissionCompositionService:
             budget_limits=None,
             scope_limits=scope_limits,
             allowed_actions=list(record.allowed_actions),
+            requested_allowed_actions=record.requested_allowed_actions,
             allowed_tools=[],
             allow_legacy_v1=False,
         )
@@ -942,40 +1015,39 @@ class MissionCompositionService:
                 "POST /v1/missions/{mission_id}/runtime-queue-admission",
             ],
         }
-        if key:
-            receipt = {
-                "idempotency_key": key,
-                "mission_id": result["mission_id"],
-                "proposal_id": result["proposal_id"],
-                "plan_id": result["plan_id"],
-                "allowed_actions": result["allowed_actions"],
-                "forbidden_actions": result["forbidden_actions"],
-                "task_graph": result["task_graph"],
-                "ready_to_start": result["ready_to_start"],
-                "next_steps": result["next_steps"],
+        receipt = {
+            "idempotency_key": key,
+            "mission_id": result["mission_id"],
+            "proposal_id": result["proposal_id"],
+            "plan_id": result["plan_id"],
+            "allowed_actions": result["allowed_actions"],
+            "forbidden_actions": result["forbidden_actions"],
+            "task_graph": result["task_graph"],
+            "ready_to_start": result["ready_to_start"],
+            "next_steps": result["next_steps"],
+        }
+        stored = record.model_copy(
+            update={
+                "confirm_receipt": receipt,
+                "proposal_status": "confirmed",
+                "ready_to_start": True,
             }
-            stored = record.model_copy(
-                update={
-                    "confirm_receipt": receipt,
-                    "proposal_status": "confirmed",
-                    "ready_to_start": True,
-                }
+        )
+        persisted = put_proposal(
+            tenant_id=tenant_id,
+            record=stored,
+            db=self._db,
+            actor_id=actor_id,
+            require_durable=True,
+        )
+        if not persisted:
+            raise MissionCompositionError(
+                code="CONFIRM_RECEIPT_PERSIST_FAILED",
+                message=(
+                    "mission was composed but the confirmation receipt could not be "
+                    "durably stored; retry with the same idempotency_key after the store recovers"
+                ),
             )
-            persisted = put_proposal(
-                tenant_id=tenant_id,
-                record=stored,
-                db=self._db,
-                actor_id=actor_id,
-                require_durable=True,
-            )
-            if not persisted:
-                raise MissionCompositionError(
-                    code="CONFIRM_RECEIPT_PERSIST_FAILED",
-                    message=(
-                        "mission was composed but the confirmation receipt could not be "
-                        "durably stored; retry with the same idempotency_key after the store recovers"
-                    ),
-                )
         return result
 
     def compile_for_mission(
@@ -1039,7 +1111,8 @@ class MissionCompositionService:
                 message="mission has no objective/instruction to compile",
             )
 
-        record = self.compose(tenant_id=tenant_id, instruction=instruction_text)
+        record = self.compose(tenant_id=tenant_id, instruction=instruction_text,
+                              requested_allowed_actions=requested_mission_actions(metadata))
         graph_preview = compile_task_graph_preview(
             record.planned_steps,
             selections=list(record.ability_selections),
@@ -1154,7 +1227,7 @@ class MissionCompositionService:
                 dict(intake_updated.get("context") or {}) if isinstance(intake_updated.get("context"), dict) else {}
             )
             deliverable_runtime_state = build_deliverable_runtime_state(
-                _runtime_deliverable_request(record.intent),
+                _runtime_deliverable_request(record.intent) if not record.scoped_previews else None,
                 coverage_assessment=record.coverage_assessment,
                 epistemic_context=record.epistemic_context,
                 know_how=select_vertical_know_how(
@@ -1212,8 +1285,8 @@ class MissionCompositionService:
                 "epistemic_context": (
                     record.epistemic_context.model_dump(mode="json") if record.epistemic_context is not None else None
                 ),
-                "acceptance_contract": build_mission_acceptance_contract(
-                    record.intent, score_threshold_10=_acceptance_score_threshold(record.intent)
+                "acceptance_contract": composition_acceptance_contract(
+                    record, score_threshold_10=_acceptance_score_threshold(record.intent)
                 ),
                 **(
                     {DELIVERABLE_RUNTIME_STATE_METADATA_KEY: deliverable_runtime_state}

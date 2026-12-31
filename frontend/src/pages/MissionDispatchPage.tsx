@@ -890,6 +890,13 @@ export default function MissionDispatchPage() {
             {runtimeEvidence.task_flows.length} task flow(s) · {runtimeEvidence.execution_events.length} execution event(s) ·{" "}
             {runtimeEvidence.record_flows.length} artifact record flow(s)
           </p>
+          {Array.isArray(runtimeEvidence.acceptance?.objective_results) ? (
+            <div aria-label="Independent objective results">
+              <h3>Independent objective results</h3>
+              <p className="mission-card-meta">Runtime acceptance: {String(runtimeEvidence.acceptance.status ?? "unknown")}</p>
+              <pre className="code-block">{pretty(runtimeEvidence.acceptance.objective_results)}</pre>
+            </div>
+          ) : null}
           {runtimeEvidence.contradictions.length > 0 ? (
             <>
               <h3>Contradictions</h3>

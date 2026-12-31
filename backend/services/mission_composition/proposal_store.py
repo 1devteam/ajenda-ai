@@ -144,6 +144,7 @@ def get_proposal(
     tenant_id: str,
     proposal_id: str,
     db: Session | None = None,
+    lock: bool = False,
 ) -> MissionCompositionRecord | None:
     # A database-backed caller must always observe the canonical persisted
     # proposal.  The process cache is only a no-database fallback; otherwise
@@ -155,7 +156,8 @@ def get_proposal(
                 MissionCompositionProposalRepository,
             )
 
-            row = MissionCompositionProposalRepository(db).get(tenant_id=tenant_id, proposal_id=proposal_id)
+            repo = MissionCompositionProposalRepository(db)
+            row = repo.get(tenant_id=tenant_id, proposal_id=proposal_id, lock=True) if lock else repo.get(tenant_id=tenant_id, proposal_id=proposal_id)
         except Exception:
             row = None
         if row is not None and isinstance(row.record_json, dict):

@@ -42,6 +42,7 @@ from backend.services.execution_coordinator import ExecutionCoordinator
 from backend.services.operating_charter import (
     OperatingCharterViolation,
     assert_action_allowed,
+    assert_mission_action_scope,
     charter_requires_human_review_for_launch,
     load_operating_charter,
 )
@@ -214,6 +215,10 @@ def _mission_allowed_actions(metadata_json: dict[str, Any]) -> list[str]:
 
 
 def _assert_action_allowed_for_mission(*, mission: Mission, action_name: str) -> None:
+    try:
+        assert_mission_action_scope(metadata=mission.metadata_json, action_name=action_name)
+    except OperatingCharterViolation as exc:
+        raise HTTPException(status_code=422, detail={"code": exc.code, "message": exc.message}) from exc
     allowed_actions = _mission_allowed_actions(mission.metadata_json)
     if not allowed_actions:
         return
@@ -642,6 +647,12 @@ def launch_task(
             detail={"code": exc.code, "message": exc.message, "action": exc.action},
         ) from exc
 
+    if body.mission_id is not None:
+        mission = MissionRepository(db).read_for_tenant(mission_id=body.mission_id, tenant_id=str(tenant_id))
+        if mission is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="mission not found for tenant")
+        _assert_action_allowed_for_mission(mission=mission, action_name=action_name)
+
     # Defense-in-depth quota and feature gate for ability-runtime launched tasks.
     quota = QuotaEnforcementService(db)
     quota.check_tenant_active(tenant_id)
@@ -740,10 +751,6 @@ def launch_task(
         raise quota_exceeded_http(exc) from exc
 
     if body.mission_id is not None:
-        mission = MissionRepository(db).get_for_tenant(mission_id=body.mission_id, tenant_id=str(tenant_id))
-        if mission is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="mission not found for tenant")
-        _assert_action_allowed_for_mission(mission=mission, action_name=action_name)
         if mission.status == MissionState.PLANNED.value:
             mission.status = MissionState.RUNNING.value
     else:

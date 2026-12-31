@@ -7,6 +7,7 @@ from pydantic import ValidationError
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.services.operating_charter import OperatingCharterViolation, assert_task_mission_scope
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.manifest import AbilityManifest
 from backend.services.abilities.rollout_validation import validate_action_manifest_alignment
@@ -153,6 +154,10 @@ class ToolRuntimeAuthority:
         session_factory = context["session_factory"]
         session = session_factory()
         try:
+            try:
+                assert_task_mission_scope(session=session, task=task)
+            except OperatingCharterViolation as exc:
+                raise ToolRuntimeAuthorityError(exc.message) from exc
             try:
                 validate_capability_action_authority(
                     session=session,
