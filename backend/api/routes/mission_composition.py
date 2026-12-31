@@ -19,6 +19,7 @@ from backend.api.routes._authorization import require_route_permission
 from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
 from backend.auth.permissions import Permission
 from backend.services.mission_composition.contracts import (
+    MAX_REQUESTED_ACTIONS,
     CoverageAssessment,
     EpistemicContext,
     MissionCompositionRecord,
@@ -40,7 +41,7 @@ class ComposeMissionRequest(BaseModel):
     # Exact raw instruction (frontend validates non-empty with trim but must not strip).
     instruction: str = Field(min_length=1, max_length=8000)
     interpretation_thread_id: str | None = Field(default=None, max_length=80)
-    allowed_actions: list[str] | None = Field(default=None, max_length=50)
+    allowed_actions: list[str] | None = Field(default=None, max_length=MAX_REQUESTED_ACTIONS)
 
 
 class ComposeMissionResponse(BaseModel):

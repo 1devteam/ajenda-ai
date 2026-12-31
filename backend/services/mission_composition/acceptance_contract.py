@@ -107,11 +107,10 @@ def build_mission_acceptance_contract(intent: MissionIntent, *, score_threshold_
 
 
 def scoped_acceptance_requirement(intent: MissionIntent, preview: ScopedCompositionPreview) -> dict[str, object] | None:
-    """Declare only result contracts whose evidence owner can verify their scope.
+    """Declare the result contracts whose evidence owner can verify their scope.
 
-    The existing local-record collection is the first qualified source lane.
-    Unsupported source/attribute/binding combinations remain visible in their
-    local plans instead of being recast as generic local record reads.
+    Unqualified verification is not a runtime admission decision. The caller
+    preserves the local graph even when this evidence contract is unavailable.
     """
     if not preview.local_plan_ready or len(preview.planned_steps) != 1:
         return None
@@ -173,10 +172,29 @@ def scoped_acceptance_requirement(intent: MissionIntent, preview: ScopedComposit
 def composition_acceptance_contract(record: MissionCompositionRecord, *, score_threshold_10: int) -> dict[str, object]:
     if record.intent.objective_scope_status is None:
         return build_mission_acceptance_contract(record.intent, score_threshold_10=score_threshold_10)
-    requirements = [
-        scoped_acceptance_requirement(scope.intent, preview)
-        for scope, preview in zip(record.intent.objective_scopes, record.scoped_previews, strict=True)
-    ]
-    if not record.ready_to_start or not requirements or any(r is None for r in requirements):
-        raise ValueError("independent objectives lack complete result contracts")
+    if not record.ready_to_start or not record.scoped_previews:
+        raise ValueError("independent objectives lack an executable plan")
+    requirements: list[dict[str, object]] = []
+    for scope, preview in zip(record.intent.objective_scopes, record.scoped_previews, strict=True):
+        qualified = scoped_acceptance_requirement(scope.intent, preview)
+        if qualified is not None:
+            requirements.append(qualified)
+            continue
+        # Preserve the objective and each executable node, but never assert an
+        # unsupported verification contract or count completion as proof.
+        requirements.append(
+            {
+                "scope_id": preview.scope_id,
+                "verification_status": "unqualified",
+                "nodes": [
+                    {"node_key": step.step_key, "action": step.action_name, "artifact": step.output_contract}
+                    for step in preview.planned_steps
+                ],
+                "quantity": scope.intent.requested_quantity,
+                "acceptance": preview.acceptance_contract,
+                "deliverable": (
+                    preview.expected_deliverable.model_dump(mode="json") if preview.expected_deliverable else None
+                ),
+            }
+        )
     return {"schema_version": 1, "scope_requirements": requirements, "require_observed_contacts": False}

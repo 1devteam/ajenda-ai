@@ -64,6 +64,7 @@ CAPABILITY_RESOLVER_VERSION = "11"
 # Evaluate against the existing 8000-character instruction contract.
 MAX_INTERPRETATION_EVIDENCE = 1024
 MAX_INTERPRETATION_OBSERVATIONS = 512
+MAX_REQUESTED_ACTIONS = 100
 MAX_INTERPRETATION_OBJECTIVE = 8016
 
 
@@ -1558,6 +1559,15 @@ class ScopedCompositionPreview(BaseModel):
     grants_execution_authority: Literal[False] = False
 
 
+def scoped_plans_executable(intent: MissionIntent, previews: list[ScopedCompositionPreview]) -> bool:
+    """Check complete, executable local plans, without assessing future result proof."""
+    return (
+        intent.objective_scope_status == "complete"
+        and bool(previews)
+        and all(preview.local_plan_ready and bool(preview.planned_steps) for preview in previews)
+    )
+
+
 class MissionCompositionRecord(BaseModel):
     """Canonical per-mission composition artifact before runtime admission."""
 
@@ -1579,7 +1589,7 @@ class MissionCompositionRecord(BaseModel):
     forbidden_actions: list[str] = Field(default_factory=list, max_length=40)
     allowed_actions: list[str] = Field(default_factory=list, max_length=50)
     allowed_actions_provenance: AllowedActionsProvenance = Field(default_factory=AllowedActionsProvenance)
-    requested_allowed_actions: list[str] | None = Field(default=None, max_length=50)
+    requested_allowed_actions: list[str] | None = Field(default=None, max_length=MAX_REQUESTED_ACTIONS)
     scoped_previews: list[ScopedCompositionPreview] = Field(default_factory=list, max_length=10)
     missing_connections: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
     approval_gates: list[str] = Field(default_factory=list, max_length=20)
@@ -1619,14 +1629,10 @@ class MissionCompositionRecord(BaseModel):
             if [p.scope_id for p in self.scoped_previews] != [s.scope_id for s in self.intent.objective_scopes]:
                 raise ValueError("scope previews must match interpreted source scopes")
             if self.ready_to_start:
-                from backend.services.mission_composition.acceptance_contract import scoped_acceptance_requirement
                 from backend.services.mission_composition.plan_compiler import compile_task_graph_preview
 
-                if self.intent.objective_scope_status != "complete" or not all(
-                    scoped_acceptance_requirement(scope.intent, preview) is not None
-                    for scope, preview in zip(self.intent.objective_scopes, self.scoped_previews, strict=True)
-                ):
-                    raise ValueError("scope acceptance requirements incomplete")
+                if not scoped_plans_executable(self.intent, self.scoped_previews):
+                    raise ValueError("scope local execution plans incomplete")
                 expected_steps: list[PlannedStepPreview] = []
                 for preview in self.scoped_previews:
                     for step in preview.planned_steps:
