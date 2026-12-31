@@ -32,7 +32,7 @@ beforeEach(async () => {
           {scope_id:"scope-b",source_text:"Review seven companies",intent:{requested_quantity:7}},
         ]},scoped_previews:[
           {scope_id:"scope-a",local_plan_ready:true,named_job_keys:["crm.read_records"]},
-          {scope_id:"scope-b",local_plan_ready:false,named_job_keys:["crm.read_records"]}
+          {scope_id:"scope-b",local_plan_ready: body.instruction.includes("both ready"),named_job_keys:["crm.read_records"]}
         ]} : {}, assigned_verticals: [], jobs: [], selected_abilities: [],
       }), {status:200});
     }
@@ -90,6 +90,17 @@ describe("mission permission selection", () => {
     const start = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Start mission");
     expect(start?.disabled).toBe(true);
     expect(container.textContent).not.toContain("Restate the complete mission");
+  });
+  it("does not blame the operator when both local plans are ready but result binding is absent", async () => {
+    await fill("independent objective witness both ready");
+    await submit();
+    expect(container.textContent).toContain("No executable plan yet");
+    expect(container.textContent).toContain("This is an internal planning limitation");
+    expect(container.textContent).toContain("You do not need to rewrite the mission");
+    expect(container.textContent).not.toContain("Resolve the reported permission");
+    expect(container.textContent).not.toContain("Executable combined plan");
+    const start = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "Start mission");
+    expect(start?.disabled).toBe(true);
   });
   it("preserves omission and explicit empty and invalidates stale proposal", async () => {
     await fill("Review three existing companies from Ajenda internal CRM records.");

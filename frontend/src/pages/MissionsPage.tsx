@@ -149,6 +149,13 @@ export default function MissionsPage() {
     scope_id: string; local_plan_ready: boolean; named_job_keys?: string[];
   }> | undefined;
   const scopedResultPending = Boolean(sourceIntent?.objective_scope_status);
+  const scopeBindingBlocked = Boolean(
+    !proposal?.ready_to_start &&
+    sourceIntent?.objective_scope_status === "complete" &&
+    localScopePreviews?.length &&
+    localScopePreviews.every(item => item.local_plan_ready) &&
+    proposal?.clarifications.some(item => item.field === "planner.scoped_result_binding"),
+  );
 
   return (
     <main>
@@ -297,16 +304,20 @@ export default function MissionsPage() {
           )}
 
           <div className="mission-card-meta">
-            <strong>{scopedResultPending ? "Executable combined plan" : "Work Ajenda will run"}</strong>
-            <ol>
-              {proposal.planned_steps.map((step) => (
-                <li key={step.step_key}>{step.title}</li>
-              ))}
-            </ol>
-            <p className="field-hint">
-              Ajenda selected these steps from its full skill catalog for this outcome. You do not configure skills
-              here.
-            </p>
+            <strong>{proposal.planned_steps.length === 0 ? "No executable plan yet" : scopedResultPending ? "Executable combined plan" : "Work Ajenda will run"}</strong>
+            {proposal.planned_steps.length > 0 ? (
+              <>
+                <ol>
+                  {proposal.planned_steps.map((step) => (
+                    <li key={step.step_key}>{step.title}</li>
+                  ))}
+                </ol>
+                <p className="field-hint">
+                  Ajenda selected these steps from its full skill catalog for this outcome. You do not configure skills
+                  here.
+                </p>
+              </>
+            ) : null}
           </div>
 
           {proposal.missing_connections.length > 0 ? (
@@ -374,12 +385,13 @@ export default function MissionsPage() {
                 setProposal(null);
               }}
             >
-              Revise request
+              {scopeBindingBlocked ? "Edit request (optional)" : "Revise request"}
             </button>
           </div>
-          {!proposal.ready_to_start ? (
-            <p className="field-hint">
-              Not ready yet. Resolve the reported permission, connection, or interpretation issue, then plan again.
+          {scopeBindingBlocked ? (
+            <p className="field-hint" role="status">
+              Ajenda understood the objectives and prepared each local plan, but could not bind their results to separate
+              acceptance evidence. This is an internal planning limitation. You do not need to rewrite the mission.
             </p>
           ) : null}
         </aside>
