@@ -1400,7 +1400,7 @@ class JobAssignment(BaseModel):
 class PlannedStepPreview(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    objective_scope_id: str | None = Field(default=None, max_length=80)
+    objective_scope_id: str | None = Field(default=None, max_length=80, exclude_if=lambda value: value is None)
 
     step_key: str = Field(min_length=1, max_length=160)
     sequence: int = Field(ge=1)

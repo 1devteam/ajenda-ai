@@ -5,16 +5,31 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from backend.api.routes import mission as mission_module
 from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
+from backend.auth.principal import Principal, PrincipalType
 from backend.domain.enums import ExecutionTaskState
+
+
+def _authenticated_request(tenant_id: uuid.UUID) -> MagicMock:
+    request = MagicMock()
+    request.state.principal = Principal(
+        subject_id="test-user", tenant_id=str(tenant_id), principal_type=PrincipalType.USER, roles=("tenant_admin",)
+    )
+    return request
 
 
 def _build_app(tenant_id: uuid.UUID) -> FastAPI:
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _inject_principal(request: Request, call_next):  # type: ignore[no-untyped-def]
+        request.state.principal = _authenticated_request(tenant_id).state.principal
+        return await call_next(request)
+
     app.include_router(mission_module.router, prefix="/v1")
 
     def _override_tenant_id() -> uuid.UUID:
@@ -91,7 +106,7 @@ def _read_eligibility(mission: SimpleNamespace, tasks: list[SimpleNamespace], te
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_worker_dispatch_eligibility(
-            mission_id=mission.id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission.id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
     return result, mission_repo
 
@@ -104,7 +119,7 @@ def _read_preview(mission: SimpleNamespace, tasks: list[SimpleNamespace], tenant
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_worker_claim_preview(
-            mission_id=mission.id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission.id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
     return result, mission_repo
 
@@ -397,7 +412,7 @@ def test_worker_claim_preview_is_read_only_and_does_not_mutate_runtime_or_call_e
         patch("backend.api.routes.mission.get_queue_adapter", create=True) as queue_adapter,
     ):
         result = mission_module.read_mission_worker_claim_preview(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.preview_status == "ready"

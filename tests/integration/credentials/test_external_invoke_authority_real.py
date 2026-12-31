@@ -15,6 +15,7 @@ from backend.domain.provider_runtime_credential import ProviderRuntimeCredential
 from backend.services.credentials.secret_protector import RuntimeCredentialSecretProtector
 from backend.services.network_egress import NetworkEgressResponse, VettedNetworkDestination
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
+from tests.integration.credentials._invoke_authority_helpers import seed_direct_invoke_mission
 
 from ._invoke_authority_helpers import (
     approve_ability_for_direct_invoke,
@@ -99,7 +100,7 @@ def test_cross_tenant_credential_reference_denied_at_invoke(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=attacker_tenant,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=attacker_tenant),
         title="cross tenant crm research",
         description="cross tenant crm research",
         status="running",
@@ -176,7 +177,7 @@ def test_sales_research_credentialed_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="crm research",
         description="crm research",
         status="running",
@@ -302,7 +303,7 @@ def test_gmail_oauth_refresh_then_email_check_invoke_without_capability_monkeypa
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="gmail check",
         description="gmail check",
         status="running",
@@ -382,7 +383,7 @@ def test_crm_upsert_credentialed_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="crm upsert",
         description="crm upsert",
         status="running",
@@ -508,7 +509,7 @@ def test_linkedin_profile_read_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="linkedin profile read",
         description="linkedin profile read",
         status="running",
@@ -585,7 +586,7 @@ def test_salesforce_soql_read_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="salesforce soql read",
         description="salesforce soql read",
         status="running",
@@ -686,7 +687,7 @@ def test_google_calendar_events_read_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="google calendar events read",
         description="google calendar events read",
         status="running",
@@ -785,7 +786,7 @@ def test_github_repo_read_invoke_without_capability_monkeypatch(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="github repo read",
         description="github repo read",
         status="running",

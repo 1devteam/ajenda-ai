@@ -10,7 +10,10 @@ from sqlalchemy.orm import Session
 from backend.domain.execution_task import ExecutionTask
 from backend.services.tools.runtime_authority import ToolRuntimeAuthorityError
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
-from tests.integration.credentials._invoke_authority_helpers import approve_ability_for_direct_invoke
+from tests.integration.credentials._invoke_authority_helpers import (
+    approve_ability_for_direct_invoke,
+    seed_direct_invoke_mission,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -37,7 +40,7 @@ def test_internal_crm_upsert_without_credential_stays_on_brain(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="internal upsert",
         description="standalone boundary",
         status="running",
@@ -85,7 +88,7 @@ def test_gmail_send_without_credential_reference_fails_closed(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="plugin send no cred",
         description="must fail closed",
         status="running",

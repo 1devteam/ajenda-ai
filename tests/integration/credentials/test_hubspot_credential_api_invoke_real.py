@@ -15,6 +15,7 @@ from backend.domain.provider_runtime_credential import ProviderRuntimeCredential
 from backend.main import create_app
 from backend.services.network_egress import NetworkEgressResponse, VettedNetworkDestination
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
+from tests.integration.credentials._invoke_authority_helpers import seed_direct_invoke_mission
 from tests.integration.credentials.credential_e2e_support import auth_headers, provision_operational_tenant
 
 from ._invoke_authority_helpers import approve_ability_for_direct_invoke
@@ -101,7 +102,7 @@ def test_hubspot_api_register_then_crm_research_invokes_adapter(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(worker_session, tenant_id=tenant_id),
         title="api path crm research",
         description="credential from API registration",
         status="running",

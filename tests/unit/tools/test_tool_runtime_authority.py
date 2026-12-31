@@ -32,6 +32,14 @@ from backend.services.tools.schemas import (
 
 
 class _Session:
+    def scalar(self, statement):
+        from types import SimpleNamespace
+
+        assert statement.column_descriptions[0]["entity"].__name__ == "Mission"
+        values = list(statement.compile().params.values())
+        assert len(values) == 2 and any(isinstance(value, uuid.UUID) for value in values)
+        return SimpleNamespace(metadata_json={})
+
     def close(self) -> None:
         pass
 

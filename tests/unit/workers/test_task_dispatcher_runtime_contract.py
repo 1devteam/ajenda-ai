@@ -208,8 +208,10 @@ def test_dispatcher_executes_tool_invoke_and_persists_structured_result(monkeypa
     # This synthetic local-record handler test intentionally uses a non-DB factory.
     # Real tenant-bound handler factories are exercised in the database contract tests.
     monkeypatch.setattr(task_dispatcher, "open_tenant_session", lambda factory, tenant_id: factory())
+    from tests.unit.tools.test_tool_runtime_authority import _Session
+
     dispatcher = TaskDispatcher(
-        session_factory=lambda: type("Session", (), {"close": lambda self: None})(),
+        session_factory=_Session,
         queue=object(),
         worker_id="worker",
         tenant_id=tenant_id,

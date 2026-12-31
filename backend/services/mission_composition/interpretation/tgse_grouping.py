@@ -131,7 +131,7 @@ def reconstruct_objective_scopes(
     def referenced(source: str) -> bool:
         return bool(
             re.search(
-                r"\b(?:them|those|these|their|it|previous|above|that result|same results?|then|afterwards|subsequently)\b",
+                r"\b(?:them|those|these|their|its|it|previous|above|that result|same results?|then|afterwards|subsequently)\b",
                 directive_text(source),
                 re.I,
             )
@@ -225,6 +225,28 @@ def reconstruct_objective_scopes(
                 if complete(whole):
                     preserved_relationship = True
                 return None
+        # A complete native whole with disjoint jobs and no local population,
+        # target, temporal or context material lost does not need a second
+        # representation to execute. Preserve its established consumer contract.
+        if complete(whole):
+            outcome_sets = [set(scope.intent.requested_outcomes) for scope in out]
+            job_keys = [job.job_key for group in job_sets for job in group]
+            if (
+                len(job_keys) == len(set(job_keys))
+                and set().union(*outcome_sets) == set(whole.requested_outcomes)
+                and whole.requested_quantity is None
+                and not whole.target_entities
+                and not whole.timing_constraints
+                and all(
+                    scope.intent.requested_quantity is None
+                    and not scope.intent.target_entities
+                    and not scope.intent.timing_constraints
+                    and scope.intent.context_requirements == whole.context_requirements
+                    for scope in out
+                )
+            ):
+                preserved_relationship = True
+                return None
         # Connective gaps can never contain unclaimed material.
         prev = 0
         for scope in out:
@@ -304,9 +326,9 @@ def reconstruct_objective_scopes(
             break
     if preserved_relationship:
         return whole
-    # Retain independently verified sentence contributions when adjacent work
-    # cannot be reconstructed, never treating them as complete.
-    if cuts:
+    # A partial reconstruction must never replace a complete native relationship.
+    # Keep the independent observations diagnostic only when the whole is incomplete.
+    if cuts and not complete(whole):
         known = tuple(x for a, b in zip([0, *cuts], [*cuts, len(spans)], strict=True) if (x := local(a, b)) is not None)
         if known and len(known) < len(cuts) + 1:
             return apply(known, "partial")

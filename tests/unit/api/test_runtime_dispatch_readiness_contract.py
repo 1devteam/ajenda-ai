@@ -4,16 +4,31 @@ import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from backend.api.routes import mission as mission_module
 from backend.app.dependencies.db import get_request_tenant_id, get_tenant_db_session
+from backend.auth.principal import Principal, PrincipalType
 from backend.domain.enums import ExecutionTaskState
+
+
+def _authenticated_request(tenant_id: uuid.UUID) -> MagicMock:
+    request = MagicMock()
+    request.state.principal = Principal(
+        subject_id="test-user", tenant_id=str(tenant_id), principal_type=PrincipalType.USER, roles=("tenant_admin",)
+    )
+    return request
 
 
 def _build_app(tenant_id: uuid.UUID) -> FastAPI:
     app = FastAPI()
+
+    @app.middleware("http")
+    async def _inject_principal(request: Request, call_next):  # type: ignore[no-untyped-def]
+        request.state.principal = _authenticated_request(tenant_id).state.principal
+        return await call_next(request)
+
     app.include_router(mission_module.router, prefix="/v1")
 
     def _override_tenant_id() -> uuid.UUID:
@@ -96,7 +111,7 @@ def test_runtime_dispatch_readiness_ready_for_queued_materialized_tasks_with_tas
         patch("backend.api.routes.mission.task_dispatcher", create=True) as dispatcher,
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "ready"
@@ -124,7 +139,7 @@ def test_runtime_dispatch_readiness_blocked_when_queue_admission_missing() -> No
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -144,7 +159,7 @@ def test_runtime_dispatch_readiness_blocked_when_materialization_missing() -> No
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -165,7 +180,7 @@ def test_runtime_dispatch_readiness_blocked_when_materialization_has_no_task_ids
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -191,7 +206,7 @@ def test_runtime_dispatch_readiness_partial_for_mixed_materialized_states() -> N
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "partial"
@@ -216,7 +231,7 @@ def test_runtime_dispatch_readiness_blocks_queued_tasks_missing_task_type_metada
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -240,7 +255,7 @@ def test_runtime_dispatch_readiness_blocks_missing_or_scope_mismatched_materiali
         patch("backend.api.routes.mission.ExecutionTaskRepository", return_value=task_repo),
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -287,7 +302,7 @@ def test_runtime_dispatch_readiness_blocks_stale_queue_admission_for_new_materia
         patch("backend.api.routes.mission.task_dispatcher", create=True) as dispatcher,
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "blocked"
@@ -327,7 +342,7 @@ def test_runtime_dispatch_readiness_blocks_queued_task_missing_from_current_queu
         patch("backend.api.routes.mission.task_dispatcher", create=True) as dispatcher,
     ):
         result = mission_module.read_mission_runtime_dispatch_readiness(
-            mission_id=mission_id, request=MagicMock(), tenant_id=tenant_uuid, db=MagicMock()
+            mission_id=mission_id, request=_authenticated_request(tenant_uuid), tenant_id=tenant_uuid, db=MagicMock()
         )
 
     assert result.readiness_status == "partial"

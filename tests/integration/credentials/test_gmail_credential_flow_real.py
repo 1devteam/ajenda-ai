@@ -13,6 +13,7 @@ from backend.main import create_app
 from backend.services.credentials.secret_protector import RuntimeCredentialSecretProtector
 from backend.services.network_egress import NetworkEgressResponse, VettedNetworkDestination
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
+from tests.integration.credentials._invoke_authority_helpers import seed_direct_invoke_mission
 from tests.integration.credentials.credential_e2e_support import auth_headers, provision_operational_tenant
 
 from ._invoke_authority_helpers import approve_ability_for_direct_invoke
@@ -141,7 +142,7 @@ def test_gmail_email_check_and_send_happy_path_via_egress_contract(
     check_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="gmail check",
         description="gmail check",
         status="running",
@@ -172,7 +173,7 @@ def test_gmail_email_check_and_send_happy_path_via_egress_contract(
     send_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="gmail send",
         description="gmail send",
         status="running",
@@ -231,7 +232,7 @@ def test_gmail_email_send_without_credential_fails_closed(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="gmail send no cred",
         description="gmail send no cred",
         status="running",
