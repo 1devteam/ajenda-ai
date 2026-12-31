@@ -669,6 +669,7 @@ export interface RuntimeDispatchReadinessReadResponse {
   blocked_task_ids: string[];
   task_count: number;
   queued_task_count: number;
+  queue_admission_reference?: Record<string, unknown> | null;
   blockers: Array<Record<string, unknown>>;
   warnings: Array<Record<string, unknown>>;
   checked_at: string;

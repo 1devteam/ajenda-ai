@@ -10,6 +10,7 @@ import {
   getMissionLifecycle,
   getMissionRuntimeEvidence,
   getMissionRuntimeReadiness,
+  getMissionRuntimeTaskMaterialization,
   getTaskStatus,
   launchMission,
   materializeMissionRuntimeTasks,
@@ -232,9 +233,20 @@ function stepStatusFor(
     case "readiness":
       return extras.readiness?.ready ? "complete" : extras.readiness ? "blocked" : "pending";
     case "tasks":
-      return extras.materialization?.materialization_status === "materialized" ? "complete" : "pending";
-    case "queue":
-      return extras.dispatch?.queued_task_count ? "complete" : "pending";
+      return extras.materialization?.materialization_status === "materialized" && extras.materialization.created_execution_task_ids.length > 0
+        ? "complete" : extras.materialization?.materialization_status === "blocked" ? "blocked" : "pending";
+    case "queue": {
+      const receipt = extras.dispatch?.queue_admission_reference;
+      if (!receipt) return "pending";
+      if (receipt.mission_id !== lifecycle.mission.mission_id || receipt.tenant_id !== lifecycle.mission.tenant_id) return "blocked";
+      const current = extras.materialization?.created_execution_task_ids ?? [];
+      const admitted = receipt.admitted_execution_task_ids;
+      const materialized = receipt.materialized_execution_task_ids;
+      if (extras.materialization?.materialization_status !== "materialized" || current.length === 0) return "blocked";
+      if (receipt.admission_status !== "admitted" || !Array.isArray(admitted) || !Array.isArray(materialized)) return "blocked";
+      const matches = (ids: unknown[]) => new Set(ids).size === current.length && current.every(id => ids.includes(id));
+      return matches(admitted) && matches(materialized) ? "complete" : "blocked";
+    }
     default:
       return "pending";
   }
@@ -254,10 +266,18 @@ export default function MissionDispatchPage() {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [notice, setNotice] = useState("");
+  const [launchBlockers, setLaunchBlockers] = useState<Array<Record<string, unknown>>>([]);
   const [monitoredTaskId, setMonitoredTaskId] = useState("");
   const [taskStatus, setTaskStatus] = useState<AbilityTaskStatusResponse | null>(null);
   const [deliverable, setDeliverable] = useState<MissionDeliverableResponse | null>(null);
   const [runtimeEvidence, setRuntimeEvidence] = useState<MissionRuntimeEvidenceProjection | null>(null);
+
+  const currentTaskMaterialization =
+    taskMaterialization?.mission_id === missionId && taskMaterialization.tenant_id === lifecycle?.mission.tenant_id
+      ? taskMaterialization : null;
+  const currentDispatchReadiness =
+    dispatchReadiness?.mission_id === missionId && dispatchReadiness.tenant_id === lifecycle?.mission.tenant_id
+      ? dispatchReadiness : null;
 
   const allowedActions = useMemo(() => intakeAllowedActions(lifecycle?.intake ?? null), [lifecycle?.intake]);
   const successCriteria = useMemo(() => intakeSuccessCriteria(lifecycle?.intake ?? null), [lifecycle?.intake]);
@@ -277,15 +297,22 @@ export default function MissionDispatchPage() {
       return;
     }
     try {
-      const [readinessResponse, dispatchResponse] = await Promise.all([
+      const [readinessResponse, dispatchResponse, materializationResponse] = await Promise.all([
         getMissionRuntimeReadiness(session, missionId),
         getMissionDispatchReadiness(session, missionId),
+        getMissionRuntimeTaskMaterialization(session, missionId).catch((err: unknown) => {
+          const status = typeof err === "object" && err && "status" in err ? Number((err as { status?: unknown }).status) : 0;
+          if (status !== 404) setError(err);
+          return null;
+        }),
       ]);
       setReadiness(readinessResponse);
       setDispatchReadiness(dispatchResponse);
+      setTaskMaterialization(materializationResponse);
     } catch (err) {
       setReadiness(null);
       setDispatchReadiness(null);
+      setTaskMaterialization(null);
       setError(err);
     }
   }, [session, missionId]);
@@ -494,7 +521,12 @@ export default function MissionDispatchPage() {
       if (response.created_execution_task_ids.length > 0) {
         setMonitoredTaskId(response.created_execution_task_ids[0]);
       }
-      setNotice(`Materialized ${response.task_count} planned task(s).`);
+      if (response.blockers.length > 0) {
+        setLaunchBlockers(response.blockers.map(item => ({...item})));
+      } else if (response.materialization_status === "materialized") {
+        setLaunchBlockers([]);
+        setNotice(`Materialized ${response.task_count} planned task(s).`);
+      }
     });
   }
 
@@ -504,7 +536,8 @@ export default function MissionDispatchPage() {
     }
     await runStep("Queueing tasks…", async () => {
       const response = await admitMissionRuntimeQueue(session, missionId);
-      setNotice(`Queued ${response.queued_task_ids.length} task(s).`);
+      setLaunchBlockers(response.blockers);
+      if (response.blockers.length === 0) setNotice(`Queued ${response.queued_task_ids.length} task(s).`);
     });
   }
 
@@ -515,17 +548,16 @@ export default function MissionDispatchPage() {
     setLoading("Running full pipeline…");
     setError(null);
     setNotice("");
+    setLaunchBlockers([]);
     try {
       const response = await launchMission(session, missionId);
-      if (response.blockers.length > 0) {
-        throw new Error("Mission launch was blocked — review the runtime blockers below.");
-      }
+      setLaunchBlockers(response.blockers);
       setMonitoredTaskId(response.queued_task_ids[0] ?? "");
       await refreshLifecycle();
       await refreshReadinessViews();
-      setNotice(
-        `Mission launched — ${response.queued_task_ids.length} task(s) queued for workers.`,
-      );
+      if (response.blockers.length === 0) {
+        setNotice(`Mission launched — ${response.queued_task_ids.length} task(s) queued for workers.`);
+      }
     } catch (err) {
       setError(err);
       await refreshLifecycle();
@@ -629,8 +661,8 @@ export default function MissionDispatchPage() {
           {PIPELINE_STEPS.map((step) => {
             const status = stepStatusFor(step.id, lifecycle, {
               readiness,
-              materialization: taskMaterialization,
-              dispatch: dispatchReadiness,
+              materialization: currentTaskMaterialization,
+              dispatch: currentDispatchReadiness,
               authorities,
             });
             return (
@@ -740,11 +772,26 @@ export default function MissionDispatchPage() {
         </section>
       ) : null}
 
-      {taskMaterialization && taskMaterialization.created_execution_task_ids.length > 0 ? (
+      {launchBlockers.length > 0 ? (
+        <section className="panel" role="alert" aria-label="Mission launch blockers">
+          <h2>Mission launch blockers</h2>
+          <ul className="violation-list">
+            {launchBlockers.map((item, index) => (
+              <li key={index}>
+                <strong>{String(item.code ?? "runtime_blocker")}</strong>
+                <span>{String(item.message ?? "Execution was blocked.")}</span>
+                {item.reason ? <span>{String(item.reason)}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {currentTaskMaterialization && currentTaskMaterialization.created_execution_task_ids.length > 0 ? (
         <section className="panel">
           <h2>Materialized tasks</h2>
           <ul className="task-id-list">
-            {taskMaterialization.created_execution_task_ids.map((taskId) => (
+            {currentTaskMaterialization.created_execution_task_ids.map((taskId) => (
               <li key={taskId}>
                 <button type="button" className="ghost-button task-id-button" onClick={() => setMonitoredTaskId(taskId)}>
                   <code>{taskId}</code>

@@ -2135,6 +2135,28 @@ def launch_mission(
         tenant_id=tenant_id,
         db=db,
     )
+    if materialized.materialization_status != "materialized" or not materialized.created_execution_task_ids:
+        # Materialization is the producer of current task identities. A blocked
+        # result cannot be handed to queue admission; preserve the cause.
+        blockers = [item.model_dump(mode="json") for item in materialized.blockers]
+        if not blockers:
+            blockers.append(
+                {
+                    "code": "runtime_task_materialization_incomplete",
+                    "message": "No current execution tasks were materialized.",
+                }
+            )
+        return MissionLaunchResponse(
+            mission_id=mission_id,
+            compile_status=str(compile_result.get("compile_status") or "unknown"),
+            graph_materialized=True,
+            runtime_admitted=True,
+            runtime_tasks_materialized=0,
+            queued_task_ids=[],
+            pending_review_task_ids=[],
+            blockers=blockers,
+            idempotency_key=idempotency_key,
+        )
     admission = _admit_mission_runtime_queue(mission_id=mission_id, tenant_id=tenant_id, db=db, queue=queue)
     blockers_raw = admission.get("blockers")
     queued_raw = admission.get("queued_task_ids")
