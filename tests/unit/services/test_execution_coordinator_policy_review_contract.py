@@ -43,7 +43,7 @@ def _coordinator_with_policy_review_required(
     queue = queue or MagicMock()
     coordinator = ExecutionCoordinator(session, queue)
     coordinator._tasks = MagicMock()
-    coordinator._tasks.get.return_value = task
+    coordinator._tasks.get_for_update.return_value = task
     coordinator._governor = MagicMock()
     coordinator._governor.evaluate.return_value = _allowed_decision()
     coordinator._policy = MagicMock()
