@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.domain.enums import ExecutionTaskState, MissionState
@@ -86,6 +86,16 @@ class MissionRepository:
         running = [mission for mission in missions if mission.status == MissionState.RUNNING.value]
         if not running:
             return
+        from backend.domain.mission import MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY
+        from backend.services.mission_bridge.queue_admission import current_materialized_execution_task_ids
+
+        scope = []
+        for mission in running:
+            metadata = mission.metadata_json or {}
+            clause = ExecutionTask.mission_id == mission.id
+            if MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY in metadata:
+                clause = and_(clause, ExecutionTask.id.in_(current_materialized_execution_task_ids(metadata)))
+            scope.append(clause)
         counts = self._session.execute(
             select(
                 ExecutionTask.mission_id,
@@ -94,7 +104,7 @@ class MissionRepository:
             )
             .where(
                 ExecutionTask.tenant_id == tenant_id,
-                ExecutionTask.mission_id.in_([mission.id for mission in running]),
+                or_(*scope),
             )
             .group_by(ExecutionTask.mission_id, ExecutionTask.status)
         ).all()

@@ -622,3 +622,138 @@ def test_provider_failure_never_becomes_valid_empty_verification() -> None:
             task=verifier,
             mission_tasks=[research, verifier],
         )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("mixed", [False, True])
+def test_public_discovery_scope_survives_provider_binding(
+    monkeypatch: pytest.MonkeyPatch, empty: bool, mixed: bool
+) -> None:
+    from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
+    from backend.services.abilities.runtime_governance import manifest_requires_human_approval
+    from backend.services.tools import standalone_actions
+    from backend.services.tools.action_registry import get_default_action_registry
+    from backend.services.tools.schemas import ActionRuntimeContext, ToolInvocation
+
+    tenant_id = str(uuid.uuid4())
+    mission_id = uuid.uuid4()
+    # Exercise the real producer and binder; only the external transport is isolated.
+    monkeypatch.setattr(
+        standalone_actions,
+        "_fetch_public_search",
+        lambda **_: {
+            "provider": "serpapi",
+            "real": True,
+            "results": [] if empty else [{"title": "Public archives", "url": "https://archives.example"}],
+        },
+    )
+    source_invocation = ToolInvocation(
+        action="web.research",
+        input={
+            "query": "public archives",
+            "include_public_search": True,
+            "public_only": True,
+            "local_fixture_only": False,
+        },
+    )
+    research = _task(
+        node_key="ability-web-research",
+        status=ExecutionTaskState.COMPLETED.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+    )
+    result = standalone_actions.web_research(
+        source_invocation,
+        ActionRuntimeContext(tenant_id=tenant_id, task_id=research.id, worker_id="worker", lease_id="lease"),
+    )
+    output = result.output
+    if mixed:
+        # Contradict the claimed public scope with observed internal records.
+        output["source_partitions"]["tenant_internal"]["record_count"] = 1
+    research.metadata_json["tool_invocation"] = source_invocation.model_dump(mode="json")
+    research.metadata_json["handler_result"] = {"output": output}
+    verification = _task(
+        node_key="ability-research-verify_public_candidates",
+        status=ExecutionTaskState.RUNNING.value,
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        dependency_keys=["ability-web-research"],
+        tool_input={
+            "prospects": [],
+            "binding_required": True,
+            "local_fixture_only": False,
+            "collect_contacts": False,
+            "context": {"source": "public_search"},
+        },
+        input_bindings=[
+            {
+                "from_step": "ability-web-research",
+                "output_path": "$.prospect_candidates",
+                "input_path": "$.input.prospects",
+            }
+        ],
+    )
+    verification.metadata_json["tool_invocation"]["action"] = "research.verify_public_candidates"
+    bound, audit = apply_input_bindings(
+        tool_input=verification.metadata_json["tool_invocation"]["input"],
+        task=verification,
+        mission_tasks=[research, verification],
+    )
+    assert audit["bindings_applied"]
+    assert bound["context"]["source_provider"] == output["source"]
+    invocation = ToolInvocation(action="research.verify_public_candidates", input=bound)
+    definition = get_default_action_registry().get(invocation.action)
+    assert (
+        manifest_requires_human_approval(
+            ABILITY_MANIFESTS_BY_ACTION[invocation.action],
+            invocation=invocation,
+            effective_side_effect_class=definition.side_effect_for(invocation),
+        )
+        is mixed
+    )
+
+
+def test_materialized_generation_never_binds_historical_predecessor() -> None:
+    tenant_id, mission_id = str(uuid.uuid4()), uuid.uuid4()
+    predecessor_key = "ability-web-research"
+    old = _task(
+        node_key=predecessor_key,
+        status="completed",
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        output={"prospect_candidates": [{"company": "Historical evidence"}]},
+    )
+    new = _task(node_key=predecessor_key, status="queued", mission_id=mission_id, tenant_id=tenant_id)
+    consumer = _task(
+        node_key="ability-gtm-email_draft",
+        status="queued",
+        mission_id=mission_id,
+        tenant_id=tenant_id,
+        dependency_keys=[predecessor_key],
+        input_bindings=[
+            {"from_step": predecessor_key, "output_path": "$.prospect_candidates", "input_path": "$.input.prospects"}
+        ],
+        tool_input={
+            "prospects": [],
+            "recipient": "pending.binding@invalid.local",
+            "topic": "Introduction",
+            "context": {"binding_required": True},
+        },
+    )
+    old.metadata_json.update(graph_version=1, graph_fingerprint="first", materialization_version=1, admission_version=1)
+    for item in (new, consumer):
+        item.metadata_json.update(
+            graph_version=2, graph_fingerprint="second", materialization_version=2, admission_version=2
+        )
+    tasks = [old, new, consumer]
+    assert pending_dependency_keys(task=consumer, mission_tasks=tasks) == [predecessor_key]
+    with pytest.raises(DependencyNotReadyError):
+        apply_input_bindings(
+            tool_input=consumer.metadata_json["tool_invocation"]["input"], task=consumer, mission_tasks=tasks
+        )
+    new.status = "completed"
+    new.metadata_json["handler_result"] = {"output": {"prospect_candidates": [{"company": "Current evidence"}]}}
+    bound, _ = apply_input_bindings(
+        tool_input=consumer.metadata_json["tool_invocation"]["input"], task=consumer, mission_tasks=tasks
+    )
+    assert [item["company"] for item in bound["prospects"]] == ["Current evidence"]

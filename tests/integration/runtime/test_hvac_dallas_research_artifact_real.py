@@ -229,8 +229,8 @@ def test_hvac_dallas_research_persists_prospect_candidates_after_start(
         for name, host in _HVAC_DALLAS_ACCOUNTS
     ]
     with patch(
-        "backend.services.tools.standalone_actions._fetch_duckduckgo_instant_answer",
-        return_value={"real": True, "results": public_results},
+        "backend.services.tools.standalone_actions._fetch_public_search",
+        return_value={"provider": "serpapi", "real": True, "results": public_results},
     ) as public_search:
         TaskDispatcher(
             session_factory=session_factory,

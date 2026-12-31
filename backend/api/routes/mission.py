@@ -50,7 +50,7 @@ from backend.queue.base import QueueAdapter
 from backend.repositories.capability_adapter_repository import CapabilityAdapterRepository
 from backend.repositories.capability_repository import CapabilityRepository
 from backend.repositories.evidence_repository import EvidenceRepository
-from backend.repositories.execution_task_repository import ExecutionTaskRepository
+from backend.repositories.execution_task_repository import ExecutionTaskRepository, MaterializationInFlightError
 from backend.repositories.mission_plan_repository import MissionPlanRepository
 from backend.repositories.mission_repository import MissionRepository
 from backend.repositories.outcome_review_repository import OutcomeReviewRepository
@@ -1177,10 +1177,10 @@ def _runtime_admission_to_read(mission: Mission) -> RuntimeAdmissionRead:
     )
 
 
-def _cancel_superseded_materialized_planned_tasks(
+def _cancel_superseded_materialized_tasks(
     *, metadata: dict[str, Any], task_repo: ExecutionTaskRepository, tenant_id: str, mission_id: UUID
 ) -> list[str]:
-    """Cancel planned ExecutionTask rows referenced by active runtime task materialization metadata."""
+    """Retire unstarted ExecutionTasks of the exact superseded materialization."""
     task_materialization = metadata.get(MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY)
     if not isinstance(task_materialization, dict):
         return []
@@ -1193,9 +1193,12 @@ def _cancel_superseded_materialized_planned_tasks(
             task_ids.append(UUID(str(raw_task_id)))
         except ValueError:
             continue
-    cancelled_tasks = task_repo.cancel_planned_by_ids_for_mission(
-        tenant_id=tenant_id, mission_id=mission_id, task_ids=task_ids
-    )
+    try:
+        cancelled_tasks = task_repo.cancel_superseded_by_ids_for_mission(
+            tenant_id=tenant_id, mission_id=mission_id, task_ids=task_ids
+        )
+    except MaterializationInFlightError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return [str(task.id) for task in cancelled_tasks]
 
 
@@ -1844,7 +1847,7 @@ def _write_mission_task_graph(
 ) -> MissionTaskGraphRead:
     """Create or fully replace a tenant-scoped task graph contract with no runtime side effects."""
     repo = MissionRepository(db)
-    mission = repo.get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
+    mission = repo.lock_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
 
@@ -1921,7 +1924,7 @@ def _write_mission_task_graph(
     )
     cancelled_task_ids: list[str] = []
     if isinstance(metadata.get(MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY), dict):
-        cancelled_task_ids = _cancel_superseded_materialized_planned_tasks(
+        cancelled_task_ids = _cancel_superseded_materialized_tasks(
             metadata=metadata,
             task_repo=ExecutionTaskRepository(db),
             tenant_id=str(tenant_id),
@@ -2079,6 +2082,8 @@ def compile_mission(
         status = 400
         if exc.code == "MISSION_NOT_FOUND":
             status = 404
+        elif exc.code == "MATERIALIZATION_IN_FLIGHT":
+            status = 409
         elif exc.code in {"NO_RUNTIME_ACTIONS", "PROPOSAL_NOT_READY", "INSTRUCTION_REQUIRED"}:
             status = 422
         raise HTTPException(status_code=status, detail={"code": exc.code, "message": exc.message}) from exc
@@ -2103,20 +2108,89 @@ def launch_mission(
     require_route_permission(request=request, db=db, permission=Permission.RUNTIME_OPERATE, tenant_id=tenant_id)
     require_route_permission(request=request, db=db, permission=Permission.EXECUTION_QUEUE, tenant_id=tenant_id)
 
-    from backend.services.mission_composition.service import MissionCompositionService
+    from backend.services.mission_bridge.queue_admission import (
+        current_execution_tasks,
+        current_materialized_execution_task_ids,
+    )
+    from backend.services.mission_composition.service import MissionCompositionError, MissionCompositionService
 
+    # A repeated Start execution is a read of the existing materialized
+    # generation, not a request to recompile and execute the objective again.
+    repo = MissionRepository(db)
+    current_mission = repo.lock_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
+    if current_mission is None:
+        raise HTTPException(status_code=404, detail="mission not found for tenant")
     payload = body or {}
     idempotency_key = request.headers.get("Idempotency-Key") or payload.get("idempotency_key")
     if idempotency_key is not None:
         idempotency_key = str(idempotency_key).strip() or None
-    compile_result = MissionCompositionService(db).compile_for_mission(
-        tenant_id=str(tenant_id),
-        mission_id=mission_id,
-        instruction=payload.get("instruction") if isinstance(payload.get("instruction"), str) else None,
-        persist=True,
-        source="mission_launch",
-        actor_id=request.headers.get("x-ajenda-actor"),
-    )
+    metadata = current_mission.metadata_json
+    if isinstance(metadata, dict):
+        current_ids = current_materialized_execution_task_ids(metadata)
+        intake = metadata.get(MISSION_INTAKE_METADATA_KEY) or {}
+        context = intake.get("context") or {} if isinstance(intake, dict) else {}
+        composition = context.get("composition") or {} if isinstance(context, dict) else {}
+        instruction = payload.get("instruction")
+        same_instruction = not (isinstance(instruction, str) and instruction.strip()) or (
+            isinstance(composition, dict) and instruction.strip() == composition.get("instruction")
+        )
+        if current_ids and same_instruction:
+            tasks = current_execution_tasks(
+                metadata=metadata,
+                tasks=ExecutionTaskRepository(db).list_for_mission_for_tenant(
+                    mission_id=mission_id, tenant_id=str(tenant_id)
+                ),
+                tenant_id=str(tenant_id),
+                mission_id=mission_id,
+            )
+            if not tasks:
+                raise HTTPException(status_code=409, detail="Current materialization is missing execution task rows")
+            receipt = metadata.get(MISSION_RUNTIME_QUEUE_ADMISSION_METADATA_KEY)
+            if not (
+                isinstance(receipt, dict)
+                and receipt.get("mission_id") == str(mission_id)
+                and receipt.get("tenant_id") == str(tenant_id)
+                and set(receipt.get("materialized_execution_task_ids") or []) == {str(t) for t in current_ids}
+            ):
+                # Recovery from interruption before the queue receipt. The
+                # original admission owner remains idempotent on planned rows.
+                admission = _admit_mission_runtime_queue(mission_id=mission_id, tenant_id=tenant_id, db=db, queue=queue)
+                blockers_raw = admission.get("blockers")
+                queued_raw = admission.get("queued_task_ids")
+                pending_raw = admission.get("pending_review_task_ids")
+                blockers = (
+                    [item for item in blockers_raw if isinstance(item, dict)] if isinstance(blockers_raw, list) else []
+                )
+                queued = [str(item) for item in queued_raw] if isinstance(queued_raw, list) else []
+                pending = [str(item) for item in pending_raw] if isinstance(pending_raw, list) else []
+            else:
+                blockers = receipt.get("blockers") or []
+                queued = [str(t.id) for t in tasks if t.status == "queued"]
+                pending = [str(t.id) for t in tasks if t.status == "pending_review"]
+            return MissionLaunchResponse(
+                mission_id=mission_id,
+                compile_status="ready",
+                graph_materialized=True,
+                runtime_admitted=True,
+                runtime_tasks_materialized=len(tasks),
+                queued_task_ids=queued,
+                pending_review_task_ids=pending,
+                blockers=blockers,
+                idempotency_key=idempotency_key,
+            )
+    try:
+        compile_result = MissionCompositionService(db).compile_for_mission(
+            tenant_id=str(tenant_id),
+            mission_id=mission_id,
+            instruction=payload.get("instruction") if isinstance(payload.get("instruction"), str) else None,
+            persist=True,
+            source="mission_launch",
+            actor_id=request.headers.get("x-ajenda-actor"),
+        )
+    except MissionCompositionError as exc:
+        if exc.code == "MATERIALIZATION_IN_FLIGHT":
+            raise HTTPException(status_code=409, detail={"code": exc.code, "message": exc.message}) from exc
+        raise
     if compile_result.get("compile_status") != "ready":
         raise HTTPException(status_code=422, detail={"code": "COMPILE_NOT_READY", "compile": compile_result})
 
@@ -2189,7 +2263,7 @@ def materialize_mission_graph(
     require_route_permission(request=request, db=db, permission=Permission.MISSION_MANAGE, tenant_id=tenant_id)
     tenant_id_str = str(tenant_id)
     repo = MissionRepository(db)
-    mission = repo.get_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
+    mission = repo.lock_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
 
@@ -2346,7 +2420,7 @@ def materialize_mission_graph(
         )
     cancelled_task_ids: list[str] = []
     if isinstance(metadata.get(MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY), dict):
-        cancelled_task_ids = _cancel_superseded_materialized_planned_tasks(
+        cancelled_task_ids = _cancel_superseded_materialized_tasks(
             metadata=metadata,
             task_repo=ExecutionTaskRepository(db),
             tenant_id=tenant_id_str,
@@ -2398,7 +2472,7 @@ def admit_mission_graph_to_runtime(
     require_route_permission(request=request, db=db, permission=Permission.RUNTIME_OPERATE, tenant_id=tenant_id)
     tenant_id_str = str(tenant_id)
     repo = MissionRepository(db)
-    mission = repo.get_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
+    mission = repo.lock_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
 
@@ -2687,7 +2761,7 @@ def admit_mission_graph_to_runtime(
     )
     cancelled_task_ids: list[str] = []
     if isinstance(metadata.get(MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY), dict):
-        cancelled_task_ids = _cancel_superseded_materialized_planned_tasks(
+        cancelled_task_ids = _cancel_superseded_materialized_tasks(
             metadata=metadata,
             task_repo=ExecutionTaskRepository(db),
             tenant_id=tenant_id_str,

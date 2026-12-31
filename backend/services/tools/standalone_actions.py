@@ -8,7 +8,7 @@ from typing import Any
 
 from backend.services.business_profile.context_resolver import default_company_and_domain, resolve_business_context
 from backend.services.internet import fetch_public_page, search_bundle_as_legacy_dict
-from backend.services.internet.search import DuckDuckGoInstantAnswerProvider
+from backend.services.internet.search import DuckDuckGoInstantAnswerProvider, public_search
 from backend.services.mission_composition.interpretation.lexical import operational_positive_spans
 from backend.services.mission_composition.service_comparison import (
     explicit_service_breadth_requested,
@@ -111,6 +111,10 @@ def _fetch_duckduckgo_instant_answer(*, query: str, limit: int, timeout_seconds:
         timeout_seconds=timeout_seconds,
     )
     return search_bundle_as_legacy_dict(bundle)
+
+
+def _fetch_public_search(*, query: str, limit: int, timeout_seconds: float) -> dict[str, Any]:
+    return search_bundle_as_legacy_dict(public_search(query=query, limit=limit, timeout_seconds=timeout_seconds))
 
 
 _MARKET_STOPWORDS = frozenset(
@@ -415,6 +419,9 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
     web_results: list[dict[str, Any]] = []
     search_error: str | None = None
     public_search_real = False
+    search_providers: list[str] = []
+    attempted_queries: list[str] = []
+    full_search_observed = False
     side_effect = SideEffectClass.INTERNAL_READ
     public_query = (payload.query or "").strip()
     public_search_limit = payload.limit
@@ -432,7 +439,6 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
                 for query in (
                     public_query,
                     f"{public_query} official website",
-                    f"{public_query} local contractor",
                 )
                 if query.strip()
             )
@@ -440,7 +446,8 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         seen_result_urls: set[str] = set()
         search_errors: list[str] = []
         for query_variant in query_variants:
-            search_bundle = _fetch_duckduckgo_instant_answer(
+            attempted_queries.append(query_variant)
+            search_bundle = _fetch_public_search(
                 query=query_variant,
                 limit=public_search_limit,
                 timeout_seconds=payload.timeout_seconds,
@@ -458,11 +465,21 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
                     web_results.append(item)
                     if len(web_results) >= public_search_limit:
                         break
-            public_search_real = public_search_real or bool(search_bundle.get("real"))
+            provider_name = str(search_bundle.get("provider") or "unknown")
+            if provider_name not in search_providers:
+                search_providers.append(provider_name)
+            public_search_real = public_search_real or search_bundle.get("real") is True
             err = search_bundle.get("error")
-            if err:
-                search_errors.append(str(err))
-            if len(web_results) >= public_search_limit:
+            if (
+                search_bundle.get("real") is True
+                and not err
+                and provider_name not in {"none", "unknown", "duckduckgo_instant_answer"}
+            ):
+                full_search_observed = True
+            if err or search_bundle.get("real") is not True:
+                search_errors.append(str(err or "Public search unavailable"))
+                break
+            if len(web_results) >= public_search_limit or provider_name == "duckduckgo_instant_answer":
                 break
         search_error = "; ".join(dict.fromkeys(search_errors)) or None
 
@@ -586,7 +603,8 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         "crm_brain_matches": crm_results[: payload.limit],
         "web_results": web_results,
         "web_result_count": len(web_results),
-        "search_queries": list(query_variants) if payload.include_public_search else [],
+        "search_queries": attempted_queries,
+        "search_providers": search_providers,
         "rejected_public_candidates": rejected_public_candidates,
         "verified_public_candidate_count": verified_public_candidate_count,
         "source_partitions": {
@@ -619,13 +637,14 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
         "include_public_search": payload.include_public_search,
         "local_fixture_only": payload.local_fixture_only,
         "public_search_real": public_search_real,
+        "full_search_observed": full_search_observed,
         "search_error": search_error,
         "valid_empty_result": (
             {
                 "classification": "valid_empty",
                 "reason": "completed public discovery returned no candidate company sources",
             }
-            if payload.include_public_search and public_search_real and not search_error and not prospect_candidates
+            if payload.include_public_search and full_search_observed and not search_error and not prospect_candidates
             else None
         ),
         "access_mode": "public_search" if payload.include_public_search else "internal_research",
@@ -638,13 +657,13 @@ def web_research(invocation: ToolInvocation, context: ActionRuntimeContext) -> A
             # unambiguous provenance contract for new consumers.
             else "ajenda_brain"
             if internal_matches or crm_results
-            else "ddgs"
+            else (search_providers[0] if len(search_providers) == 1 else "multiple_public_providers")
             if public_search_real
             else "ajenda_brain"
         ),
         # ``real`` means real-world observation, never merely that code ran.
         # Local fixtures remain explicit synthetic proof data.
-        "real": not payload.local_fixture_only,
+        "real": not payload.local_fixture_only and (not payload.public_only or public_search_real),
         "candidates_real": not payload.local_fixture_only
         and bool(internal_matches or crm_results)
         and bool(prospect_candidates),
@@ -694,7 +713,7 @@ def web_search(invocation: ToolInvocation, context: ActionRuntimeContext) -> Act
             limit=payload.limit,
         )
 
-    search_bundle = _fetch_duckduckgo_instant_answer(
+    search_bundle = _fetch_public_search(
         query=payload.query,
         limit=payload.limit,
         timeout_seconds=payload.timeout_seconds,
