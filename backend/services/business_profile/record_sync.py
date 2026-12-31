@@ -155,7 +155,6 @@ def build_profile_brief(*, approved_facts: dict[str, Any], provenance: dict[str,
     }
 
 
-
 def build_approved_profile_observation(profile: Any) -> dict[str, Any]:
     """Canonical approved-profile snapshot used by retrieval and its verifier."""
     if profile.status != "active" or not isinstance(profile.approved_facts, dict):

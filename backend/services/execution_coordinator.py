@@ -29,8 +29,8 @@ from backend.services.abilities.runtime_governance import (
     manifest_requires_human_approval,
 )
 from backend.services.mission_bridge.queue_admission import record_reviewed_task_admission
-from backend.services.policy_guardian import PolicyGuardian
 from backend.services.operating_charter import OperatingCharterViolation, assert_task_mission_scope
+from backend.services.policy_guardian import PolicyGuardian
 from backend.services.runtime_governor import RuntimeGovernor
 from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.action_registry import get_default_action_registry

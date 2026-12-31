@@ -751,6 +751,8 @@ def launch_task(
         raise quota_exceeded_http(exc) from exc
 
     if body.mission_id is not None:
+        if mission is None:
+            raise HTTPException(status_code=404, detail="Mission not found for tenant")
         if mission.status == MissionState.PLANNED.value:
             mission.status = MissionState.RUNNING.value
     else:

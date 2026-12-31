@@ -7,12 +7,12 @@ from pydantic import ValidationError
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
-from backend.services.operating_charter import OperatingCharterViolation, assert_task_mission_scope
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.manifest import AbilityManifest
 from backend.services.abilities.rollout_validation import validate_action_manifest_alignment
 from backend.services.abilities.runtime_governance import ability_authorized, manifest_requires_human_approval
 from backend.services.credentials.runtime_authority import CredentialRuntimeAuthority, CredentialRuntimeAuthorityError
+from backend.services.operating_charter import OperatingCharterViolation, assert_task_mission_scope
 from backend.services.tools.action_registry import ActionDefinition, ActionRegistry, get_default_action_registry
 from backend.services.tools.capability_validation import (
     CapabilityActionValidationError,

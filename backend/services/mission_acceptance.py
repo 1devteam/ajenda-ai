@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
+    from backend.domain.evidence import EvidenceRecord
+    from backend.domain.execution_task import ExecutionTask
+    from backend.domain.mission import Mission
 
 
 def _reported_identity(row: object) -> tuple[str, str] | None:
@@ -121,25 +128,33 @@ def validate_verified_fallback(payload: Any, evidence: Any) -> tuple[str, ...]:
     return ()
 
 
-def _verify_approved_profile_read(*, session, mission, task, evidence) -> dict[str, object]:
+def _verify_approved_profile_read(
+    *, session: Session, mission: Mission, task: ExecutionTask, evidence: EvidenceRecord
+) -> dict[str, object]:
     """Reconcile the canonical read receipt to its tenant-owned approved source."""
     from backend.repositories.business_profile_repository import BusinessProfileRepository
     from backend.services.business_profile.record_sync import build_approved_profile_observation
-    from backend.services.tools.schemas import SideEffectClass
     from backend.services.tools.evidence_bridge import require_canonical_tool_action_evidence
     from backend.services.tools.mission_input_binding import handler_output_for_task
+    from backend.services.tools.schemas import SideEffectClass
 
     item = require_canonical_tool_action_evidence(
-        session=session, record=evidence, expected_action="retrieval.hybrid_search", expected_role=None,
+        session=session,
+        record=evidence,
+        expected_action="retrieval.hybrid_search",
+        expected_role=None,
     )
     output = handler_output_for_task(task)
     profile = BusinessProfileRepository(session).get_active_profile_for_tenant(tenant_id=mission.tenant_id)
     payload = output.get("business_profile_facts")
     if (
-        item.structured_payload != output or item.side_effect_class != SideEffectClass.INTERNAL_READ
-        or item.tool_provider != "local_retrieval" or item.collection_status != "collected"
+        item.structured_payload != output
+        or item.side_effect_class != SideEffectClass.INTERNAL_READ
+        or item.tool_provider != "local_retrieval"
+        or item.collection_status != "collected"
         or item.provenance.get("profile_hit_count") != 1
-        or profile is None or not profile.approved_facts
+        or profile is None
+        or not profile.approved_facts
         or not isinstance(payload, dict)
         or payload != build_approved_profile_observation(profile)
         or output.get("business_profile") != payload
@@ -149,8 +164,9 @@ def _verify_approved_profile_read(*, session, mission, task, evidence) -> dict[s
     return {"profile_id": str(profile.id), "approved_fact_count": len(profile.approved_facts)}
 
 
-def _verify_single_profile_requirement(*, session, mission, tasks) -> None:
+def _verify_single_profile_requirement(*, session: Session | None, mission: Mission | None, tasks: list[Any]) -> None:
     from uuid import UUID
+
     from backend.domain.evidence import EvidenceRecord
     from backend.domain.mission import MISSION_TASK_GRAPH_METADATA_KEY
     from backend.services.tools.mission_input_binding import graph_node_key_for_task
@@ -163,8 +179,11 @@ def _verify_single_profile_requirement(*, session, mission, tasks) -> None:
     nodes = {n.get("key"): n for n in graph.get("nodes", [])}
     node = nodes.get(graph_node_key_for_task(task))
     if (
-        task.status != "completed" or task.mission_id != mission.id or task.tenant_id != mission.tenant_id
-        or node is None or len(nodes) != 1
+        task.status != "completed"
+        or task.mission_id != mission.id
+        or task.tenant_id != mission.tenant_id
+        or node is None
+        or len(nodes) != 1
         or met.get("graph_fingerprint") != graph.get("graph_fingerprint")
         or met.get("graph_version") != graph.get("graph_version")
         or node.get("output_contract") != {"artifact": "business_profile_facts"}
@@ -176,25 +195,49 @@ def _verify_single_profile_requirement(*, session, mission, tasks) -> None:
     if len(refs) != 1:
         raise ValueError("approved profile receipt missing")
     evidence = session.get(EvidenceRecord, UUID(refs[0]["evidence_id"]))
-    if evidence is None or evidence.execution_task_id != task.id or evidence.tenant_id != task.tenant_id or evidence.mission_id != mission.id:
+    if (
+        evidence is None
+        or evidence.execution_task_id != task.id
+        or evidence.tenant_id != task.tenant_id
+        or evidence.mission_id != mission.id
+    ):
         raise ValueError("approved profile receipt does not belong to task")
     _verify_approved_profile_read(session=session, mission=mission, task=task, evidence=evidence)
 
 
-def _evaluate_scoped_requirements(tasks, requirements, *, session, mission, scope_results):
+def _evaluate_scoped_requirements(
+    tasks: list[Any],
+    requirements: list[dict[str, Any]],
+    *,
+    session: Session | None,
+    mission: Mission | None,
+    scope_results: list[dict[str, Any]] | None,
+) -> tuple[bool, list[str]]:
     """Reconcile each requested node against canonical graph and issued evidence."""
     from uuid import UUID
+
     from backend.domain.evidence import EvidenceRecord
     from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
+    from backend.services.mission_composition.deliverable_completion import evaluate_deliverable_completion
+    from backend.services.mission_composition.deliverable_contract import DeliverableRequest
+    from backend.services.mission_composition.deliverable_runtime_artifacts import collect_materialized_artifacts
+    from backend.services.mission_composition.deliverable_runtime_state import (
+        build_deliverable_runtime_state,
+        load_deliverable_runtime_state,
+    )
     from backend.services.tools.evidence_bridge import require_canonical_source_observation_evidence
     from backend.services.tools.mission_input_binding import graph_node_key_for_task, handler_output_for_task
-    from backend.services.mission_composition.deliverable_runtime_artifacts import collect_materialized_artifacts
-    from backend.services.mission_composition.deliverable_contract import DeliverableRequest
-    from backend.services.mission_composition.deliverable_runtime_state import build_deliverable_runtime_state, load_deliverable_runtime_state
-    from backend.services.mission_composition.deliverable_completion import evaluate_deliverable_completion
-    if session is None or mission is None or not isinstance(requirements, list) or not requirements:
+
+    if (
+        session is None
+        or mission is None
+        or not isinstance(requirements, list)
+        or not requirements
+        or not all(isinstance(r, dict) for r in requirements)
+    ):
         return False, ["scope verification requires canonical runtime state"]
     from backend.domain.mission import MISSION_TASK_GRAPH_METADATA_KEY
+
     graph = mission.metadata_json.get(MISSION_TASK_GRAPH_METADATA_KEY) or {}
     nodes = {n.get("key"): n for n in graph.get("nodes", [])}
     keys = [r.get("node_key") for r in requirements]
@@ -214,57 +257,106 @@ def _evaluate_scoped_requirements(tasks, requirements, *, session, mission, scop
         key = r["node_key"]
         task = by_key.get(key)
         node = nodes[key]
-        result = {"scope_id": scope, "node_key": key, "artifact_key": r["artifact"], "required_rows": r["quantity"], "status": "unfulfilled"}
+        result: dict[str, Any] = {
+            "scope_id": scope,
+            "node_key": key,
+            "artifact_key": r["artifact"],
+            "required_rows": r["quantity"],
+            "status": "unfulfilled",
+        }
         try:
-            if not (task is not None and task.status == 'completed'):
-                raise ValueError('requested node not completed')
+            if not (task is not None and task.status == "completed"):
+                raise ValueError("requested node not completed")
             met = task.metadata_json
             expected = {"artifact": r["artifact"], "objective_scope_id": scope}
-            if not (node.get('output_contract') == expected and met.get('expected_output_contract') == expected):
-                raise ValueError('scope output binding differs')
-            if not (met.get('graph_fingerprint') == graph.get('graph_fingerprint') and met.get('graph_version') == graph.get('graph_version')):
-                raise ValueError('task belongs to another graph generation')
+            if not (node.get("output_contract") == expected and met.get("expected_output_contract") == expected):
+                raise ValueError("scope output binding differs")
+            if not (
+                met.get("graph_fingerprint") == graph.get("graph_fingerprint")
+                and met.get("graph_version") == graph.get("graph_version")
+            ):
+                raise ValueError("task belongs to another graph generation")
             inv = met.get("tool_invocation") or {}
-            if not (inv.get('action') == r['action'] and inv.get('input') == r['input']):
-                raise ValueError('task input differs from requested scope')
-            if not (node.get('input_contract', {}).get('tool_invocation', {}).get('input') == r['input']):
-                raise ValueError('graph input differs from requested scope')
+            if not (inv.get("action") == r["action"] and inv.get("input") == r["input"]):
+                raise ValueError("task input differs from requested scope")
+            if not (node.get("input_contract", {}).get("tool_invocation", {}).get("input") == r["input"]):
+                raise ValueError("graph input differs from requested scope")
             refs = met.get("materialized_artifacts") or []
-            if not (len(refs) == 1 and refs[0].get('objective_scope_id') == scope and (refs[0].get('graph_node_key') == key)):
-                raise ValueError('scope evidence reference missing')
+            if not (
+                len(refs) == 1 and refs[0].get("objective_scope_id") == scope and (refs[0].get("graph_node_key") == key)
+            ):
+                raise ValueError("scope evidence reference missing")
             evidence = session.get(EvidenceRecord, UUID(refs[0]["evidence_id"]))
-            if not (evidence is not None and evidence.execution_task_id == task.id and (evidence.tenant_id == task.tenant_id) and (evidence.mission_id == mission.id)):
-                raise ValueError('evidence belongs to another task or tenant')
+            if not (
+                evidence is not None
+                and evidence.execution_task_id == task.id
+                and (evidence.tenant_id == task.tenant_id)
+                and (evidence.mission_id == mission.id)
+            ):
+                raise ValueError("evidence belongs to another task or tenant")
             if r["action"] == "retrieval.hybrid_search" and r["artifact"] == "business_profile_facts":
-                result.update(_verify_approved_profile_read(session=session, mission=mission, task=task, evidence=evidence))
+                result.update(
+                    _verify_approved_profile_read(session=session, mission=mission, task=task, evidence=evidence)
+                )
             else:
                 item = require_canonical_source_observation_evidence(session=session, record=evidence)
                 output = handler_output_for_task(task)
                 if not (item.structured_payload == output):
-                    raise ValueError('source evidence differs from result')
+                    raise ValueError("source evidence differs from result")
                 raw, rows = output.get("records"), output.get("crm_records")
                 quantity = r["quantity"]
-                if not (r['action'] == 'record.search' and output.get('record_type') == r['input']['record_type']):
-                    raise ValueError('unverified source lane')
-                if not (isinstance(raw, list) and isinstance(rows, list) and (len(raw) == len(rows) == quantity) and (output.get('count') == quantity)):
-                    raise ValueError('requested record count not fulfilled')
+                if not (r["action"] == "record.search" and output.get("record_type") == r["input"]["record_type"]):
+                    raise ValueError("unverified source lane")
+                if not (
+                    isinstance(raw, list)
+                    and isinstance(rows, list)
+                    and (len(raw) == len(rows) == quantity)
+                    and (output.get("count") == quantity)
+                ):
+                    raise ValueError("requested record count not fulfilled")
                 ids = [str(row.get("id") or "") for row in raw]
-                if not (all(ids) and len(set(ids)) == quantity and (item.records_inspected == ids) and ([str(row.get('id') or '') for row in rows] == ids)):
-                    raise ValueError('record identities or independent evidence disagree')
-                if not (all((repo.read_record(tenant_id=mission.tenant_id, record_type=r['input']['record_type'], record_id=rid) == row for rid, row in zip(ids, raw)))):
-                    raise ValueError('tenant record readback differs')
-                if not (all((all((row.get(k) == v for k, v in src.items())) and row.get('company') == (src.get('company') or src.get('name') or src.get('title')) for row, src in zip(rows, raw)))):
-                    raise ValueError('normalized artifact differs from source')
-                state = load_deliverable_runtime_state(build_deliverable_runtime_state(DeliverableRequest.model_validate(r["deliverable"]), minimum_rows=quantity))
+                if not (
+                    all(ids)
+                    and len(set(ids)) == quantity
+                    and (item.records_inspected == ids)
+                    and ([str(row.get("id") or "") for row in rows] == ids)
+                ):
+                    raise ValueError("record identities or independent evidence disagree")
+                if not (
+                    all(
+                        (
+                            repo.read_record(
+                                tenant_id=mission.tenant_id, record_type=r["input"]["record_type"], record_id=rid
+                            )
+                            == row
+                            for rid, row in zip(ids, raw, strict=True)
+                        )
+                    )
+                ):
+                    raise ValueError("tenant record readback differs")
+                if not (
+                    all(
+                        (
+                            all((row.get(k) == v for k, v in src.items()))
+                            and row.get("company") == (src.get("company") or src.get("name") or src.get("title"))
+                            for row, src in zip(rows, raw, strict=True)
+                        )
+                    )
+                ):
+                    raise ValueError("normalized artifact differs from source")
+                state = load_deliverable_runtime_state(
+                    build_deliverable_runtime_state(
+                        DeliverableRequest.model_validate(r["deliverable"]), minimum_rows=quantity
+                    )
+                )
                 artifacts = collect_materialized_artifacts([task])
                 if not (state is not None and evaluate_deliverable_completion(state.projection, artifacts).complete):
-                    raise ValueError('scope deliverable incomplete')
+                    raise ValueError("scope deliverable incomplete")
+                result.update({"rows": len(rows), "record_ids": ids})
             met_acceptance, local_reasons = _evaluate_legacy_acceptance(tasks=[task], contract=r["acceptance"])
             if not (met_acceptance):
-                raise ValueError('; '.join(local_reasons))
+                raise ValueError("; ".join(local_reasons))
             result.update({"status": "verified", "task_id": str(task.id), "evidence_id": str(evidence.id)})
-            if r["action"] == "record.search":
-                result.update({"rows": len(rows), "record_ids": ids})
         except (AssertionError, ValueError, KeyError, TypeError, AttributeError) as exc:
             reasons.append(f"{scope}: {exc}")
             result["reason"] = str(exc)
@@ -273,8 +365,14 @@ def _evaluate_scoped_requirements(tasks, requirements, *, session, mission, scop
     return not reasons, reasons
 
 
-
-def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any], session=None, mission=None, scope_results=None) -> tuple[bool, list[str]]:
+def evaluate_mission_acceptance(
+    *,
+    tasks: list[Any],
+    contract: dict[str, Any],
+    session: Session | None = None,
+    mission: Mission | None = None,
+    scope_results: list[dict[str, Any]] | None = None,
+) -> tuple[bool, list[str]]:
     """Return whether a composition mission produced its required deliverables."""
 
     if "scope_requirements" not in contract and any(
@@ -287,7 +385,9 @@ def evaluate_mission_acceptance(*, tasks: list[Any], contract: dict[str, Any], s
         # global counts. This is an acceptance consistency check, not authority.
         return False, ["scoped tasks lack their independent acceptance requirements"]
     if "scope_requirements" in contract:
-        return _evaluate_scoped_requirements(tasks, contract["scope_requirements"], session=session, mission=mission, scope_results=scope_results)
+        return _evaluate_scoped_requirements(
+            tasks, contract["scope_requirements"], session=session, mission=mission, scope_results=scope_results
+        )
     if contract.get("approved_profile_required"):
         try:
             _verify_single_profile_requirement(session=session, mission=mission, tasks=tasks)

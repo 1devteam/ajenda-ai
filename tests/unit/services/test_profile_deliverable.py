@@ -76,24 +76,41 @@ def test_profile_deliverable_fails_closed_for_missing_artifact() -> None:
 def test_completed_profile_task_is_not_fulfilled_when_acceptance_failed():
     mission = _mission()
     mission.metadata_json = {"acceptance": {"status": "partially_met"}}
-    result = assemble_profile_deliverable(mission=mission, tasks=[_task(mission, {
-        "approved_facts": {}, "profile_brief": {"facts": {}, "missing_fields": ["business_name"]},
-        "profile_id": str(uuid.uuid4()),
-    })])
+    result = assemble_profile_deliverable(
+        mission=mission,
+        tasks=[
+            _task(
+                mission,
+                {
+                    "approved_facts": {},
+                    "profile_brief": {"facts": {}, "missing_fields": ["business_name"]},
+                    "profile_id": str(uuid.uuid4()),
+                },
+            )
+        ],
+    )
     assert not result.complete
 
 
 def test_scoped_profile_projection_does_not_claim_unverified_receipt():
     mission = _mission()
-    task = _task(mission, {
-        "approved_facts": {"business_name": {"value": "Acme"}},
-        "profile_brief": {"facts": {"business_name": "Acme"}},
-        "profile_id": str(uuid.uuid4()),
-    })
+    task = _task(
+        mission,
+        {
+            "approved_facts": {"business_name": {"value": "Acme"}},
+            "profile_brief": {"facts": {"business_name": "Acme"}},
+            "profile_id": str(uuid.uuid4()),
+        },
+    )
     task.metadata_json["expected_output_contract"]["objective_scope_id"] = "scope-profile"
-    mission.metadata_json = {"acceptance": {"status": "partially_met", "objective_results": [
-        {"scope_id": "scope-profile", "artifact_key": "business_profile_facts", "status": "unfulfilled"}
-    ]}}
+    mission.metadata_json = {
+        "acceptance": {
+            "status": "partially_met",
+            "objective_results": [
+                {"scope_id": "scope-profile", "artifact_key": "business_profile_facts", "status": "unfulfilled"}
+            ],
+        }
+    }
     result = assemble_profile_deliverable(mission=mission, tasks=[task])
     assert not result.complete
     assert result.evidence_ids == ()

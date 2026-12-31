@@ -97,6 +97,7 @@ def interpret_instruction_with_profile(
     action or replaces the structured intake's explicit policies and limits.
     """
     overrides, override_conflicts = _tenant_semantic_overrides(profile)
+
     def interpret_local(source: str, *, use_feedback: bool = False) -> MissionIntent:
         concept_selection = build_semantic_selection(
             instruction=normalize_interpretation_source(source).normalized,
@@ -116,6 +117,7 @@ def interpret_instruction_with_profile(
     intent = interpret_local(instruction, use_feedback=True)
     if reconstruct_scopes and not override_conflicts:
         from backend.services.mission_composition.interpretation.tgse_grouping import reconstruct_objective_scopes
+
         intent = reconstruct_objective_scopes(instruction, intent, interpret_local)
         # Check source and round-trip validation before any consumer sees it.
         if intent.objective_scope_status is not None:

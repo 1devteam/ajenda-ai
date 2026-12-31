@@ -89,7 +89,9 @@ def declared_materialized_artifact_reference(task: ExecutionTask, evidence_id: s
     """
     metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
     contract = metadata.get("expected_output_contract")
-    artifact = contract.get("artifact") if isinstance(contract, dict) else None
+    if not isinstance(contract, dict):
+        return None
+    artifact = contract.get("artifact")
     if not isinstance(artifact, str) or not artifact.strip() or not evidence_id:
         return None
     reference = {"artifact_id": evidence_id, "artifact_key": artifact.strip(), "evidence_id": evidence_id}

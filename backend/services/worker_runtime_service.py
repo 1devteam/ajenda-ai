@@ -36,7 +36,8 @@ from backend.services.mission_intake_quality import contains_composition_clarifi
 from backend.services.ontology.algorithms import evaluate_runtime_artifact_completeness
 from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
 from backend.services.tools.evidence_bridge import (
-    build_tool_action_evidence_records, declared_materialized_artifact_reference,
+    build_tool_action_evidence_records,
+    declared_materialized_artifact_reference,
 )
 from backend.services.tools.mission_input_binding import (
     dependency_keys_for_task,
@@ -957,7 +958,10 @@ class WorkerRuntimeService:
             scope_results: list[dict[str, Any]] = []
             contract_met, contract_reasons = evaluate_mission_acceptance(
                 tasks=siblings,
-                contract=acceptance_contract, session=self._session, mission=mission, scope_results=scope_results,
+                contract=acceptance_contract,
+                session=self._session,
+                mission=mission,
+                scope_results=scope_results,
             )
             for reason in contract_reasons:
                 if reason not in acceptance_reasons:

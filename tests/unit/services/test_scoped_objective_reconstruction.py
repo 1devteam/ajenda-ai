@@ -1,5 +1,9 @@
-from backend.services.mission_composition.interpretation.entrypoint import interpret_instruction_with_profile, reciprocal_material
 from backend.services.mission_composition.interpretation import feedback_loop
+from backend.services.mission_composition.interpretation.entrypoint import (
+    interpret_instruction_with_profile,
+    reciprocal_material,
+)
+
 
 def test_scoped_source_remains_material_but_local_telemetry_does_not():
     instruction = "Review two existing HubSpot CRM companies and identify missing website. Review five existing HubSpot CRM companies and identify missing phone."

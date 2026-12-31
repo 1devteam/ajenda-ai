@@ -666,6 +666,7 @@ def extract_versioned_deliverable_request(text: str, version: str) -> Deliverabl
 
 class ObjectiveScope(BaseModel):
     """An exact source-bound contribution. Local intent is the existing canonical type."""
+
     model_config = ConfigDict(extra="forbid")
 
     scope_id: str = Field(min_length=1, max_length=80)
@@ -1234,14 +1235,16 @@ class MissionIntent(BaseModel):
         if self.objective_scope_status == "complete" and len(self.objective_scopes) < 2:
             raise ValueError("complete independent reconstruction requires multiple scopes")
         import hashlib
+
         from backend.services.mission_composition.interpretation.lexical import crm_collection_observation
+
         previous = 0
         gaps = []
         for scope in self.objective_scopes:
-            original = self.raw_instruction[scope.start:scope.end]
+            original = self.raw_instruction[scope.start : scope.end]
             if scope.start < previous or scope.end <= scope.start or scope.end > len(self.raw_instruction):
                 raise ValueError("objective scopes overlap or exceed their source")
-            gaps.append(self.raw_instruction[previous:scope.start])
+            gaps.append(self.raw_instruction[previous : scope.start])
             if original != scope.source_text:
                 raise ValueError("scope text is not the exact source span")
             identity = hashlib.sha256(f"{scope.start}:{scope.end}:{original}".encode()).hexdigest()[:24]
@@ -1252,22 +1255,37 @@ class MissionIntent(BaseModel):
                 raise ValueError("nested scope reconstruction is unsupported")
             if local.raw_instruction != scope.canonical_instruction or not local.interpretation_ready:
                 raise ValueError("scope intent does not bind a ready canonical source")
-            if local.ambiguity or local.contradictions or local.unmatched_material_clauses or local.unmatched_material_units or local.unsupported_outcomes or local.semantic_evidence_omitted_count:
+            if (
+                local.ambiguity
+                or local.contradictions
+                or local.unmatched_material_clauses
+                or local.unmatched_material_units
+                or local.unsupported_outcomes
+                or local.semantic_evidence_omitted_count
+            ):
                 raise ValueError("scope contains unresolved meaning")
             if scope.reconstructed:
                 authored = crm_collection_observation(original.strip())
                 canonical = crm_collection_observation(scope.canonical_instruction)
-                if (authored is None or canonical is None or authored.canonical_attributes() != canonical.canonical_attributes()
+                if (
+                    authored is None
+                    or canonical is None
+                    or authored.canonical_attributes() != canonical.canonical_attributes()
                     or local.requested_quantity != authored.requested_quantity
-                    or not any(t.attributes == authored.canonical_attributes() for t in local.target_entities)):
+                    or not any(t.attributes == authored.canonical_attributes() for t in local.target_entities)
+                ):
                     raise ValueError("reconstructed scope does not reproduce its source relationship")
             elif scope.canonical_instruction != original.strip():
                 raise ValueError("non-reconstructed scope must retain exact source")
             else:
                 observed = crm_collection_observation(scope.canonical_instruction)
-                if observed is not None and set(local.requested_outcomes) == {"read_crm"} and (
-                    local.requested_quantity != observed.requested_quantity
-                    or not any(t.attributes == observed.canonical_attributes() for t in local.target_entities)
+                if (
+                    observed is not None
+                    and set(local.requested_outcomes) == {"read_crm"}
+                    and (
+                        local.requested_quantity != observed.requested_quantity
+                        or not any(t.attributes == observed.canonical_attributes() for t in local.target_entities)
+                    )
                 ):
                     raise ValueError("local CRM quantity and attributes must match source observation")
             previous = scope.end
@@ -1525,6 +1543,7 @@ class ScopedActionInput(BaseModel):
 
 class ScopedCompositionPreview(BaseModel):
     """Existing composition projected for one source scope; non-executable."""
+
     model_config = ConfigDict(extra="forbid")
     scope_id: str
     named_job_keys: tuple[str, ...] = ()
@@ -1602,12 +1621,13 @@ class MissionCompositionRecord(BaseModel):
             if self.ready_to_start:
                 from backend.services.mission_composition.acceptance_contract import scoped_acceptance_requirement
                 from backend.services.mission_composition.plan_compiler import compile_task_graph_preview
+
                 if self.intent.objective_scope_status != "complete" or not all(
                     scoped_acceptance_requirement(scope.intent, preview) is not None
                     for scope, preview in zip(self.intent.objective_scopes, self.scoped_previews, strict=True)
                 ):
                     raise ValueError("scope acceptance requirements incomplete")
-                expected_steps = []
+                expected_steps: list[PlannedStepPreview] = []
                 for preview in self.scoped_previews:
                     for step in preview.planned_steps:
                         expected_steps.append(step.model_copy(update={"sequence": len(expected_steps) + 1}))
@@ -1615,10 +1635,17 @@ class MissionCompositionRecord(BaseModel):
                     self.planned_steps != expected_steps
                     or self.ability_selections != [a for p in self.scoped_previews for a in p.ability_selections]
                     or self.job_assignments != [j for p in self.scoped_previews for j in p.job_assignments]
-                    or self.task_graph_preview != compile_task_graph_preview(expected_steps, selections=self.ability_selections)
+                    or self.task_graph_preview
+                    != compile_task_graph_preview(expected_steps, selections=self.ability_selections)
                 ):
                     raise ValueError("combined graph must preserve every local plan")
-            elif self.allowed_actions or self.ability_selections or self.planned_steps or self.job_assignments or self.task_graph_preview.get("nodes"):
+            elif (
+                self.allowed_actions
+                or self.ability_selections
+                or self.planned_steps
+                or self.job_assignments
+                or self.task_graph_preview.get("nodes")
+            ):
                 raise ValueError("unresolved scoped preview cannot be admitted")
         if self.intent.temporal_source_overrides:
             from backend.services.mission_composition.interpretation.lexical import temporal_source_overrides

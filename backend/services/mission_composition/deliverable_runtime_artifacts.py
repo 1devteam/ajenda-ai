@@ -107,7 +107,8 @@ def _group_materialized_payloads(tasks: list[ExecutionTask]) -> dict[str, list[M
         if artifact is not None:
             identity = (
                 f"{artifact.objective_scope_id}:{artifact.artifact_key}"
-                if artifact.objective_scope_id else artifact.artifact_key
+                if artifact.objective_scope_id
+                else artifact.artifact_key
             )
             grouped[identity].append(artifact)
     return grouped

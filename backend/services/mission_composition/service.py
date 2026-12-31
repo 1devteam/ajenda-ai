@@ -35,18 +35,21 @@ from backend.repositories.provider_runtime_credential_repository import (
 )
 from backend.repositories.tenant_internal_record_repository import TenantInternalRecordRepository
 from backend.services.mission_composition.acceptance_contract import (
-    build_mission_acceptance_contract, composition_acceptance_contract, scoped_acceptance_requirement,
+    build_mission_acceptance_contract,
+    composition_acceptance_contract,
+    scoped_acceptance_requirement,
 )
 from backend.services.mission_composition.capability_resolver import resolve_jobs, route_jobs_for_intent
 from backend.services.mission_composition.contracts import (
     COMPOSITION_SCHEMA_VERSION,
     AllowedActionsProvenance,
+    Clarification,
     CompositionProvenance,
     MissionCompositionRecord,
     MissionIntent,
+    PlannedStepPreview,
     ScopedActionInput,
     ScopedCompositionPreview,
-    Clarification,
     is_ranking_only_instruction,
 )
 from backend.services.mission_composition.coverage import (
@@ -109,7 +112,10 @@ from backend.services.mission_intake_quality import (
 )
 from backend.services.mission_runtime_projection import supersede_runtime_task_materialization
 from backend.services.operating_charter import (
-    default_operating_charter, load_operating_charter, narrow_operating_charter, requested_mission_actions,
+    default_operating_charter,
+    load_operating_charter,
+    narrow_operating_charter,
+    requested_mission_actions,
 )
 from backend.services.quota_enforcement import (
     BudgetGateDeniedError,
@@ -369,9 +375,15 @@ class MissionCompositionService:
             reconstruct_scopes=reconstruct_scopes,
         )
         if intent.objective_scope_status is not None:
-            return self._compose_scope_preview(tenant_id=tenant_id, instruction=raw_instruction, intent=intent,
-                actor_id=actor_id, thread_id=thread_id, requested_allowed_actions=requested_allowed_actions,
-                persist_proposal=persist_proposal)
+            return self._compose_scope_preview(
+                tenant_id=tenant_id,
+                instruction=raw_instruction,
+                intent=intent,
+                actor_id=actor_id,
+                thread_id=thread_id,
+                requested_allowed_actions=requested_allowed_actions,
+                persist_proposal=persist_proposal,
+            )
         # Escalation only for same actor+thread interpretation failures (durable required).
         if prior and prior.get("durable") and intent.ambiguity and not intent.interpretation_ready:
             shared = set(prior.get("unresolved_fields") or []) & {c.field for c in intent.ambiguity}
@@ -622,8 +634,14 @@ class MissionCompositionService:
         return record
 
     def _compose_scope_preview(
-        self, *, tenant_id: str, instruction: str, intent: MissionIntent,
-        actor_id: str | None, thread_id: str, requested_allowed_actions: list[str] | None,
+        self,
+        *,
+        tenant_id: str,
+        instruction: str,
+        intent: MissionIntent,
+        actor_id: str | None,
+        thread_id: str,
+        requested_allowed_actions: list[str] | None,
         persist_proposal: bool,
     ) -> MissionCompositionRecord:
         """Reuse ordinary composition for each verified local meaning.
@@ -640,74 +658,113 @@ class MissionCompositionService:
         clarifications = []
         for scope in intent.objective_scopes:
             child = children.compose(
-                tenant_id=tenant_id, instruction=scope.canonical_instruction,
+                tenant_id=tenant_id,
+                instruction=scope.canonical_instruction,
                 requested_allowed_actions=requested_allowed_actions,
-                persist_proposal=False, reconstruct_scopes=False,
+                persist_proposal=False,
+                reconstruct_scopes=False,
             )
             if reciprocal_material(child.intent) != reciprocal_material(scope.intent):
-                raise MissionCompositionError(code="SCOPE_RECONSTRUCTION_DIVERGED",
-                                              message="Local meaning changed during plan reconstruction")
+                raise MissionCompositionError(
+                    code="SCOPE_RECONSTRUCTION_DIVERGED", message="Local meaning changed during plan reconstruction"
+                )
             witnesses = []
             for selection in child.ability_selections:
                 try:
-                    payload = build_action_input(action_name=selection.action_name,
-                                                 intent=child.intent, vertical_role=selection.vertical_role)
+                    payload = build_action_input(
+                        action_name=selection.action_name, intent=child.intent, vertical_role=selection.vertical_role
+                    )
                     definition = get_default_action_registry().get(selection.action_name)
                     if definition.input_model is not None:
                         definition.input_model.model_validate(payload)
-                    witnesses.append(ScopedActionInput(job_key=selection.job_key, action_name=selection.action_name, input=payload))
+                    witnesses.append(
+                        ScopedActionInput(job_key=selection.job_key, action_name=selection.action_name, input=payload)
+                    )
                 except (ValueError, TypeError, KeyError) as exc:
-                    witnesses.append(ScopedActionInput(job_key=selection.job_key, action_name=selection.action_name, error=str(exc)[:500]))
-            previews.append(ScopedCompositionPreview(
-                scope_id=scope.scope_id,
-                named_job_keys=child.intelligence_envelope.named_job_keys if child.intelligence_envelope else (),
-                job_assignments=child.job_assignments,
-                ability_selections=child.ability_selections,
-                planned_steps=scope_planned_steps(scope.scope_id, child.planned_steps),
-                action_inputs=witnesses,
-                clarifications=child.clarifications,
-                local_plan_ready=child.ready_to_start and not any(w.error for w in witnesses),
-                acceptance_contract=build_mission_acceptance_contract(child.intent, score_threshold_10=_acceptance_score_threshold(child.intent)),
-                expected_deliverable=_runtime_deliverable_request(child.intent),
-            ))
+                    witnesses.append(
+                        ScopedActionInput(
+                            job_key=selection.job_key, action_name=selection.action_name, error=str(exc)[:500]
+                        )
+                    )
+            previews.append(
+                ScopedCompositionPreview(
+                    scope_id=scope.scope_id,
+                    named_job_keys=child.intelligence_envelope.named_job_keys if child.intelligence_envelope else (),
+                    job_assignments=child.job_assignments,
+                    ability_selections=child.ability_selections,
+                    planned_steps=scope_planned_steps(scope.scope_id, child.planned_steps),
+                    action_inputs=witnesses,
+                    clarifications=child.clarifications,
+                    local_plan_ready=child.ready_to_start and not any(w.error for w in witnesses),
+                    acceptance_contract=build_mission_acceptance_contract(
+                        child.intent, score_threshold_10=_acceptance_score_threshold(child.intent)
+                    ),
+                    expected_deliverable=_runtime_deliverable_request(child.intent),
+                )
+            )
             clarifications.extend(child.clarifications)
-        ready = (
-            intent.objective_scope_status == "complete"
-            and all(scoped_acceptance_requirement(scope.intent, preview) is not None
-                    for scope, preview in zip(intent.objective_scopes, previews, strict=True))
+        ready = intent.objective_scope_status == "complete" and all(
+            scoped_acceptance_requirement(scope.intent, preview) is not None
+            for scope, preview in zip(intent.objective_scopes, previews, strict=True)
         )
-        steps = []
+        steps: list[PlannedStepPreview] = []
         if ready:
             for preview in previews:
                 for step in preview.planned_steps:
                     steps.append(step.model_copy(update={"sequence": len(steps) + 1}))
         selections = [item for preview in previews for item in preview.ability_selections] if ready else []
         assignments = [item for preview in previews for item in preview.job_assignments] if ready else []
-        actions = sorted({item.action_name for item in selections if item.selection_status == "selected" and item.readiness == "ready"})
-        code = "independent_scope_runtime_binding" if intent.objective_scope_status == "complete" else "source_scope_unresolved"
-        message = ("Independent objectives reconstructed; the existing combined artifact and acceptance contract "
-                   "does not yet bind each scope to its terminal result. No executable graph was created."
-                   if intent.objective_scope_status == "complete" else
-                   "Some independent objectives were reconstructed, but remaining material source is unresolved. No executable graph was created.")
+        actions = sorted(
+            {
+                item.action_name
+                for item in selections
+                if item.selection_status == "selected" and item.readiness == "ready"
+            }
+        )
+        code = (
+            "independent_scope_runtime_binding"
+            if intent.objective_scope_status == "complete"
+            else "source_scope_unresolved"
+        )
+        message = (
+            "Independent objectives reconstructed; the existing combined artifact and acceptance contract "
+            "does not yet bind each scope to its terminal result. No executable graph was created."
+            if intent.objective_scope_status == "complete"
+            else "Some independent objectives were reconstructed, but remaining material source is unresolved. No executable graph was created."
+        )
         # Pending structural work is reported separately from language-related
         # clarifications. No substitution of a flattened global selection.
         structural = Clarification(field="planner.scoped_result_binding", question=message, reason=code)
         clarification_items = [structural, *clarifications]
         record = MissionCompositionRecord(
             schema_version=COMPOSITION_SCHEMA_VERSION,
-            proposal_id=str(uuid.uuid4()), interpretation_thread_id=thread_id,
-            proposal_status="proposal_ready" if ready else "gaps_open", instruction=instruction, raw_instruction=instruction,
+            proposal_id=str(uuid.uuid4()),
+            interpretation_thread_id=thread_id,
+            proposal_status="proposal_ready" if ready else "gaps_open",
+            instruction=instruction,
+            raw_instruction=instruction,
             normalized_instruction=intent.normalized_instruction or instruction,
-            intent=intent, requested_allowed_actions=requested_allowed_actions,
-            scoped_previews=previews, forbidden_actions=intent.effective_forbidden_actions(),
-            allowed_actions=actions, job_assignments=assignments, ability_selections=selections, planned_steps=steps,
+            intent=intent,
+            requested_allowed_actions=requested_allowed_actions,
+            scoped_previews=previews,
+            forbidden_actions=intent.effective_forbidden_actions(),
+            allowed_actions=actions,
+            job_assignments=assignments,
+            ability_selections=selections,
+            planned_steps=steps,
             task_graph_preview=compile_task_graph_preview(steps, selections=selections),
-            clarifications=[] if ready else clarification_items[:40], ready_to_start=ready,
+            clarifications=[] if ready else clarification_items[:40],
+            ready_to_start=ready,
         )
         if persist_proposal:
-            put_proposal(tenant_id=tenant_id, record=record, db=self._db,
-                         actor_id=actor_id, normalized_instruction=record.normalized_instruction,
-                         require_durable=False)
+            put_proposal(
+                tenant_id=tenant_id,
+                record=record,
+                db=self._db,
+                actor_id=actor_id,
+                normalized_instruction=record.normalized_instruction,
+                require_durable=False,
+            )
         return record
 
     def confirm(
@@ -737,9 +794,14 @@ class MissionCompositionService:
             if not isinstance(supplied, dict) or (
                 supplied.get("proposal_id", proposal_id) != proposal_id
                 or supplied.get("instruction", cached.instruction) != cached.instruction
-                or ("requested_allowed_actions" in supplied and supplied["requested_allowed_actions"] != cached.requested_allowed_actions)
+                or (
+                    "requested_allowed_actions" in supplied
+                    and supplied["requested_allowed_actions"] != cached.requested_allowed_actions
+                )
             ):
-                raise MissionCompositionError(code="PROPOSAL_CONFLICT", message="client composition differs from server proposal; recompose")
+                raise MissionCompositionError(
+                    code="PROPOSAL_CONFLICT", message="client composition differs from server proposal; recompose"
+                )
         receipt = cached.confirm_receipt
         if isinstance(receipt, dict) and receipt.get("mission_id"):
             return {
@@ -755,9 +817,12 @@ class MissionCompositionService:
                 "next_steps": list(receipt["next_steps"]),
             }
         record = self.compose(
-            tenant_id=tenant_id, instruction=cached.instruction, actor_id=actor_id,
+            tenant_id=tenant_id,
+            instruction=cached.instruction,
+            actor_id=actor_id,
             interpretation_thread_id=cached.interpretation_thread_id,
-            requested_allowed_actions=cached.requested_allowed_actions, persist_proposal=False,
+            requested_allowed_actions=cached.requested_allowed_actions,
+            persist_proposal=False,
         ).model_copy(update={"proposal_id": proposal_id})
 
         if not record.allowed_actions:
@@ -1111,8 +1176,11 @@ class MissionCompositionService:
                 message="mission has no objective/instruction to compile",
             )
 
-        record = self.compose(tenant_id=tenant_id, instruction=instruction_text,
-                              requested_allowed_actions=requested_mission_actions(metadata))
+        record = self.compose(
+            tenant_id=tenant_id,
+            instruction=instruction_text,
+            requested_allowed_actions=requested_mission_actions(metadata),
+        )
         graph_preview = compile_task_graph_preview(
             record.planned_steps,
             selections=list(record.ability_selections),

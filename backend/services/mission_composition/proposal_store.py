@@ -157,7 +157,11 @@ def get_proposal(
             )
 
             repo = MissionCompositionProposalRepository(db)
-            row = repo.get(tenant_id=tenant_id, proposal_id=proposal_id, lock=True) if lock else repo.get(tenant_id=tenant_id, proposal_id=proposal_id)
+            row = (
+                repo.get(tenant_id=tenant_id, proposal_id=proposal_id, lock=True)
+                if lock
+                else repo.get(tenant_id=tenant_id, proposal_id=proposal_id)
+            )
         except Exception:
             row = None
         if row is not None and isinstance(row.record_json, dict):

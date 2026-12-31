@@ -761,11 +761,15 @@ def scope_planned_steps(scope_id: str, steps: list[PlannedStepPreview]) -> list[
             if source not in keys or target not in keys:
                 raise ValueError("scope plan binding references another scope")
             bindings.append({**binding, "from_step": keys[source], "to_step": keys[target]})
-        result.append(PlannedStepPreview.model_validate({
-            **step.model_dump(mode="json"),
-            "step_key": keys[step.step_key],
-            "objective_scope_id": scope_id,
-            "depends_on": [keys[dep] for dep in step.depends_on],
-            "input_bindings": bindings,
-        }))
+        result.append(
+            PlannedStepPreview.model_validate(
+                {
+                    **step.model_dump(mode="json"),
+                    "step_key": keys[step.step_key],
+                    "objective_scope_id": scope_id,
+                    "depends_on": [keys[dep] for dep in step.depends_on],
+                    "input_bindings": bindings,
+                }
+            )
+        )
     return result

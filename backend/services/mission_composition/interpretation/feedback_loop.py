@@ -79,13 +79,14 @@ _INTENT_TELEMETRY_FIELDS = frozenset(
 
 def _material_intent_signature(intent: MissionIntent) -> str:
     """Compare meaning without pass bookkeeping or component telemetry."""
+
     def material_payload(value: MissionIntent) -> dict[str, Any]:
         payload = value.model_dump(mode="json", exclude=set(_INTENT_TELEMETRY_FIELDS))
         for evidence in payload["interpretation_evidence"]:
             evidence.pop("components_active", None)
         # Evidence is a collection of observations, not an ordered instruction.
         payload["interpretation_evidence"].sort(key=lambda item: json.dumps(item, sort_keys=True))
-        for stored, scope in zip(payload["objective_scopes"], value.objective_scopes):
+        for stored, scope in zip(payload["objective_scopes"], value.objective_scopes, strict=True):
             stored["intent"] = material_payload(scope.intent)
         return payload
 

@@ -4,17 +4,20 @@ from backend.services.mission_composition.intent_interpreter import _source_coun
 from backend.services.mission_intake_quality import _has_scope_signal
 
 
-@pytest.mark.parametrize(("text", "expected"), [
-    ("Inspect 1 stored company", ("1", None)),
-    ("Review one archived company", ("one", None)),
-    ("Retrieve six existing companies", ("six", None)),
-    ("Review one account", ("one", None)),
-    ("Inspect up to one company", ("one", "up to")),
-    ("Read between one and two companies", ("one and two", "between")),
-    ("Review existing companies from January 2026", None),
-    ("Review company ACME 123", None),
-    ("Review one existing contact", ("one", None)),
-])
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Inspect 1 stored company", ("1", None)),
+        ("Review one archived company", ("one", None)),
+        ("Retrieve six existing companies", ("six", None)),
+        ("Review one account", ("one", None)),
+        ("Inspect up to one company", ("one", "up to")),
+        ("Read between one and two companies", ("one and two", "between")),
+        ("Review existing companies from January 2026", None),
+        ("Review company ACME 123", None),
+        ("Review one existing contact", ("one", None)),
+    ],
+)
 def test_source_count_owner_retains_population_expression(text, expected):
     assert _source_count_observation(text) == expected
 
@@ -31,9 +34,12 @@ def test_approved_profile_is_a_concrete_read_source_not_a_concept_mention():
 
 def test_available_profile_does_not_create_a_requested_context_dependency():
     plain = interpret_instruction("Review four existing companies from Ajenda internal CRM records.")
-    contextual = interpret_instruction("Review four existing companies from Ajenda internal CRM records.",
-                                     profile_context={"business_name": "Fixture"})
+    contextual = interpret_instruction(
+        "Review four existing companies from Ajenda internal CRM records.", profile_context={"business_name": "Fixture"}
+    )
     assert contextual.context_requirements == plain.context_requirements == ["internal_crm_source"]
-    explicit = interpret_instruction("Use Ajenda's approved business profile to research software companies in Austin.",
-                                    profile_context={"business_name": "Fixture"})
+    explicit = interpret_instruction(
+        "Use Ajenda's approved business profile to research software companies in Austin.",
+        profile_context={"business_name": "Fixture"},
+    )
     assert "business_profile" in explicit.context_requirements
