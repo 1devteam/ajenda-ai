@@ -294,6 +294,59 @@ def _compact_research_query(intent: MissionIntent) -> str:
     return "prospect research"
 
 
+def _public_discovery_source(intent: MissionIntent) -> MissionIntent | None:
+    """Recover the caller's standalone discovery clause without private profile context.
+
+    A public discovery followed by a profile read is not permission to send the
+    profile to the search provider. Reuse the interpreter's source-linked
+    clause and reconstruct its local meaning, with no profile context. If the
+    scope cannot be recovered, keep the existing mixed-source review policy.
+    """
+    outcomes = set(intent.requested_outcomes)
+    if (
+        not intent.interpretation_ready
+        or not {"research_prospects", "read_business_profile"} <= outcomes
+        or not outcomes <= {"research_prospects", "read_business_profile", "synthesize_research_report"}
+        or intent.context_requirements
+        or _local_fixture_only(intent)
+        or intent.unmatched_material_clauses
+        or intent.unmatched_material_units
+        or intent.contradictions
+        or intent.unsupported_outcomes
+        or intent.semantic_evidence_omitted_count
+    ):
+        return None
+    clauses = [clause for clause in intent.interpreted_clauses if clause.material]
+    # The public-source producer must precede the private input: a reverse or
+    # referenced source may depend on that input and is not independently proven.
+    if not clauses or clauses[0].status != "recognized" or set(clauses[0].mapped_outcomes) != {"research_prospects"}:
+        return None
+    if any("research_prospects" in clause.mapped_outcomes for clause in clauses[1:]):
+        return None
+    source = _instruction_text(intent)
+    clause = clauses[0].text.strip()
+    if not source.startswith(clause):
+        return None
+    from backend.services.mission_composition.intent_interpreter import interpret_instruction
+
+    local = interpret_instruction(clause)
+    if (
+        not local.interpretation_ready
+        or set(local.requested_outcomes) != {"research_prospects"}
+        or local.context_requirements
+        or local.requested_quantity != intent.requested_quantity
+        or local.unmatched_material_clauses
+        or local.unmatched_material_units
+        or local.contradictions
+        or local.unsupported_outcomes
+        or local.semantic_evidence_omitted_count
+        or _local_fixture_only(local)
+        or not has_usable_research_scope(local)
+    ):
+        return None
+    return local
+
+
 def _target_bits(intent: MissionIntent) -> tuple[str | None, str | None, str]:
     entity = intent.target_entities[0] if intent.target_entities else None
     industry = entity.industry.strip() if entity and entity.industry else None
@@ -601,6 +654,11 @@ def build_action_input(
         lead["location"] = location
 
     if action_name == "web.research":
+        # Limit external discovery to its verified local meaning; do not let
+        # unrelated private objectives broaden the payload or its review class.
+        local = _public_discovery_source(intent)
+        if local is not None:
+            return build_action_input(action_name=action_name, intent=local, vertical_role=vertical_role)
         if not has_usable_research_scope(intent):
             raise ValueError(
                 "web.research requires industry, location, named company, or competitor set; refusing placeholder query"
