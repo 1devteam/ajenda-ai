@@ -27,7 +27,7 @@ from backend.domain.mission import (
     normalize_mission_task_graph_contract_metadata,
 )
 from backend.repositories.business_profile_repository import BusinessProfileRepository
-from backend.repositories.execution_task_repository import ExecutionTaskRepository
+from backend.repositories.execution_task_repository import ExecutionTaskRepository, MaterializationInFlightError
 from backend.repositories.mission_plan_repository import MissionPlanRepository
 from backend.repositories.mission_repository import MissionRepository
 from backend.repositories.provider_runtime_credential_repository import (
@@ -1140,7 +1140,12 @@ class MissionCompositionService:
         if self._db is None:
             raise MissionCompositionError(code="DB_REQUIRED", message="database session is required for compile")
 
-        mission = MissionRepository(self._db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
+        repo = MissionRepository(self._db)
+        mission = (
+            repo.lock_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
+            if persist
+            else repo.get_for_tenant(mission_id=mission_id, tenant_id=tenant_id)
+        )
         if mission is None:
             raise MissionCompositionError(code="MISSION_NOT_FOUND", message="mission not found for tenant")
 
@@ -1388,11 +1393,12 @@ class MissionCompositionService:
                         except ValueError:
                             continue
                 if task_ids:
-                    cancelled_tasks = ExecutionTaskRepository(self._db).cancel_planned_by_ids_for_mission(
-                        tenant_id=tenant_id,
-                        mission_id=mission_id,
-                        task_ids=task_ids,
-                    )
+                    try:
+                        cancelled_tasks = ExecutionTaskRepository(self._db).cancel_superseded_by_ids_for_mission(
+                            tenant_id=tenant_id, mission_id=mission_id, task_ids=task_ids
+                        )
+                    except MaterializationInFlightError as exc:
+                        raise MissionCompositionError(code="MATERIALIZATION_IN_FLIGHT", message=str(exc)) from exc
                     cancelled_task_ids = [str(task.id) for task in cancelled_tasks]
                 supersede_runtime_task_materialization(
                     metadata=metadata,

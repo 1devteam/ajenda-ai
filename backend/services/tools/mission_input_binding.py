@@ -101,11 +101,25 @@ def index_mission_tasks_by_node_key(tasks: list[ExecutionTask]) -> dict[str, Exe
     return indexed
 
 
+def task_generation_siblings(*, task: ExecutionTask, mission_tasks: list[ExecutionTask]) -> list[ExecutionTask]:
+    """Dependencies belong to one materialized generation, not a mission's history."""
+    keys = ("graph_version", "graph_fingerprint", "materialization_version", "admission_version")
+    metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
+    identity = tuple(metadata.get(key) for key in keys)
+    return [
+        candidate
+        for candidate in mission_tasks
+        if candidate.tenant_id == task.tenant_id
+        and candidate.mission_id == task.mission_id
+        and tuple((candidate.metadata_json or {}).get(key) for key in keys) == identity
+    ]
+
+
 def pending_dependency_keys(*, task: ExecutionTask, mission_tasks: list[ExecutionTask]) -> list[str]:
     deps = dependency_keys_for_task(task)
     if not deps:
         return []
-    by_key = index_mission_tasks_by_node_key(mission_tasks)
+    by_key = index_mission_tasks_by_node_key(task_generation_siblings(task=task, mission_tasks=mission_tasks))
     pending: list[str] = []
     for key in deps:
         upstream = by_key.get(key)
@@ -218,8 +232,42 @@ def _binding_value(output: dict[str, Any], output_path: str) -> Any:
     return None
 
 
+def _public_only_discovery_observation(*, upstream: ExecutionTask, output: dict[str, Any]) -> bool:
+    """Establish source scope from the executed discovery and its observed partitions."""
+    metadata = upstream.metadata_json if isinstance(upstream.metadata_json, dict) else {}
+    invocation = metadata.get("tool_invocation")
+    if not isinstance(invocation, dict) or invocation.get("action") != "web.research":
+        return False
+    inputs = invocation.get("input")
+    if not isinstance(inputs, dict) or not (
+        inputs.get("public_only") is True
+        and inputs.get("include_public_search") is True
+        and inputs.get("local_fixture_only") is False
+    ):
+        return False
+    partitions = output.get("source_partitions")
+    if not isinstance(partitions, dict):
+        return False
+    internal = partitions.get("tenant_internal")
+    public = partitions.get("public_search")
+    candidates = output.get("prospect_candidates")
+    return (
+        output.get("business_context_source") == "public_only"
+        and output.get("local_fixture_only") is False
+        and output.get("include_public_search") is True
+        and output.get("public_search_real") is True
+        and isinstance(internal, dict)
+        and internal.get("record_count") == 0
+        and internal.get("candidate_count") == 0
+        and isinstance(public, dict)
+        and public.get("provider_observed") is True
+        and isinstance(candidates, list)
+        and all(isinstance(row, dict) and row.get("source_scope") == "public_search" for row in candidates)
+    )
+
+
 def _propagate_research_provenance(
-    *, bound: dict[str, Any], upstream_output: dict[str, Any], action_name: str | None
+    *, bound: dict[str, Any], upstream: ExecutionTask, upstream_output: dict[str, Any], action_name: str | None
 ) -> None:
     """Bind source partition truth alongside prospects across the task boundary."""
 
@@ -230,7 +278,15 @@ def _propagate_research_provenance(
     raw_context = bound.get("context")
     context = dict(raw_context) if isinstance(raw_context, dict) else {}
     if upstream_output.get("source"):
+        context["source_provider"] = upstream_output["source"]
         context["source"] = upstream_output["source"]
+    # A provider name is not a source scope. Preserve the existing public
+    # verification contract only when the actual upstream invocation and
+    # observed partitions independently establish public-only discovery.
+    if action_name == "research.verify_public_candidates" and _public_only_discovery_observation(
+        upstream=upstream, output=upstream_output
+    ):
+        context["source"] = "public_search"
     if upstream_output.get("source_partitions"):
         context["source_partitions"] = upstream_output["source_partitions"]
     if "local_fixture_only" in upstream_output:
@@ -575,7 +631,7 @@ def apply_input_bindings(
 
     bound = deepcopy(tool_input) if isinstance(tool_input, dict) else {}
     specs = _binding_specs_from_metadata(metadata)
-    by_key = index_mission_tasks_by_node_key(mission_tasks)
+    by_key = index_mission_tasks_by_node_key(task_generation_siblings(task=task, mission_tasks=mission_tasks))
     applied: list[dict[str, Any]] = []
     valid_empty_sources: list[dict[str, str]] = []
     public_search_failed = False
@@ -625,6 +681,7 @@ def apply_input_bindings(
         _set_input_path(bound, input_path, value)
         _propagate_research_provenance(
             bound=bound,
+            upstream=upstream,
             upstream_output=upstream_output,
             action_name=_action_name_from_metadata(metadata),
         )

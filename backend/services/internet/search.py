@@ -1,13 +1,9 @@
 """Public web search providers — pluggable, chainable.
 
-Priority (``AJENDA_PUBLIC_SEARCH_PROVIDER=auto``):
-1. Brave Search API when ``AJENDA_BRAVE_SEARCH_API_KEY`` is set (egress)
-2. SerpAPI when ``AJENDA_SERPAPI_API_KEY`` is set (egress)
-3. ``duckduckgo-search`` / ddgs package (free; package-owned HTTP)
-4. DuckDuckGo Instant Answer via NetworkEgressAuthority (fallback)
-
-Brave/SerpAPI always use NetworkEgressAuthority. The ddgs package uses its own
-HTTP client — discovery-only, no user-controlled URL navigation.
+Configured full-search providers use NetworkEgressAuthority. DuckDuckGo
+Instant Answer is an explicitly selected limited-answer adapter, not an
+exhaustive web-discovery provider. Package-owned HTTP is not a runtime
+fallback because it cannot enforce governed egress.
 """
 
 from __future__ import annotations
@@ -235,9 +231,15 @@ class BraveSearchProvider:
                     error=f"HTTP {response.status_code}",
                     status_code=response.status_code,
                 )
+            if response.body_truncated:
+                return SearchBundle(provider=self.name, real=False, error="Search response truncated")
             payload = json.loads(response.body_text or "{}")
             web = payload.get("web") if isinstance(payload, dict) else None
             raw_results = web.get("results") if isinstance(web, dict) else None
+            if not isinstance(raw_results, list) or payload.get("error"):
+                return SearchBundle(
+                    provider=self.name, real=False, error="Search response lacks an observed result collection"
+                )
             hits: list[SearchHit] = []
             if isinstance(raw_results, list):
                 for item in raw_results:
@@ -301,8 +303,24 @@ class SerpApiSearchProvider:
                     error=f"HTTP {response.status_code}",
                     status_code=response.status_code,
                 )
+            if response.body_truncated:
+                return SearchBundle(provider=self.name, real=False, error="Search response truncated")
             payload = json.loads(response.body_text or "{}")
-            organic = payload.get("organic_results") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict) or payload.get("error"):
+                return SearchBundle(provider=self.name, real=False, error="Search provider reported an error")
+            metadata = payload.get("search_metadata")
+            if not isinstance(metadata, dict) or metadata.get("status") != "Success":
+                return SearchBundle(
+                    provider=self.name, real=False, error="Search provider did not report successful completion"
+                )
+            organic = payload.get("organic_results")
+            information = payload.get("search_information")
+            if organic is None and isinstance(information, dict) and information.get("total_results") == 0:
+                organic = []
+            if not isinstance(organic, list):
+                return SearchBundle(
+                    provider=self.name, real=False, error="Search response lacks an observed organic result collection"
+                )
             hits: list[SearchHit] = []
             if isinstance(organic, list):
                 for item in organic:
@@ -358,40 +376,36 @@ def _serpapi_key() -> str:
         return (os.environ.get("AJENDA_SERPAPI_API_KEY") or "").strip()
 
 
-def resolve_public_search_provider_chain(*, preferred: str | None = None) -> list[PublicSearchProvider]:
-    """Ordered providers to try until one returns real results (or real empty)."""
+class UnavailableSearchProvider:
+    name = "none"
 
+    def search(self, *, query: str, limit: int, timeout_seconds: float) -> SearchBundle:
+        return SearchBundle(provider=self.name, real=False, error="No governed full-search provider configured")
+
+
+def resolve_public_search_provider_chain(*, preferred: str | None = None) -> list[PublicSearchProvider]:
+    """Select only explicitly configured, governed providers."""
     name = (preferred or _settings_provider_name() or "auto").strip().lower()
     brave_key = _brave_key()
     serp_key = _serpapi_key()
-    ddgs = DuckDuckGoSearchPackageProvider()
-    instant = DuckDuckGoInstantAnswerProvider()
-    brave = BraveSearchProvider(api_key=brave_key)
-    serp = SerpApiSearchProvider(api_key=serp_key)
-
     if name == "brave":
-        return [brave, ddgs, instant]
+        return [BraveSearchProvider(api_key=brave_key)]
     if name == "serpapi":
-        return [serp, ddgs, instant]
-    if name == "ddgs":
-        return [ddgs, instant]
+        return [SerpApiSearchProvider(api_key=serp_key)]
     if name in {"duckduckgo_instant_answer", "instant", DEFAULT_SEARCH_PROVIDER}:
-        return [instant, ddgs]
-    # auto
+        return [DuckDuckGoInstantAnswerProvider()]
+    if name != "auto":
+        return [UnavailableSearchProvider()]
     chain: list[PublicSearchProvider] = []
     if brave_key:
-        chain.append(brave)
+        chain.append(BraveSearchProvider(api_key=brave_key))
     if serp_key:
-        chain.append(serp)
-    chain.extend([ddgs, instant])
-    return chain
+        chain.append(SerpApiSearchProvider(api_key=serp_key))
+    return chain or [UnavailableSearchProvider()]
 
 
 def get_default_public_search_provider() -> PublicSearchProvider:
-    """First provider in the configured chain (for tests / explicit single use)."""
-
-    chain = resolve_public_search_provider_chain()
-    return chain[0]
+    return resolve_public_search_provider_chain()[0]
 
 
 def public_search(
@@ -401,47 +415,25 @@ def public_search(
     timeout_seconds: float = 8.0,
     provider: PublicSearchProvider | None = None,
 ) -> SearchBundle:
-    """Governed public search with provider failover."""
-
+    """Run governed discovery; an empty complete search is not a failed transport."""
     if provider is not None:
-        bundle = provider.search(query=query, limit=limit, timeout_seconds=timeout_seconds)
-        return _stamp(bundle)
+        return _stamp(provider.search(query=query, limit=limit, timeout_seconds=timeout_seconds))
 
     last: SearchBundle | None = None
-    attempts: list[str] = []
+    errors: list[str] = []
     for candidate in resolve_public_search_provider_chain():
-        bundle = candidate.search(query=query, limit=limit, timeout_seconds=timeout_seconds)
-        stamped = _stamp(bundle)
-        attempts.append(
-            f"{stamped.provider}:real={stamped.real}:n={len(stamped.results)}"
-            + (f":err={stamped.error}" if stamped.error else "")
-        )
-        # Prefer real success with results; keep trying when empty or failed.
-        if stamped.real and stamped.results:
+        stamped = _stamp(candidate.search(query=query, limit=limit, timeout_seconds=timeout_seconds))
+        if stamped.real and not stamped.error:
+            # A successful empty response is a bounded observation, not a
+            # reason to spend a second provider's quota automatically.
             return stamped
-        if stamped.real:
-            last = stamped
-            continue
-        if last is None:
-            last = stamped
+        last = stamped
+        errors.append(f"{stamped.provider}: {stamped.error or 'search unavailable'}")
+        if stamped.status_code in {401, 403, 429}:
+            break  # Authentication, refusal and quota must not be retried here.
     if last is None:
-        return SearchBundle(
-            provider="none",
-            real=False,
-            error="no search providers available; attempts=" + " | ".join(attempts),
-        )
-    # Surface failover chain when the winning bundle is empty/failed.
-    if not last.results or not last.real:
-        err = last.error or "empty results"
-        return SearchBundle(
-            provider=last.provider,
-            real=last.real,
-            results=last.results,
-            status_code=last.status_code,
-            error=f"{err}; attempts=" + " | ".join(attempts),
-            access_mode=InternetAccessMode.PUBLIC_SEARCH,
-        )
-    return last
+        return SearchBundle(provider="none", real=False, error="No search providers available")
+    return SearchBundle(provider=last.provider, real=False, status_code=last.status_code, error="; ".join(errors))
 
 
 def _stamp(bundle: SearchBundle) -> SearchBundle:

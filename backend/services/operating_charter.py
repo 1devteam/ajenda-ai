@@ -342,7 +342,17 @@ def assert_task_mission_scope(*, session: Any, task: Any) -> None:
             action="mission_scope",
         )
     metadata = getattr(mission, "metadata_json", None)
-    if not isinstance(metadata, dict) or requested_mission_actions(metadata) is None:
+    if not isinstance(metadata, dict):
+        return
+    from backend.services.mission_bridge.queue_admission import is_current_execution_task
+
+    if not is_current_execution_task(metadata, task.id):
+        raise OperatingCharterViolation(
+            code="MATERIALIZATION_REPLACED",
+            message="Task belongs to a superseded materialization.",
+            action="mission_scope",
+        )
+    if requested_mission_actions(metadata) is None:
         return
     invocation = (task.metadata_json or {}).get("tool_invocation")
     action_name = invocation.get("action") if isinstance(invocation, dict) else None

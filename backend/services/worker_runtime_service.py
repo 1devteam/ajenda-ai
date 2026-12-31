@@ -26,6 +26,7 @@ from backend.repositories.worker_lease_repository import WorkerLeaseRepository
 from backend.runtime.state_machine import InvalidTransitionError
 from backend.runtime.transitions import transition_lease, transition_mission, transition_task
 from backend.services.mission_acceptance import evaluate_mission_acceptance
+from backend.services.mission_bridge.queue_admission import current_execution_tasks, is_current_execution_task
 from backend.services.mission_composition.artifact_schemas import (
     ARTIFACT_SCHEMAS_BY_KEY,
     crm_filtered_collection_evidence,
@@ -353,6 +354,16 @@ class WorkerRuntimeService:
             if task.mission_id is not None
             else None
         )
+        if (
+            mission is not None
+            and isinstance(mission.metadata_json, dict)
+            and not is_current_execution_task(mission.metadata_json, task.id)
+        ):
+            # An already-published stale delivery must retire, not run or retry.
+            self._stage_stop(task=task, actor=worker_id, reason="materialization_superseded")
+            self._session.commit()
+            self._reconcile_claimed_terminal_queue_artifact(tenant_id=tenant_id, task=task, worker_id=worker_id)
+            return None
         if mission is not None and contains_composition_clarification(mission.metadata_json):
             # Stale UI clarification graphs must not execute. Cancel the queued
             # task through the normal task transition and leave an audit trail.
@@ -678,7 +689,14 @@ class WorkerRuntimeService:
             )
             if mission is None:
                 return
-            siblings = self._tasks.list_for_mission(task.mission_id)
+            siblings = current_execution_tasks(
+                metadata=dict(mission.metadata_json or {}),
+                tasks=self._tasks.list_for_mission(task.mission_id),
+                tenant_id=task.tenant_id,
+                mission_id=task.mission_id,
+            )
+            if not any(sibling.id == task.id for sibling in siblings):
+                return
             updated_metadata, completion = refresh_deliverable_completion_metadata(
                 dict(mission.metadata_json or {}),
                 siblings,
@@ -717,10 +735,13 @@ class WorkerRuntimeService:
         }:
             return
 
-        siblings = [
-            sibling for sibling in self._tasks.list_for_mission(task.mission_id) if sibling.tenant_id == task.tenant_id
-        ]
-        if not siblings:
+        siblings = current_execution_tasks(
+            metadata=dict(mission.metadata_json or {}),
+            tasks=self._tasks.list_for_mission(task.mission_id),
+            tenant_id=task.tenant_id,
+            mission_id=task.mission_id,
+        )
+        if not any(sibling.id == task.id for sibling in siblings):
             return
         # A blocked node was terminalized solely because a source dependency
         # failed. A successful governed retry may now satisfy that dependency.

@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
@@ -39,6 +39,20 @@ class RuntimeQueueDispatchRepository:
             RuntimeQueueDispatch.task_id == task_id,
         )
         return self._session.scalar(stmt)
+
+    def stage_cancellation(self, *, tenant_id: str, task_id: uuid.UUID) -> RuntimeQueueDispatch | None:
+        """Persist cancellation; published deliveries are cleaned by the existing dispatcher."""
+        dispatch = self.get_for_task(tenant_id=tenant_id, task_id=task_id)
+        if dispatch is None or dispatch.status == "cancelled":
+            return dispatch
+        now = datetime.now(UTC)
+        dispatch.status = "cancelled"
+        dispatch.last_error = None
+        dispatch.next_attempt_at = now
+        if dispatch.published_at is None:
+            dispatch.cancelled_at = now
+        self._session.flush()
+        return dispatch
 
     def observe_mission_publication(
         self, *, tenant_id: str, mission_id: uuid.UUID

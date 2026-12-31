@@ -175,7 +175,8 @@ def test_approve_review_queues_pending_review_task() -> None:
 
     assert result.ok is True
     assert result.state == ExecutionTaskState.QUEUED.value
-    coordinator._tasks.get_for_update.assert_called_once_with(task.id)
+    assert coordinator._tasks.get_for_update.call_count == 2
+    assert all(call.args == (task.id,) for call in coordinator._tasks.get_for_update.call_args_list)
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=False)
     queue.enqueue_task.assert_not_called()
     assert coordinator._governance.append.call_args.args[0].event_type == "human_review_approved"
@@ -196,11 +197,11 @@ def test_reviewed_queue_admission_receipt_is_not_updated_when_outbox_fails() -> 
     with pytest.raises(ValueError, match="outbox unavailable"):
         coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="admin-test")
 
-    # The first scalar call is the required tenant-scoped pre-effect read.
-    # No second receipt lookup or mutation may occur after the outbox fails.
-    coordinator._session.scalar.assert_called_once()
-    statement = coordinator._session.scalar.call_args.args[0]
-    assert set(statement.compile().params.values()) == {task.mission_id, tenant_id}
+    # The approval and admission each recheck canonical current task identity.
+    # No receipt lookup or mutation may occur after the outbox fails.
+    assert coordinator._session.scalar.call_count == 2
+    for call in coordinator._session.scalar.call_args_list:
+        assert set(call.args[0].compile().params.values()) == {task.mission_id, tenant_id}
     assert coordinator._session.scalar.return_value.metadata_json == before
     coordinator._session.add.assert_not_called()
     queue.enqueue_task.assert_not_called()
@@ -213,7 +214,10 @@ def test_reviewed_queue_admission_fails_closed_when_receipt_is_missing() -> None
     queue.enqueue_task.return_value = QueueOperationResult(ok=True)
     coordinator = _coordinator_with_task(task=task, queue=queue)
     coordinator._session.scalar.return_value.metadata_json = {
-        MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY: {"materialization_status": "materialized"}
+        MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY: {
+            "materialization_status": "materialized",
+            "created_execution_task_ids": [str(task.id)],
+        }
     }
 
     with pytest.raises(ValueError, match="runtime queue admission receipt is missing"):
@@ -764,3 +768,17 @@ def test_internal_web_research_requires_manifest_review() -> None:
     assert result.state == ExecutionTaskState.PENDING_REVIEW.value
     assert result.reason == "ability manifest requires independent human approval"
     coordinator._dispatches.admit.assert_called_once_with(task=task, held_for_review=True)
+
+
+def test_historical_approval_never_creates_new_grant_or_delivery() -> None:
+    tenant_id = str(uuid.uuid4())
+    task = _task(tenant_id=tenant_id, status="pending_review")
+    coordinator = _coordinator_with_task(task=task)
+    coordinator._session.scalar.return_value.metadata_json[MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY] = {
+        "materialization_status": "materialized",
+        "created_execution_task_ids": [str(uuid.uuid4())],
+    }
+    with pytest.raises(ValueError, match="superseded materialization"):
+        coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="reviewer")
+    coordinator._dispatches.admit.assert_not_called()
+    assert task.status == "pending_review"

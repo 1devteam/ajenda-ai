@@ -280,3 +280,33 @@ def test_rollup_fails_when_tasks_succeed_but_deliverable_is_incomplete() -> None
     assert mission.status == MissionState.FAILED.value
     assert mission.metadata_json["acceptance"]["status"] == "partially_met"
     assert "durable deliverable is incomplete" in mission.metadata_json["acceptance"]["reasons"]
+
+
+def test_rollup_uses_current_materialization_not_abandoned_tasks() -> None:
+    tenant_id, mission_id = "tenant-recompiled", uuid.uuid4()
+    current = _task(mission_id=mission_id, tenant_id=tenant_id, status="completed")
+    abandoned = _task(mission_id=mission_id, tenant_id=tenant_id, status="pending_review")
+    failed = _task(mission_id=mission_id, tenant_id=tenant_id, status="failed")
+    mission = Mission(
+        tenant_id=tenant_id,
+        objective="Compare approved records",
+        status="running",
+        metadata_json={
+            "runtime_task_materialization": {
+                "materialization_status": "materialized",
+                "created_execution_task_ids": [str(current.id)],
+            }
+        },
+    )
+    mission.id = mission_id
+    service = WorkerRuntimeService(MagicMock(), MagicMock())
+    service._tasks.list_for_mission = MagicMock(return_value=[abandoned, failed, current])  # type: ignore[method-assign]
+    service._audit.append = MagicMock()  # type: ignore[method-assign]
+    repo = MagicMock()
+    repo.get_for_tenant.return_value = mission
+    with patch("backend.services.worker_runtime_service.MissionRepository", return_value=repo):
+        service._maybe_rollup_mission_status(task=failed, worker_id="worker-1")
+        assert mission.status == "running"
+        service._maybe_rollup_mission_status(task=current, worker_id="worker-1")
+    assert mission.status == "completed"
+    assert abandoned.status == "pending_review"  # History is not silently modified by rollup.

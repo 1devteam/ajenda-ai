@@ -66,6 +66,8 @@ def test_compile_for_mission_uses_server_composition_not_kitchen_sink() -> None:
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -126,6 +128,8 @@ def test_compile_persists_graph_and_refreshes_allowed_actions() -> None:
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -196,6 +200,8 @@ def test_compile_preserves_downstream_acceptance_and_provenance_contract() -> No
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -258,6 +264,8 @@ def test_compile_supersedes_runtime_task_materialization_and_cancels_planned_tas
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -265,7 +273,7 @@ def test_compile_supersedes_runtime_task_materialization_and_cancels_planned_tas
             status=MissionPlanStatus.DRAFT.value,
             metadata_json={},
         )
-        task_repo_cls.return_value.cancel_planned_by_ids_for_mission.return_value = [cancelled_task]
+        task_repo_cls.return_value.cancel_superseded_by_ids_for_mission.return_value = [cancelled_task]
 
         result = service.compile_for_mission(
             tenant_id=tenant_id,
@@ -276,7 +284,7 @@ def test_compile_supersedes_runtime_task_materialization_and_cancels_planned_tas
 
         assert result["compile_status"] == "ready"
         assert result["persisted"] is True
-        task_repo_cls.return_value.cancel_planned_by_ids_for_mission.assert_called_once_with(
+        task_repo_cls.return_value.cancel_superseded_by_ids_for_mission.assert_called_once_with(
             tenant_id=tenant_id,
             mission_id=mission.id,
             task_ids=[planned_task_id],
@@ -300,6 +308,8 @@ def test_compile_mission_not_found() -> None:
     service = MissionCompositionService(db=MagicMock())
     with patch("backend.services.mission_composition.service.MissionRepository") as mission_repo_cls:
         mission_repo_cls.return_value.get_for_tenant.return_value = None
+        mission_repo_cls.return_value.lock_for_tenant.return_value = None
+
         with pytest.raises(MissionCompositionError) as exc:
             service.compile_for_mission(
                 tenant_id="11111111-1111-1111-1111-111111111111",
@@ -334,6 +344,8 @@ def test_compile_uses_stored_composition_when_client_omits_instruction() -> None
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
@@ -382,6 +394,8 @@ def test_compile_honors_explicit_client_instruction_over_stored() -> None:
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=mission.tenant_id,
@@ -416,6 +430,8 @@ def test_compile_binding_manifest_present_when_steps_have_deps() -> None:
         profile_cls.return_value.get_active_profile_for_tenant.return_value = None
         cred_cls.return_value.list_for_tenant.return_value = []
         mission_repo_cls.return_value.get_for_tenant.return_value = mission
+        mission_repo_cls.return_value.lock_for_tenant.return_value = mission
+
         plan_repo_cls.return_value.create_or_get_active_for_mission.return_value = MissionPlan(
             id=uuid.uuid4(),
             tenant_id=mission.tenant_id,

@@ -231,16 +231,7 @@ class RuntimeQueueDispatchService:
         return dispatch
 
     def cancel(self, *, task: ExecutionTask) -> RuntimeQueueDispatch | None:
-        dispatch = self._dispatches.get_for_task(tenant_id=task.tenant_id, task_id=task.id)
-        if dispatch is None or dispatch.status == "cancelled":
-            return dispatch
-        dispatch.status = "cancelled"
-        dispatch.last_error = None
-        dispatch.next_attempt_at = datetime.now(UTC)
-        if dispatch.published_at is None:
-            dispatch.cancelled_at = datetime.now(UTC)
-        self._session.flush()
-        return dispatch
+        return self._dispatches.stage_cancellation(tenant_id=task.tenant_id, task_id=task.id)
 
     def publish_due(self, *, limit: int = 25) -> DispatchPublishSummary:
         now = datetime.now(UTC)

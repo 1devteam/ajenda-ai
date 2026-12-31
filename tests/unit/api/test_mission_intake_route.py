@@ -353,6 +353,7 @@ def test_mission_read_uses_tenant_scoped_repository_query_and_hides_foreign_miss
 
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}")
@@ -476,6 +477,8 @@ def test_mission_plan_upsert_persists_tenant_scoped_plan_without_queueing() -> N
 
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     durable_plan = SimpleNamespace(
         id=uuid.uuid4(),
         tenant_id=str(tenant_id),
@@ -538,6 +541,8 @@ def test_mission_plan_read_uses_tenant_scoped_repository_query() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     plan_repo = MagicMock()
     plan_repo.get_for_mission.return_value = None
 
@@ -560,6 +565,7 @@ def test_mission_plan_read_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/plan")
@@ -602,6 +608,7 @@ def test_mission_plan_upsert_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -693,6 +700,7 @@ def test_mission_task_graph_post_creates_graph_without_queueing() -> None:
 
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -719,7 +727,7 @@ def test_mission_task_graph_post_creates_graph_without_queueing() -> None:
     assert body["graph_fingerprint"].startswith("sha256:")
     assert {key: body[key] for key in graph_payload} == graph_payload
     assert all(node["node_key"] == node["key"] for node in body["nodes"])
-    repo.get_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
+    repo.lock_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
     persisted_metadata = repo.update_metadata.call_args.kwargs["metadata_json"]
     assert persisted_metadata[MISSION_INTAKE_METADATA_KEY] == {"schema_version": 1}
     assert persisted_metadata["mission_plan"] == {"schema_version": 1}
@@ -751,6 +759,7 @@ def test_mission_task_graph_get_returns_normalized_graph() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/task-graph")
@@ -768,6 +777,7 @@ def test_mission_task_graph_get_missing_graph_returns_404() -> None:
     mission = _mission_with_metadata(tenant_id=tenant_id, mission_id=mission_id, metadata_json={})
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/task-graph")
@@ -786,6 +796,7 @@ def test_mission_task_graph_written_nodes_are_materialization_key_compatible() -
     mission = _mission_with_metadata(tenant_id=tenant_id, mission_id=mission_id, metadata_json={})
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -825,6 +836,7 @@ def test_mission_task_graph_get_adapts_legacy_v1_graph() -> None:
     mission = _mission_with_task_graph(tenant_id, mission_id)
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/task-graph")
@@ -853,6 +865,7 @@ def test_mission_task_graph_get_invalid_persisted_graph_returns_409() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/task-graph")
@@ -887,6 +900,7 @@ def test_mission_task_graph_idempotent_post_does_not_update_metadata() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -920,6 +934,7 @@ def test_mission_task_graph_different_post_replaces_only_graph_key() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -948,6 +963,7 @@ def test_mission_task_graph_read_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/task-graph")
@@ -964,13 +980,14 @@ def test_mission_task_graph_upsert_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.put(f"/v1/missions/{mission_id}/task-graph", json=_valid_task_graph_payload())
 
     assert response.status_code == 404
     assert response.json() == {"detail": "mission not found for tenant"}
-    repo.get_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
+    repo.lock_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
     repo.update_metadata.assert_not_called()
 
 
@@ -1181,6 +1198,7 @@ def test_graph_materialization_persists_metadata_without_queueing_or_runtime_cal
 
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -1220,7 +1238,7 @@ def test_graph_materialization_persists_metadata_without_queueing_or_runtime_cal
     persisted_metadata = mission_repo.update_metadata.call_args.kwargs["metadata_json"]
     assert persisted_metadata[MISSION_TASK_GRAPH_METADATA_KEY] == original_graph
     assert MISSION_GRAPH_MATERIALIZATION_METADATA_KEY in persisted_metadata
-    mission_repo.get_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
+    mission_repo.lock_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
     capability_repo.get_visible_for_tenant.assert_called_once_with(
         capability_id=capability_id, tenant_id=str(tenant_id)
     )
@@ -1242,6 +1260,7 @@ def test_graph_materialization_read_uses_tenant_scoped_repository_query() -> Non
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/materialization")
@@ -1258,6 +1277,7 @@ def test_graph_materialization_read_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     repo = MagicMock()
     repo.get_for_tenant.return_value = None
+    repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.get(f"/v1/missions/{mission_id}/materialization")
@@ -1281,6 +1301,7 @@ def test_graph_materialization_update_increments_version_and_preserves_existing_
     original_graph = mission.metadata_json[MISSION_TASK_GRAPH_METADATA_KEY]
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -1317,6 +1338,7 @@ def test_graph_materialization_rejects_missing_task_graph() -> None:
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=repo):
         response = client.post(
@@ -1338,6 +1360,8 @@ def test_graph_materialization_rejects_missing_capability_id() -> None:
     mission = _mission_with_task_graph(tenant_id, mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     capability_repo = MagicMock()
     capability_repo.get_visible_for_tenant.return_value = None
 
@@ -1366,6 +1390,8 @@ def test_graph_materialization_validation_requires_structured_validation_summary
     mission = _mission_with_task_graph(tenant_id, mission_id)
     with patch("backend.api.routes.mission.MissionRepository") as repo_cls:
         repo_cls.return_value.get_for_tenant.return_value = mission
+        repo_cls.return_value.lock_for_tenant.return_value = mission
+
         response = client.post(f"/v1/missions/{mission_id}/materialize-graph", json=payload)
 
     assert response.status_code == 422
@@ -1403,6 +1429,8 @@ def test_runtime_admission_rejects_capability_override_conflicting_with_material
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     outcome_repo = MagicMock()
     outcome_repo.list_for_mission.return_value = []
     capability_repo = MagicMock()
@@ -1468,6 +1496,8 @@ def test_runtime_admission_rejects_unregistered_name_only_capability_reference()
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     outcome_repo = MagicMock()
     outcome_repo.list_for_mission.return_value = []
     capability_repo = MagicMock()
@@ -1524,6 +1554,7 @@ def test_materialization_update_supersedes_existing_runtime_admission() -> None:
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -1589,6 +1620,7 @@ def test_runtime_admission_resets_admitted_at_after_supersession() -> None:
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -1676,6 +1708,8 @@ def test_mission_lifecycle_returns_contract_metadata_and_related_summaries_witho
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     evidence_repo = MagicMock()
     evidence_repo.list_for_mission.return_value = [evidence]
     outcome_repo = MagicMock()
@@ -1745,6 +1779,7 @@ def test_mission_lifecycle_adapts_legacy_v1_task_graph() -> None:
     mission = _mission_with_task_graph(tenant_id, mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -1779,6 +1814,7 @@ def test_mission_lifecycle_invalid_task_graph_returns_409() -> None:
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -1807,6 +1843,7 @@ def test_mission_lifecycle_reports_missing_next_steps_when_layers_are_absent() -
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -1877,6 +1914,8 @@ def test_mission_lifecycle_treats_superseded_runtime_admission_as_incomplete() -
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     evidence_repo = MagicMock()
     evidence_repo.list_for_mission.return_value = []
     outcome_repo = MagicMock()
@@ -1929,6 +1968,8 @@ def test_mission_lifecycle_treats_non_admitted_runtime_status_as_incomplete() ->
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
+
     evidence_repo = MagicMock()
     evidence_repo.list_for_mission.return_value = []
     outcome_repo = MagicMock()
@@ -1964,6 +2005,7 @@ def test_mission_lifecycle_hides_cross_tenant_mission_without_loading_related_la
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = None
+    mission_repo.lock_for_tenant.return_value = None
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -2042,6 +2084,7 @@ def test_runtime_admission_persists_metadata_without_queueing_or_runtime_calls()
     mission.metadata_json[MISSION_INTAKE_METADATA_KEY]["preserved"] = True
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -2114,6 +2157,7 @@ def test_runtime_admission_rejects_forged_ui_admitted_by_and_remints_server_iden
     mission = _mission_with_runtime_admission_layers(tenant_id=tenant_id, mission_id=mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -2176,6 +2220,7 @@ def test_runtime_admission_empty_selected_nodes_derives_from_compiled_graph() ->
     ]
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -2245,6 +2290,7 @@ def test_runtime_admission_read_uses_tenant_scoped_repository_query() -> None:
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.get(f"/v1/missions/{mission_id}/runtime-admission")
@@ -2261,6 +2307,7 @@ def test_runtime_admission_is_tenant_scoped() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = None
+    mission_repo.lock_for_tenant.return_value = None
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -2272,7 +2319,7 @@ def test_runtime_admission_is_tenant_scoped() -> None:
 
     assert response.status_code == 404
     assert response.json() == {"detail": "mission not found for tenant"}
-    mission_repo.get_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
+    mission_repo.lock_for_tenant.assert_called_once_with(mission_id=mission_id, tenant_id=str(tenant_id))
     mission_repo.update_metadata.assert_not_called()
     capability_repo_cls.assert_not_called()
     adapter_repo_cls.assert_not_called()
@@ -2287,6 +2334,7 @@ def test_runtime_admission_rejects_missing_task_graph() -> None:
     mission = _mission_with_metadata(tenant_id=tenant_id, mission_id=mission_id, metadata_json={})
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.post(f"/v1/missions/{mission_id}/runtime-admission", json=_valid_runtime_admission_payload())
@@ -2304,6 +2352,7 @@ def test_runtime_admission_rejects_missing_materialization() -> None:
     mission = _mission_with_task_graph(tenant_id, mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.post(f"/v1/missions/{mission_id}/runtime-admission", json=_valid_runtime_admission_payload())
@@ -2323,6 +2372,7 @@ def test_runtime_admission_rejects_superseded_materialization() -> None:
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.post(f"/v1/missions/{mission_id}/runtime-admission", json=_valid_runtime_admission_payload())
@@ -2343,6 +2393,7 @@ def test_runtime_admission_rejects_materialization_graph_fingerprint_mismatch() 
     )
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.post(f"/v1/missions/{mission_id}/runtime-admission", json=_valid_runtime_admission_payload())
@@ -2360,6 +2411,7 @@ def test_runtime_admission_rejects_missing_selected_node() -> None:
     mission = _mission_with_runtime_admission_layers(tenant_id=tenant_id, mission_id=mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo),
@@ -2400,6 +2452,8 @@ def test_runtime_admission_rejects_rejected_outcome_review() -> None:
     mission = _mission_with_runtime_admission_layers(tenant_id=tenant_id, mission_id=mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     outcome_repo = MagicMock()
     outcome_repo.list_for_mission.return_value = [SimpleNamespace(review_status="approved", review_decision="rejected")]
 
@@ -2424,6 +2478,8 @@ def test_runtime_admission_uses_canonical_auto_provisioning_without_graft_veto()
     mission = _mission_with_runtime_admission_layers(tenant_id=tenant_id, mission_id=mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     outcome_repo = MagicMock()
     outcome_repo.list_for_mission.return_value = []
 
@@ -2452,6 +2508,7 @@ def test_runtime_admission_does_not_create_execution_task_rows() -> None:
     mission = _mission_with_runtime_admission_layers(tenant_id=tenant_id, mission_id=mission_id)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -2547,6 +2604,8 @@ def _readiness_response(
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     capability_repo = MagicMock()
     capability_repo.get_visible_for_tenant.return_value = capability
     capability_repo.get_conflict_for_scope.return_value = capability
@@ -2771,6 +2830,7 @@ def test_runtime_readiness_is_tenant_scoped() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = None
+    mission_repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.get(f"/v1/missions/{mission_id}/runtime-readiness")
@@ -2847,6 +2907,8 @@ def _preview_response(
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     capability_repo = MagicMock()
     capability_repo.get_visible_for_tenant.return_value = capability
     capability_repo.get_conflict_for_scope.return_value = capability
@@ -3015,6 +3077,7 @@ def test_runtime_task_preview_hides_cross_tenant_mission() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = None
+    mission_repo.lock_for_tenant.return_value = None
 
     with patch("backend.api.routes.mission.MissionRepository", return_value=mission_repo):
         response = client.get(f"/v1/missions/{mission_id}/runtime-task-preview")
@@ -3060,6 +3123,8 @@ def _runtime_task_materialization_response(
     client = TestClient(app, raise_server_exceptions=False)
     mission_repo = MagicMock()
     mission_repo.get_for_tenant.return_value = mission
+    mission_repo.lock_for_tenant.return_value = mission
+
     mission_repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
@@ -3336,6 +3401,7 @@ def test_task_graph_replacement_invalidates_downstream_graph_state_and_cancels_s
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -3343,7 +3409,7 @@ def test_task_graph_replacement_invalidates_downstream_graph_state_and_cancels_s
 
     repo.update_metadata.side_effect = _update_metadata
     task_repo = MagicMock()
-    task_repo.cancel_planned_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
+    task_repo.cancel_superseded_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -3369,7 +3435,7 @@ def test_task_graph_replacement_invalidates_downstream_graph_state_and_cancels_s
     assert admission["superseded_by_graph_version"] == task_graph["graph_version"]
     assert admission["superseded_by_graph_fingerprint"] == task_graph["graph_fingerprint"]
 
-    task_repo.cancel_planned_by_ids_for_mission.assert_called_once_with(
+    task_repo.cancel_superseded_by_ids_for_mission.assert_called_once_with(
         tenant_id=str(tenant_id), mission_id=mission_id, task_ids=[task_id]
     )
     task_materialization = persisted_metadata["runtime_task_materialization"]
@@ -3418,6 +3484,7 @@ def test_mission_task_graph_replacement_cleanup_does_not_queue_or_dispatch() -> 
     )
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -3425,7 +3492,7 @@ def test_mission_task_graph_replacement_cleanup_does_not_queue_or_dispatch() -> 
 
     repo.update_metadata.side_effect = _update_metadata
     task_repo = MagicMock()
-    task_repo.cancel_planned_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
+    task_repo.cancel_superseded_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -3440,7 +3507,7 @@ def test_mission_task_graph_replacement_cleanup_does_not_queue_or_dispatch() -> 
         response = client.put(f"/v1/missions/{mission_id}/task-graph", json=incoming_graph)
 
     assert response.status_code == 200
-    task_repo.cancel_planned_by_ids_for_mission.assert_called_once_with(
+    task_repo.cancel_superseded_by_ids_for_mission.assert_called_once_with(
         tenant_id=str(tenant_id), mission_id=mission_id, task_ids=[task_id]
     )
     executor_cls.assert_not_called()
@@ -3471,6 +3538,7 @@ def test_graph_materialization_replacement_supersedes_runtime_task_materializati
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -3481,7 +3549,7 @@ def test_graph_materialization_replacement_supersedes_runtime_task_materializati
     capability_repo.get_visible_for_tenant.return_value = SimpleNamespace(id=capability_id)
     payload = _valid_materialization_payload(capability_id=str(capability_id))
     task_repo = MagicMock()
-    task_repo.cancel_planned_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
+    task_repo.cancel_superseded_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -3491,7 +3559,7 @@ def test_graph_materialization_replacement_supersedes_runtime_task_materializati
         response = client.post(f"/v1/missions/{mission_id}/materialize-graph", json=payload)
 
     assert response.status_code == 200
-    task_repo.cancel_planned_by_ids_for_mission.assert_called_once_with(
+    task_repo.cancel_superseded_by_ids_for_mission.assert_called_once_with(
         tenant_id=str(tenant_id), mission_id=mission_id, task_ids=[task_id]
     )
     task_materialization = repo.update_metadata.call_args.kwargs["metadata_json"]["runtime_task_materialization"]
@@ -3516,6 +3584,7 @@ def test_runtime_admission_supersession_supersedes_runtime_task_materialization_
     }
     repo = MagicMock()
     repo.get_for_tenant.return_value = mission
+    repo.lock_for_tenant.return_value = mission
 
     def _update_metadata(*, mission, metadata_json):
         mission.metadata_json = metadata_json
@@ -3527,7 +3596,7 @@ def test_runtime_admission_supersession_supersedes_runtime_task_materialization_
     outcome_repo = MagicMock()
     outcome_repo.list_for_mission.return_value = []
     task_repo = MagicMock()
-    task_repo.cancel_planned_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
+    task_repo.cancel_superseded_by_ids_for_mission.return_value = [SimpleNamespace(id=task_id)]
 
     with (
         patch("backend.api.routes.mission.MissionRepository", return_value=repo),
@@ -3538,7 +3607,7 @@ def test_runtime_admission_supersession_supersedes_runtime_task_materialization_
         response = client.post(f"/v1/missions/{mission_id}/runtime-admission", json=_valid_runtime_admission_payload())
 
     assert response.status_code == 200
-    task_repo.cancel_planned_by_ids_for_mission.assert_called_once_with(
+    task_repo.cancel_superseded_by_ids_for_mission.assert_called_once_with(
         tenant_id=str(tenant_id), mission_id=mission_id, task_ids=[task_id]
     )
     task_materialization = repo.update_metadata.call_args.kwargs["metadata_json"]["runtime_task_materialization"]

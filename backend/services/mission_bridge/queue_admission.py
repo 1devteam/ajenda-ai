@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from backend.domain.execution_task import ExecutionTask
 from backend.domain.mission import (
     MISSION_RUNTIME_QUEUE_ADMISSION_SCHEMA_VERSION,
     MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY,
@@ -34,6 +35,28 @@ def current_materialized_execution_task_ids(metadata: dict[str, Any]) -> list[UU
         seen_task_ids.add(task_id)
         task_ids.append(task_id)
     return task_ids
+
+
+def is_current_execution_task(metadata: dict[str, Any], task_id: UUID) -> bool:
+    """Legacy missions have no generation receipt; materialized missions must match it."""
+    return (
+        MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY not in metadata
+        or task_id in current_materialized_execution_task_ids(metadata)
+    )
+
+
+def current_execution_tasks(
+    *, metadata: dict[str, Any], tasks: list[ExecutionTask], tenant_id: str, mission_id: UUID
+) -> list[ExecutionTask]:
+    """Project only the durable current task receipt; preserve legacy unmaterialized missions."""
+    scoped = [task for task in tasks if task.tenant_id == tenant_id and task.mission_id == mission_id]
+    if MISSION_RUNTIME_TASK_MATERIALIZATION_METADATA_KEY not in metadata:
+        return scoped
+    ids = set(current_materialized_execution_task_ids(metadata))
+    current = [task for task in scoped if task.id in ids]
+    if {task.id for task in current} != ids:
+        return []  # Missing current tasks cannot establish a terminal result.
+    return current
 
 
 def runtime_queue_admission_blocker(

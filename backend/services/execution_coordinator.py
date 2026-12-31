@@ -88,7 +88,7 @@ class ExecutionCoordinator:
         return f"waiting for {len(pending)} prerequisite(s)" if pending else None
 
     def queue_task(self, *, tenant_id: str, task_id: uuid.UUID) -> CoordinationResult:
-        task = self._require_task(task_id=task_id, tenant_id=tenant_id)
+        task = self._require_task_for_update(task_id=task_id, tenant_id=tenant_id)
 
         decision = self._governor.evaluate()
         logger.info(
@@ -279,6 +279,11 @@ class ExecutionCoordinator:
         task = self._require_task_for_update(task_id=task_id, tenant_id=tenant_id)
         if task.status != ExecutionTaskState.PENDING_REVIEW.value:
             raise ValueError(f"expected status 'pending_review', got '{task.status}'")
+
+        try:
+            assert_task_mission_scope(session=self._session, task=task)
+        except OperatingCharterViolation as exc:
+            raise ValueError(exc.message) from exc
 
         was_withdrawn = self.approval_withdrawn(task)
         metadata = dict(task.metadata_json or {})

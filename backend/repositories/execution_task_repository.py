@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import cast
 
 from sqlalchemy import select
@@ -8,7 +9,12 @@ from sqlalchemy.orm import Session
 
 from backend.domain.enums import ExecutionTaskState
 from backend.domain.execution_task import ExecutionTask
+from backend.repositories.runtime_queue_dispatch_repository import RuntimeQueueDispatchRepository
 from backend.runtime.transitions import transition_task
+
+
+class MaterializationInFlightError(ValueError):
+    """The current graph has claimed/running/recovering work; it must finish or stop first."""
 
 
 class ExecutionTaskRepository:
@@ -34,7 +40,12 @@ class ExecutionTaskRepository:
         return self._session.scalar(stmt)
 
     def get_for_update(self, task_id: uuid.UUID) -> ExecutionTask | None:
-        stmt = select(ExecutionTask).where(ExecutionTask.id == task_id).with_for_update()
+        stmt = (
+            select(ExecutionTask)
+            .where(ExecutionTask.id == task_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
         # Lightweight contract fakes may only implement ``Session.get``. The
         # production SQLAlchemy session always takes the locking scalar path;
         # this fallback keeps the repository boundary usable for those fakes
@@ -79,23 +90,48 @@ class ExecutionTaskRepository:
         )
         return list(self._session.scalars(stmt))
 
-    def cancel_planned_by_ids_for_mission(
+    def cancel_superseded_by_ids_for_mission(
         self, *, tenant_id: str, mission_id: uuid.UUID, task_ids: list[uuid.UUID]
     ) -> list[ExecutionTask]:
-        """Cancel tenant-owned planned tasks by ID for a mission supersession."""
+        """Retire only unstarted tasks from the exact superseded materialization.
+
+        Lock all referenced rows before inspecting their state. A claim may
+        have won immediately before recompilation; never start a replacement
+        generation while its predecessor can still produce side effects.
+        """
         if not task_ids:
             return []
-        stmt = select(ExecutionTask).where(
-            ExecutionTask.id.in_(task_ids),
-            ExecutionTask.tenant_id == tenant_id,
-            ExecutionTask.mission_id == mission_id,
-            ExecutionTask.status == ExecutionTaskState.PLANNED.value,
+        stmt = (
+            select(ExecutionTask)
+            .where(
+                ExecutionTask.id.in_(task_ids),
+                ExecutionTask.tenant_id == tenant_id,
+                ExecutionTask.mission_id == mission_id,
+            )
+            .order_by(ExecutionTask.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
-        tasks = list(self._session.scalars(stmt))
-        for task in tasks:
+        owned = list(self._session.scalars(stmt))
+        if any(task.status in {"claimed", "running", "recovering"} for task in owned):
+            raise MaterializationInFlightError(
+                "Current materialization still has executing work; wait or stop it before replacing."
+            )
+        retired = [task for task in owned if task.status in {"planned", "queued", "pending_review"}]
+        dispatches = RuntimeQueueDispatchRepository(self._session)
+        now = datetime.now(UTC).isoformat()
+        for task in retired:
+            previous = task.status
             transition_task(task, ExecutionTaskState.CANCELLED)
+            task.metadata_json = {
+                **(task.metadata_json or {}),
+                "cancel_reason": "materialization_superseded",
+                "superseded_previous_status": previous,
+                "superseded_at": now,
+            }
+            dispatches.stage_cancellation(tenant_id=tenant_id, task_id=task.id)
             self._session.add(task)
         self._session.flush()
-        for task in tasks:
+        for task in retired:
             self._session.refresh(task)
-        return tasks
+        return retired

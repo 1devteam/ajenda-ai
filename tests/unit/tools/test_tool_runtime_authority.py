@@ -452,7 +452,9 @@ def test_public_search_cannot_read_private_sources(monkeypatch: pytest.MonkeyPat
         "resolve_business_context",
     ):
         monkeypatch.setattr(actions, name, unexpected)
-    monkeypatch.setattr(actions, "_fetch_duckduckgo_instant_answer", lambda **kw: {"real": True, "results": []})
+    monkeypatch.setattr(
+        actions, "_fetch_public_search", lambda **kw: {"provider": "serpapi", "real": True, "results": []}
+    )
     result = actions.web_research(
         ToolInvocation(
             action="web.research", input={"query": "Dallas library", "include_public_search": True, "public_only": True}
