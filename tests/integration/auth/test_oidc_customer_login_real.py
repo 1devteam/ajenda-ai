@@ -50,6 +50,7 @@ def _signup_and_verify(client: TestClient, email: str) -> tuple[str, str]:
     return verify.json()["tenant_id"], email
 
 
+@pytest.mark.usefixtures("pg_engine")
 class TestOidcCustomerLoginHttpReal:
     def test_oidc_config_enabled_when_login_ready(
         self,
