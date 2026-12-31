@@ -40,7 +40,7 @@ class ComposeMissionRequest(BaseModel):
     # Exact raw instruction (frontend validates non-empty with trim but must not strip).
     instruction: str = Field(min_length=1, max_length=8000)
     interpretation_thread_id: str | None = Field(default=None, max_length=80)
-    allowed_actions: list[str] | None = Field(default=None, max_length=50)
+    allowed_actions: list[str] | None = Field(default=None, max_length=100)
 
 
 class ComposeMissionResponse(BaseModel):

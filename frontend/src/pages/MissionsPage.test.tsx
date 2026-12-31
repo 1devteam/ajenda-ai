@@ -3,6 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MissionsPage from "./MissionsPage";
+import { MISSION_PERMISSION_GROUPS } from "../config/missionPermissionGroups";
+import { PREPARE_ACTION_OPTIONS, PERFORM_ACTION_OPTIONS, NEVER_DO_OPTIONS } from "../config/operatingCharter";
 import type { CustomerSession } from "../types";
 
 const auth = vi.hoisted(() => ({ session: null as CustomerSession | null }));
@@ -56,6 +58,27 @@ async function toggle(label: string) {
   await act(async () => el.click());
 }
 describe("mission permission selection", () => {
+  it("covers each existing action exactly once and initially hides granular controls", async () => {
+    const all = MISSION_PERMISSION_GROUPS.flatMap(group => [...group.actions]);
+    const known = [...new Set([...PREPARE_ACTION_OPTIONS, ...PERFORM_ACTION_OPTIONS, ...NEVER_DO_OPTIONS].map(item => item.action))];
+    expect([...all].sort()).toEqual([...known].sort());
+    expect(new Set(all).size).toBe(all.length);
+    await fill("Review existing CRM companies.");
+    await toggle("Limit actions for this mission");
+    expect(container.querySelectorAll('input[type="checkbox"]').length).toBe(7);
+    await toggle("Internal read & analysis");
+    await submit();
+    expect(requests[0].allowed_actions).toEqual(MISSION_PERMISSION_GROUPS[0].actions);
+    expect(requests[0].allowed_actions).not.toContain("crm.mutate");
+    expect(requests[0].allowed_actions).not.toContain("gtm.email_send");
+    for (const group of MISSION_PERMISSION_GROUPS.slice(1)) await toggle(group.label);
+    await submit();
+    expect(requests[1].allowed_actions).toEqual(all);
+    await toggle("External actions");
+    await submit();
+    expect(requests[2].allowed_actions).toEqual(all.filter(a => !MISSION_PERMISSION_GROUPS[5].actions.includes(a)));
+  });
+
   it("shows independent quantities without offering execution before result binding", async () => {
     await fill("independent objective witness");
     await submit();
@@ -78,6 +101,8 @@ describe("mission permission selection", () => {
     expect(requests[1].allowed_actions).toEqual([]);
     expect(container.textContent).toContain("Blocked by governance");
     expect(container.textContent).not.toContain("Restate the complete mission");
+    const advanced = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Advanced actions"))!;
+    await act(async () => advanced.click());
     await toggle("Internal record search");
     await submit();
     expect(requests[2].allowed_actions).toEqual(["record.search"]);

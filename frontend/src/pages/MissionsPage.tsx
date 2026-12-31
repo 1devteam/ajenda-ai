@@ -16,6 +16,8 @@ import type {
 import { newIdempotencyKey } from "../utils/errors";
 import { PREPARE_ACTION_OPTIONS, PERFORM_ACTION_OPTIONS, NEVER_DO_OPTIONS, toggleActionList } from "../config/operatingCharter";
 
+import { MISSION_PERMISSION_GROUPS, togglePermissionGroup } from "../config/missionPermissionGroups";
+
 const PERMISSION_OPTIONS = [
   ...new Map([...PREPARE_ACTION_OPTIONS, ...PERFORM_ACTION_OPTIONS, ...NEVER_DO_OPTIONS]
     .map((item) => [item.action, item] as const)).values(),
@@ -192,7 +194,7 @@ export default function MissionsPage() {
               <input type="checkbox" checked={selectedActions !== null}
                 onChange={(event) => {
                   replacePermissionSelection(event.target.checked ? [] : null);
-                  setShowPermissions(event.target.checked);
+                  setShowPermissions(false);
                 }} />
               Limit actions for this mission
             </label>
@@ -200,9 +202,32 @@ export default function MissionsPage() {
               credentials, and approval requirements still apply. Selecting an action never grants execution authority.</p>
             {selectedActions !== null ? (
               <>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(210px, 100%), 1fr))", gap: "0.75rem" }}>
+                  {MISSION_PERMISSION_GROUPS.map((group) => {
+                    const count = group.actions.filter(action => selectedActions.includes(action)).length;
+                    const checked = count === group.actions.length;
+                    const mixed = count > 0 && !checked;
+                    return (
+                      <label key={group.label} style={{
+                        display: "flex", alignItems: "flex-start", gap: "0.6rem",
+                        border: "1px solid #374151", borderRadius: "0.5rem", padding: "0.75rem",
+                        cursor: "pointer",
+                      }}>
+                        <input type="checkbox" checked={checked} style={{ width: "auto", flexShrink: 0, marginTop: "0.15rem" }}
+                          ref={(input) => { if (input) input.indeterminate = mixed; }}
+                          onChange={(event) => replacePermissionSelection(
+                            togglePermissionGroup(selectedActions, group.actions, event.target.checked))} />
+                        <span><strong>{group.label}</strong>
+                          <span className="field-hint" style={{ display: "block" }}>{group.description}</span>
+                          <small>{count} of {group.actions.length} selected</small>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
                 <button type="button" className="ghost-button"
                   onClick={() => setShowPermissions((current) => !current)}>
-                  {showPermissions ? "Hide action list" : "Show action list"} ({selectedActions.length} selected)
+                  {showPermissions ? "Hide advanced actions" : "Advanced actions"} ({selectedActions.length} selected)
                 </button>
                 {selectedActions.length === 0 ? <p className="field-hint">No actions selected. Ajenda can interpret the mission, but cannot run actions.</p> : null}
                 {showPermissions ? (
