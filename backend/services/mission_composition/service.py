@@ -37,7 +37,6 @@ from backend.repositories.tenant_internal_record_repository import TenantInterna
 from backend.services.mission_composition.acceptance_contract import (
     build_mission_acceptance_contract,
     composition_acceptance_contract,
-    scoped_acceptance_requirement,
 )
 from backend.services.mission_composition.capability_resolver import resolve_jobs, route_jobs_for_intent
 from backend.services.mission_composition.contracts import (
@@ -646,9 +645,9 @@ class MissionCompositionService:
     ) -> MissionCompositionRecord:
         """Reuse ordinary composition for each verified local meaning.
 
-        Scope readiness is not global execution readiness. The single-mission
-        artifact/acceptance owner must be made scope-aware before combined
-        work can be persisted as an executable graph.
+        Local planning and governance own execution readiness. Acceptance is
+        independently evaluated after the governed tasks return; a missing
+        result verifier must not discard otherwise executable local plans.
         """
         from backend.services.mission_composition.action_inputs import build_action_input
         from backend.services.tools.action_registry import get_default_action_registry
@@ -703,9 +702,8 @@ class MissionCompositionService:
                 )
             )
             clarifications.extend(child.clarifications)
-        ready = intent.objective_scope_status == "complete" and all(
-            scoped_acceptance_requirement(scope.intent, preview) is not None
-            for scope, preview in zip(intent.objective_scopes, previews, strict=True)
+        ready = intent.objective_scope_status == "complete" and bool(previews) and all(
+            preview.local_plan_ready and bool(preview.planned_steps) for preview in previews
         )
         steps: list[PlannedStepPreview] = []
         if ready:
@@ -727,13 +725,13 @@ class MissionCompositionService:
             else "source_scope_unresolved"
         )
         message = (
-            "Independent objectives reconstructed; the existing combined artifact and acceptance contract "
-            "does not yet bind each scope to its terminal result. No executable graph was created."
+            "Independent objectives reconstructed, but at least one local plan is not executable. "
+            "No combined graph was created."
             if intent.objective_scope_status == "complete"
             else "Some independent objectives were reconstructed, but remaining material source is unresolved. No executable graph was created."
         )
-        # Pending structural work is reported separately from language-related
-        # clarifications. No substitution of a flattened global selection.
+        # Actual local plan holds remain distinct from unresolved source meaning.
+        # No substitution of a flattened global selection.
         structural = Clarification(field="planner.scoped_result_binding", question=message, reason=code)
         clarification_items = [structural, *clarifications]
         record = MissionCompositionRecord(

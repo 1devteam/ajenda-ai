@@ -299,7 +299,7 @@ export default function MissionsPage() {
                   </li>;
                 })}
               </ul>
-              <p className="field-hint">{proposal.ready_to_start ? "Each objective has its own executable result contract; runtime will verify them separately." : "The combined plan is not executable until each objective is bound to its own result and acceptance evidence."}</p>
+              <p className="field-hint">{proposal.ready_to_start ? "Each objective has its own executable plan. Governance authorizes the work; result fulfillment is assessed separately." : "The combined plan is not executable until each objective is bound to its own result and acceptance evidence."}</p>
             </div>
           )}
 

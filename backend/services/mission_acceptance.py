@@ -240,7 +240,17 @@ def _evaluate_scoped_requirements(
 
     graph = mission.metadata_json.get(MISSION_TASK_GRAPH_METADATA_KEY) or {}
     nodes = {n.get("key"): n for n in graph.get("nodes", [])}
-    keys = [r.get("node_key") for r in requirements]
+    keys = []
+    for requirement in requirements:
+        if requirement.get("verification_status") == "unqualified":
+            unqualified_nodes = requirement.get("nodes")
+            if not isinstance(unqualified_nodes, list) or not unqualified_nodes or not all(
+                isinstance(item, dict) and isinstance(item.get("node_key"), str) for item in unqualified_nodes
+            ):
+                return False, ["invalid unqualified scope execution binding"]
+            keys.extend(item["node_key"] for item in unqualified_nodes)
+        else:
+            keys.append(requirement.get("node_key"))
     scope_ids = [r.get("scope_id") for r in requirements]
     if len(set(keys)) != len(keys) or len(set(scope_ids)) != len(scope_ids) or set(nodes) != set(keys):
         return False, ["scope requirements differ from canonical graph"]
@@ -254,6 +264,40 @@ def _evaluate_scoped_requirements(
     repo = TenantInternalRecordRepository(session)
     for r in requirements:
         scope = r["scope_id"]
+        if r.get("verification_status") == "unqualified":
+            observed_tasks = []
+            for expected_node in r["nodes"]:
+                node_key = expected_node["node_key"]
+                node = nodes[node_key]
+                task = by_key.get(node_key)
+                output_contract = node.get("output_contract") or {}
+                inv = (node.get("input_contract") or {}).get("tool_invocation") or {}
+                if (
+                    output_contract.get("objective_scope_id") != scope
+                    or output_contract.get("artifact") != expected_node["artifact"]
+                    or inv.get("action") != expected_node["action"]
+                ):
+                    return False, ["unqualified scope differs from canonical graph"]
+                observed_tasks.append(
+                    {
+                        "node_key": node_key,
+                        "task_id": str(task.id) if task is not None else None,
+                        "status": task.status if task is not None else "not_started",
+                    }
+                )
+            reason = "No qualified independent result verifier for this objective; execution is not proof of fulfillment."
+            reasons.append(f"{scope}: {reason}")
+            if scope_results is not None:
+                scope_results.append(
+                    {
+                        "scope_id": scope,
+                        "status": "unfulfilled",
+                        "verification_status": "unqualified",
+                        "observed_tasks": observed_tasks,
+                        "reason": reason,
+                    }
+                )
+            continue
         key = r["node_key"]
         task = by_key.get(key)
         node = nodes[key]
