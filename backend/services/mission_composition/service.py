@@ -50,6 +50,7 @@ from backend.services.mission_composition.contracts import (
     ScopedActionInput,
     ScopedCompositionPreview,
     is_ranking_only_instruction,
+    scoped_plans_executable,
 )
 from backend.services.mission_composition.coverage import (
     assess_coverage,
@@ -702,9 +703,7 @@ class MissionCompositionService:
                 )
             )
             clarifications.extend(child.clarifications)
-        ready = intent.objective_scope_status == "complete" and bool(previews) and all(
-            preview.local_plan_ready and bool(preview.planned_steps) for preview in previews
-        )
+        ready = scoped_plans_executable(intent, previews)
         steps: list[PlannedStepPreview] = []
         if ready:
             for preview in previews:
