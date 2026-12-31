@@ -651,6 +651,8 @@ def test_material_field_partition_covers_the_intent_contract() -> None:
         "minimum_field_confidence",
         "interpretation_ready",
         "interpretation_readiness_reasons",
+        "objective_scope_status",
+        "objective_scopes",
         "interpreter_version",
     }
     excluded = {

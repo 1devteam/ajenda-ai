@@ -117,3 +117,21 @@ def approve_ability_for_direct_invoke(task: ExecutionTask, *, approved_by: str =
     ).model_dump(mode="json")
     metadata["execution_constraints"] = constraints
     task.metadata_json = metadata
+
+
+def seed_direct_invoke_mission(session: Session, *, tenant_id: str) -> uuid.UUID:
+    """Create the actual mission required by the production tool scope lookup.
+
+    Direct credential/adapter probes intentionally bypass mission orchestration.
+    Retain their original grant checks; ensure the task has a genuine tenant
+    mission rather than an arbitrary foreign key.
+    """
+    from backend.domain.mission import Mission
+
+    mission = Mission(
+        id=uuid.uuid4(), tenant_id=tenant_id, objective="Direct invoke integration fixture", status="running"
+    )
+    session.add(mission)
+    session.flush()
+    session.commit()
+    return mission.id

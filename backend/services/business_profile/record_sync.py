@@ -155,6 +155,21 @@ def build_profile_brief(*, approved_facts: dict[str, Any], provenance: dict[str,
     }
 
 
+def build_approved_profile_observation(profile: Any) -> dict[str, Any]:
+    """Canonical approved-profile snapshot used by retrieval and its verifier."""
+    if profile.status != "active" or not isinstance(profile.approved_facts, dict):
+        raise ValueError("active approved profile required")
+    return {
+        "approved_facts": profile.approved_facts,
+        "profile_brief": build_profile_brief(
+            approved_facts=profile.approved_facts,
+            provenance=profile.provenance if isinstance(profile.provenance, dict) else None,
+        ),
+        "profile_id": str(profile.id),
+        "source": "approved_business_profile",
+    }
+
+
 def build_profile_account_record(*, approved_facts: dict[str, Any]) -> dict[str, Any] | None:
     business_name = read_profile_text(approved_facts, "business_name", "name")
     website = read_profile_text(approved_facts, "website")

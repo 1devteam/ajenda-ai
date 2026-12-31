@@ -463,17 +463,22 @@ def _has_scope_signal(text: str, *, learned_terms: tuple[tuple[str, str, str], .
         return True
     if any(char.isdigit() for char in text):
         return True
+    from backend.services.mission_composition.interpretation.lexical import source_read_observations
+
     # Calendar review has a concrete temporal source scope in "upcoming".
     # Reuse affirmative source observation; mentioning calendar as a concept
     # is not sufficient and this quality signal does not authorize execution.
     if re.search(r"\bupcoming\b", lowered):
-        from backend.services.mission_composition.interpretation.lexical import source_read_observations
-
         if any(
             row.source == "calendar" and re.search(r"\bupcoming\b", row.span, re.I)
             for row in source_read_observations(text, learned_terms=learned_terms)
         ):
             return True
+    # The approved profile is a concrete tenant-owned source, not a
+    # quantified market or lead population. Reuse the affirmative relation
+    # already recognized by interpretation; a concept mention is insufficient.
+    if any(row.source == "profile" for row in source_read_observations(text, learned_terms=learned_terms)):
+        return True
     # A joint commitment review names two concrete source operands and a
     # specific result. Reuse the same lexical relation as composition.
     from backend.services.mission_composition.interpretation.lexical import joint_commitment_requested
@@ -481,8 +486,6 @@ def _has_scope_signal(text: str, *, learned_terms: tuple[tuple[str, str, str], .
     if joint_commitment_requested(text, learned_terms=learned_terms):
         return True
     if learned_terms:
-        from backend.services.mission_composition.interpretation.lexical import source_read_observations
-
         if any(row.canonical_span is not None for row in source_read_observations(text, learned_terms=learned_terms)):
             return True
     return any(marker in lowered for marker in _SCOPE_SIGNAL_MARKERS)

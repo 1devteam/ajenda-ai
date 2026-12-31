@@ -1623,6 +1623,7 @@ def create_mission(
         allowed_tools=body.allowed_tools,
         allow_legacy_v1=body.allow_legacy_v1,
         objective_interpretation=objective_interpretation,
+        requested_allowed_actions=body.allowed_actions if "allowed_actions" in body.model_fields_set else None,
     )
     mission = MissionRepository(db).add(
         Mission(
@@ -1645,6 +1646,7 @@ def list_missions(
     limit: int = Query(default=50, ge=1, le=200),
 ) -> MissionListResponse:
     """List tenant-owned missions newest-first for product navigation."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     repository = MissionRepository(db)
     missions = repository.list_by_tenant(str(tenant_id), limit=limit)
     items = [_mission_to_list_item(mission) for mission in missions]
@@ -1664,6 +1666,7 @@ def read_mission(
     db: Session = Depends(get_tenant_db_session),
 ) -> MissionRead:
     """Read one tenant-owned mission through a tenant-scoped repository query."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
@@ -1678,6 +1681,7 @@ def read_mission_lifecycle(
     db: Session = Depends(get_tenant_db_session),
 ) -> MissionLifecycleRead:
     """Read one mission as a tenant-scoped product lifecycle without runtime side effects."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     tenant_scope = str(tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_scope)
     if mission is None:
@@ -1706,6 +1710,7 @@ def read_mission_timeline(
     db: Session = Depends(get_tenant_db_session),
 ) -> MissionTimelineRead:
     """Read-only mission timeline across mission bridge and runtime surfaces."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     tenant_scope = str(tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_scope)
     if mission is None:
@@ -1816,6 +1821,7 @@ def read_mission_plan(
     db: Session = Depends(get_tenant_db_session),
 ) -> MissionPlanRead:
     """Read a tenant-scoped durable mission plan without creating one as a side effect."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
@@ -1969,6 +1975,7 @@ def read_mission_task_graph(
     db: Session = Depends(get_tenant_db_session),
 ) -> MissionTaskGraphRead:
     """Read a tenant-scoped task graph contract if one has been persisted."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
@@ -2345,6 +2352,7 @@ def read_mission_graph_materialization(
     db: Session = Depends(get_tenant_db_session),
 ) -> GraphMaterializationRead:
     """Read tenant-scoped planner-to-graph materialization metadata."""
+    require_route_permission(request=request, db=db, permission=Permission.EXECUTION_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
@@ -2685,6 +2693,7 @@ def read_mission_runtime_readiness(
     db: Session = Depends(get_tenant_db_session),
 ) -> RuntimeReadinessRead:
     """Validate read-only runtime admission readiness without runtime authority."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     return _build_mission_runtime_readiness(
         mission_id=mission_id,
         tenant_id=tenant_id,
@@ -2704,6 +2713,7 @@ def read_mission_runtime_task_preview(
     db: Session = Depends(get_tenant_db_session),
 ) -> RuntimeTaskPreviewRead:
     """Preview future ExecutionTask materialization without creating or queueing work."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     readiness = _build_mission_runtime_readiness(
         mission_id=mission_id,
         tenant_id=tenant_id,
@@ -2747,6 +2757,7 @@ def read_mission_runtime_task_materialization(
     db: Session = Depends(get_tenant_db_session),
 ) -> RuntimeTaskMaterializationRead:
     """Read tenant-scoped ExecutionTask materialization metadata."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")
@@ -2786,6 +2797,7 @@ def read_mission_runtime_dispatch_readiness(
     db: Session = Depends(get_tenant_db_session),
 ) -> RuntimeDispatchReadinessRead:
     """Read queued materialized task readiness without dispatching workers."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     return _build_runtime_dispatch_readiness(
         mission_id=mission_id,
         tenant_id=tenant_id,
@@ -2803,6 +2815,7 @@ def read_mission_worker_dispatch_eligibility(
     db: Session = Depends(get_tenant_db_session),
 ) -> WorkerDispatchEligibilityRead:
     """Read worker dispatch eligibility without claiming leases or mutating runtime state."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     return _build_worker_dispatch_eligibility(
         mission_id=mission_id,
         tenant_id=tenant_id,
@@ -2820,6 +2833,7 @@ def read_mission_worker_claim_preview(
     db: Session = Depends(get_tenant_db_session),
 ) -> WorkerClaimPreviewRead:
     """Preview future worker claim envelopes without claiming or dispatching work."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     return _build_worker_claim_preview(
         mission_id=mission_id,
         tenant_id=tenant_id,
@@ -2852,6 +2866,7 @@ def read_mission_worker_claim_admission(
     db: Session = Depends(get_tenant_db_session),
 ) -> WorkerClaimAdmissionRead:
     """Read latest worker claim admission metadata without mutating runtime state."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     tenant_id_str = str(tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
     if mission is None:
@@ -2888,6 +2903,7 @@ def read_mission_worker_start_admission(
     db: Session = Depends(get_tenant_db_session),
 ) -> WorkerStartAdmissionRead:
     """Read latest worker execution start admission metadata without mutating runtime state."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     tenant_id_str = str(tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
     if mission is None:
@@ -2924,6 +2940,7 @@ def read_mission_worker_run_admission(
     db: Session = Depends(get_tenant_db_session),
 ) -> WorkerRunAdmissionRead:
     """Read latest worker run admission metadata without mutating runtime state."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     tenant_id_str = str(tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=tenant_id_str)
     if mission is None:
@@ -2978,6 +2995,7 @@ def read_mission_runtime_admission(
     db: Session = Depends(get_tenant_db_session),
 ) -> RuntimeAdmissionRead:
     """Read tenant-scoped graph-to-runtime admission metadata."""
+    require_route_permission(request=request, db=db, permission=Permission.RUNTIME_VIEW, tenant_id=tenant_id)
     mission = MissionRepository(db).get_for_tenant(mission_id=mission_id, tenant_id=str(tenant_id))
     if mission is None:
         raise HTTPException(status_code=404, detail="mission not found for tenant")

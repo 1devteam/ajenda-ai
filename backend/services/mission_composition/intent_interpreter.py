@@ -425,7 +425,7 @@ _BUSINESS_PROFILE_READ_PATTERNS = (
 # Keep this clause recognized so composition does not silently drop the
 # operator's declared company/product authority.
 _BUSINESS_PROFILE_CONTEXT_PATTERNS = (
-    r"\buse\s+(?:the\s+)?(?:approved\s+)?(?:business|company)\s+profile\b",
+    r"\b(?:use|using)\s+(?:(?:the|my|our|your)\s+|[\w.-]+(?:\s+[\w.-]+){0,3}[\x27\u2019]s\s+)?(?:approved\s+)?(?:business|company)\s+profile\b",
     r"\b(?:company|business)\s+profile\s+(?:for|of)\s+[A-Za-z0-9][^.;!?]{0,80}",
     # Product knowledge is an approved business-profile fact. Treat requests
     # to use it as context for an existing mission, never as a new authority-
@@ -469,7 +469,7 @@ _COUNT_ATOM = r"(?:[+-]?\d+(?:\.\d+)?|zero|one|two|three|four|five|six|seven|eig
 _COUNT_MODIFIER = r"(?:at\s+most|at\s+least|up\s+to|no\s+more\s+than|approximately|about|around)"
 _SOURCE_COUNT_PATTERN = re.compile(
     rf"(?<![\w.])(?:(?P<range>between\s+{_COUNT_ATOM}\s+and\s+{_COUNT_ATOM})|(?:(?P<modifier>{_COUNT_MODIFIER})\s+)?(?P<count>{_COUNT_ATOM}))\s+"
-    r"(?:[a-z][a-z&/-]*\s+){0,4}(?:records?|accounts?|companies|prospects?|leads?|contacts?)\b",
+    r"(?:[a-z][a-z&/-]*\s+){0,4}(?:records?|accounts?|compan(?:y|ies)|prospects?|leads?|contacts?)\b",
     re.I,
 )
 _WORD_COUNTS = CARDINAL_WORDS
@@ -3362,8 +3362,10 @@ def _interpret_instruction_pass(
     elif wants_draft:
         approval = "review_before_external_action"
 
-    if profile_context.get("company") or profile_context.get("business_name"):
-        context_requirements.append("business_profile")
+    # An available tenant profile is context, not an additional requested
+    # dependency. Only a source-bound instruction to use it establishes a
+    # requirement. Otherwise an unrelated CRM objective changes meaning merely
+    # because the tenant has approved profile facts.
     if uses_business_profile and "business_profile" not in context_requirements:
         context_requirements.append("business_profile")
 

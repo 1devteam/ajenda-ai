@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -190,11 +191,18 @@ def test_reviewed_queue_admission_receipt_is_not_updated_when_outbox_fails() -> 
     queue = MagicMock()
     coordinator = _coordinator_with_task(task=task, queue=queue)
 
+    before = copy.deepcopy(coordinator._session.scalar.return_value.metadata_json)
     coordinator._dispatches.admit.side_effect = ValueError("outbox unavailable")
     with pytest.raises(ValueError, match="outbox unavailable"):
         coordinator.approve_review_and_queue(tenant_id=tenant_id, task_id=task.id, actor="admin-test")
 
-    coordinator._session.scalar.assert_not_called()
+    # The first scalar call is the required tenant-scoped pre-effect read.
+    # No second receipt lookup or mutation may occur after the outbox fails.
+    coordinator._session.scalar.assert_called_once()
+    statement = coordinator._session.scalar.call_args.args[0]
+    assert set(statement.compile().params.values()) == {task.mission_id, tenant_id}
+    assert coordinator._session.scalar.return_value.metadata_json == before
+    coordinator._session.add.assert_not_called()
     queue.enqueue_task.assert_not_called()
 
 

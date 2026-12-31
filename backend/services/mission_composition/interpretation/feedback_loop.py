@@ -60,6 +60,8 @@ _IMMUTABLE_SOURCE_CONTRACT_FIELDS: tuple[str, ...] = (
     "context_requirements",
     "deliverable_request",
     "temporal_source_overrides",
+    "objective_scope_status",
+    "objective_scopes",
 )
 
 
@@ -77,12 +79,18 @@ _INTENT_TELEMETRY_FIELDS = frozenset(
 
 def _material_intent_signature(intent: MissionIntent) -> str:
     """Compare meaning without pass bookkeeping or component telemetry."""
-    payload = intent.model_dump(mode="json", exclude=set(_INTENT_TELEMETRY_FIELDS))
-    for evidence in payload["interpretation_evidence"]:
-        evidence.pop("components_active", None)
-    # Evidence is a collection of observations, not an ordered instruction.
-    payload["interpretation_evidence"].sort(key=lambda item: json.dumps(item, sort_keys=True))
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    def material_payload(value: MissionIntent) -> dict[str, Any]:
+        payload = value.model_dump(mode="json", exclude=set(_INTENT_TELEMETRY_FIELDS))
+        for evidence in payload["interpretation_evidence"]:
+            evidence.pop("components_active", None)
+        # Evidence is a collection of observations, not an ordered instruction.
+        payload["interpretation_evidence"].sort(key=lambda item: json.dumps(item, sort_keys=True))
+        for stored, scope in zip(payload["objective_scopes"], value.objective_scopes, strict=True):
+            stored["intent"] = material_payload(scope.intent)
+        return payload
+
+    return json.dumps(material_payload(intent), sort_keys=True, separators=(",", ":"))
 
 
 def _semantic_selection_signature(selection: SemanticSelection) -> str:

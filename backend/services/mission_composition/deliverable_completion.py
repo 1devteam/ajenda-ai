@@ -35,6 +35,7 @@ class MaterializedArtifact(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     artifact_key: str = Field(min_length=1, max_length=120)
+    objective_scope_id: str | None = None
     payload: Any
     crm_collection_evidence: dict[str, Any] | None = None
     verified_result_evidence: dict[str, Any] | None = None
@@ -200,6 +201,11 @@ def evaluate_deliverable_completion(
 ) -> DeliverableCompletion:
     """Evaluate requested fields without conflating structural binding with runtime completion."""
 
+    if len({artifact.objective_scope_id for artifact in artifacts}) > 1:
+        # The existing evaluator accepts one requested deliverable. Multiple
+        # independent scopes must be evaluated separately by the mission
+        # acceptance owner, not collapsed by type in a global read model.
+        return DeliverableCompletion(unresolved_request_items=("multiple independent objective scopes",))
     artifacts_by_key = {artifact.artifact_key: artifact for artifact in artifacts}
     validations = {key: validate_materialized_artifact(artifact) for key, artifact in artifacts_by_key.items()}
     field_results: list[DeliverableFieldCompletion] = []

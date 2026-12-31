@@ -40,6 +40,7 @@ class ComposeMissionRequest(BaseModel):
     # Exact raw instruction (frontend validates non-empty with trim but must not strip).
     instruction: str = Field(min_length=1, max_length=8000)
     interpretation_thread_id: str | None = Field(default=None, max_length=80)
+    allowed_actions: list[str] | None = Field(default=None, max_length=50)
 
 
 class ComposeMissionResponse(BaseModel):
@@ -178,6 +179,8 @@ def _map_error(exc: MissionCompositionError) -> HTTPException:
     status = 400
     if exc.code in {"PROPOSAL_NOT_FOUND"}:
         status = 404
+    elif exc.code == "PROPOSAL_CONFLICT":
+        status = 409
     elif exc.code in {"QUOTA_EXCEEDED"}:
         status = 402
     elif exc.code in {"INTAKE_QUALITY", "NO_RUNTIME_ACTIONS", "PROPOSAL_NOT_READY"}:
@@ -278,6 +281,7 @@ def compose_mission(
             instruction=body.instruction,
             actor_id=_actor_id(request),
             interpretation_thread_id=body.interpretation_thread_id,
+            requested_allowed_actions=body.allowed_actions,
         )
     except MissionCompositionError as exc:
         raise _map_error(exc) from exc

@@ -35,7 +35,10 @@ from backend.services.mission_composition.deliverable_runtime_read_model import 
 from backend.services.mission_intake_quality import contains_composition_clarification
 from backend.services.ontology.algorithms import evaluate_runtime_artifact_completeness
 from backend.services.runtime_queue_dispatcher import RuntimeQueueDispatchService
-from backend.services.tools.evidence_bridge import build_tool_action_evidence_records
+from backend.services.tools.evidence_bridge import (
+    build_tool_action_evidence_records,
+    declared_materialized_artifact_reference,
+)
 from backend.services.tools.mission_input_binding import (
     dependency_keys_for_task,
     graph_node_key_for_task,
@@ -61,19 +64,8 @@ def _mirror_task_output_to_metadata(task_output: dict[str, Any]) -> dict[str, An
 def _materialized_artifact_reference(task: ExecutionTask, evidence_ids: list[str]) -> list[dict[str, str]]:
     """Attach a durable evidence-backed identity to a declared task artifact."""
 
-    metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
-    contract = metadata.get("expected_output_contract")
-    artifact_key = contract.get("artifact") if isinstance(contract, dict) else None
-    if not isinstance(artifact_key, str) or not artifact_key.strip() or not evidence_ids:
-        return []
-    evidence_id = evidence_ids[0]
-    return [
-        {
-            "artifact_id": evidence_id,
-            "artifact_key": artifact_key.strip(),
-            "evidence_id": evidence_id,
-        }
-    ]
+    reference = declared_materialized_artifact_reference(task, evidence_ids[0]) if evidence_ids else None
+    return [reference] if reference is not None else []
 
 
 def _task_action_name(task: ExecutionTask) -> str | None:
@@ -963,9 +955,13 @@ class WorkerRuntimeService:
                 siblings,
                 require_contacts=acceptance_contract.get("require_observed_contacts", True) is True,
             )
+            scope_results: list[dict[str, Any]] = []
             contract_met, contract_reasons = evaluate_mission_acceptance(
                 tasks=siblings,
                 contract=acceptance_contract,
+                session=self._session,
+                mission=mission,
+                scope_results=scope_results,
             )
             for reason in contract_reasons:
                 if reason not in acceptance_reasons:
@@ -1029,6 +1025,7 @@ class WorkerRuntimeService:
                     "reasons": acceptance_reasons,
                     "evaluated_at": datetime.now(UTC).isoformat(),
                     "task_count": len(siblings),
+                    **({"objective_results": scope_results} if "scope_requirements" in acceptance_contract else {}),
                     "algorithm_results": [runtime_algorithm.model_dump(mode="json")],
                 },
             }

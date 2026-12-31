@@ -386,7 +386,7 @@ def test_launch_task_with_mission_id_skips_mission_quota_and_starts_planned_miss
     coordinator = MagicMock()
     coordinator.queue_task.return_value = CoordinationResult(ok=True, task_id=task_id, state="queued")
     mission_repo = MagicMock()
-    mission_repo.get_for_tenant.return_value = mission
+    mission_repo.read_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.ability_runtime.QuotaEnforcementService", return_value=quota_svc),
@@ -423,7 +423,7 @@ def test_launch_task_with_mission_id_rejects_disallowed_action() -> None:
 
     quota_svc = MagicMock()
     mission_repo = MagicMock()
-    mission_repo.get_for_tenant.return_value = mission
+    mission_repo.read_for_tenant.return_value = mission
 
     with (
         patch("backend.api.routes.ability_runtime.QuotaEnforcementService", return_value=quota_svc),
@@ -436,7 +436,9 @@ def test_launch_task_with_mission_id_rejects_disallowed_action() -> None:
     assert exc_info.value.detail["code"] == "MISSION_ACTION_NOT_ALLOWED"
     assert "web.search" in exc_info.value.detail["message"]
     quota_svc.check_and_record_mission_creation.assert_not_called()
-    quota_svc.check_and_record_task_creation.assert_called_once_with(tenant_id)
+    quota_svc.check_and_record_task_creation.assert_not_called()
+    db.add.assert_not_called()
+    queue.enqueue_task.assert_not_called()
 
 
 def test_launch_task_returns_429_when_mission_quota_exceeded() -> None:

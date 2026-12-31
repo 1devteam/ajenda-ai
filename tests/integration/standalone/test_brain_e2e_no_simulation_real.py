@@ -28,7 +28,10 @@ from backend.services.quota_enforcement import QuotaEnforcementService
 from backend.services.worker_runtime_service import WorkerRuntimeService
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
 from backend.workers.task_dispatcher import TaskDispatcher
-from tests.integration.credentials._invoke_authority_helpers import approve_ability_for_direct_invoke
+from tests.integration.credentials._invoke_authority_helpers import (
+    approve_ability_for_direct_invoke,
+    seed_direct_invoke_mission,
+)
 from tests.integration.standalone.gmail_e2e_support import resolve_gmail_access_token_for_e2e
 from tests.integration.standalone.hubspot_e2e_support import resolve_hubspot_access_token
 
@@ -173,7 +176,7 @@ def test_standalone_brain_http_credential_register_write_research_upsert_no_simu
         write_task = ExecutionTask(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
-            mission_id=uuid.uuid4(),
+            mission_id=seed_direct_invoke_mission(worker_session, tenant_id=tenant_id),
             title="write contact",
             description="durable internal write",
             status="running",
@@ -213,7 +216,7 @@ def test_standalone_brain_http_credential_register_write_research_upsert_no_simu
         research_task = ExecutionTask(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
-            mission_id=uuid.uuid4(),
+            mission_id=seed_direct_invoke_mission(worker_session, tenant_id=tenant_id),
             title="web research",
             description="standalone research",
             status="running",
@@ -240,7 +243,7 @@ def test_standalone_brain_http_credential_register_write_research_upsert_no_simu
         upsert_task = ExecutionTask(
             id=uuid.uuid4(),
             tenant_id=tenant_id,
-            mission_id=uuid.uuid4(),
+            mission_id=seed_direct_invoke_mission(worker_session, tenant_id=tenant_id),
             title="internal crm upsert",
             description="no external credential",
             status="running",
@@ -442,7 +445,7 @@ def test_hubspot_plugin_live_adapter_and_api_no_simulation(
     research_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="live hubspot research",
         description="real adapter search",
         status="running",
@@ -474,7 +477,7 @@ def test_hubspot_plugin_live_adapter_and_api_no_simulation(
     upsert_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="live hubspot upsert",
         description="real adapter upsert",
         status="running",
@@ -569,7 +572,7 @@ def test_gmail_plugin_live_api_no_simulation(
     check_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="live gmail check",
         description="real gmail list",
         status="running",
@@ -609,7 +612,7 @@ def test_gmail_plugin_live_api_no_simulation(
     send_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="live gmail send",
         description="real gmail send",
         status="running",

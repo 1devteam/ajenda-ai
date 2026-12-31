@@ -81,6 +81,29 @@ def build_tool_action_evidence_records(
     return records
 
 
+def declared_materialized_artifact_reference(task: ExecutionTask, evidence_id: str) -> dict[str, str] | None:
+    """One canonical reference constructed from the server task declaration.
+
+    Artifact type is a schema; the scope and graph node identify the particular
+    requested result. Handler output cannot supply or override that identity.
+    """
+    metadata = task.metadata_json if isinstance(task.metadata_json, dict) else {}
+    contract = metadata.get("expected_output_contract")
+    if not isinstance(contract, dict):
+        return None
+    artifact = contract.get("artifact")
+    if not isinstance(artifact, str) or not artifact.strip() or not evidence_id:
+        return None
+    reference = {"artifact_id": evidence_id, "artifact_key": artifact.strip(), "evidence_id": evidence_id}
+    scope = contract.get("objective_scope_id")
+    if scope is not None:
+        node = graph_node_key_for_task(task)
+        if not isinstance(scope, str) or not scope or not node or not node.startswith(scope + ":"):
+            raise CanonicalToolEvidenceError("declared artifact scope and graph node disagree")
+        reference.update({"objective_scope_id": scope, "graph_node_key": node})
+    return reference
+
+
 def require_canonical_tool_action_evidence(
     *,
     session: Session,
@@ -170,6 +193,14 @@ def require_canonical_tool_action_evidence(
         evidence_record_id=record.id,
         reference_version=reference_version,
     )
+    # Worker completion appends the materialized artifact reference to the
+    # first bridge row. Replay that exact producer operation, including its
+    # task projection, instead of rejecting genuine completed artifacts.
+    reference = declared_materialized_artifact_reference(task, str(record.id)) if evidence_index == 0 else None
+    if reference is not None:
+        if task.metadata_json.get("materialized_artifacts") != [reference]:
+            raise CanonicalToolEvidenceError("materialized artifact reference disagrees with canonical task")
+        expected.artifact_references = [*expected.artifact_references, reference]
     _require_exact_bridge_projection(record=record, expected=expected)
 
     task_records = session.scalars(select(EvidenceRecord).where(EvidenceRecord.execution_task_id == task.id)).all()

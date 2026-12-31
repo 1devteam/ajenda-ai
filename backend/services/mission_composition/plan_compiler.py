@@ -641,6 +641,10 @@ def compile_task_graph_preview(
             )
         )
         output_contract: dict[str, Any] = {"artifact": step.output_contract}
+        if step.objective_scope_id is not None:
+            if not step.step_key.startswith(step.objective_scope_id + ":"):
+                raise ValueError("objective scope and graph node disagree")
+            output_contract["objective_scope_id"] = step.objective_scope_id
         nodes.append(
             {
                 "node_key": step.step_key,
@@ -736,3 +740,36 @@ def compile_plan_payload(
             "Draft-only missions must not include gtm.email_send.",
         ],
     }
+
+
+def scope_planned_steps(scope_id: str, steps: list[PlannedStepPreview]) -> list[PlannedStepPreview]:
+    """Carry scope-qualified identity through existing plan dependency bindings.
+
+    Artifact type stays unchanged: a scoped identity is not a new handler
+    output schema. Runtime materialization/acceptance must bind that identity
+    before combining multiple independent scopes into an executable graph.
+    """
+    keys = {step.step_key: f"{scope_id}:{step.step_key}" for step in steps}
+    if len(keys) != len(steps):
+        raise ValueError("local plan contains duplicate identities")
+    result = []
+    for step in steps:
+        bindings = []
+        for binding in step.input_bindings:
+            source = binding.get("from_step")
+            target = binding.get("to_step")
+            if source not in keys or target not in keys:
+                raise ValueError("scope plan binding references another scope")
+            bindings.append({**binding, "from_step": keys[source], "to_step": keys[target]})
+        result.append(
+            PlannedStepPreview.model_validate(
+                {
+                    **step.model_dump(mode="json"),
+                    "step_key": keys[step.step_key],
+                    "objective_scope_id": scope_id,
+                    "depends_on": [keys[dep] for dep in step.depends_on],
+                    "input_bindings": bindings,
+                }
+            )
+        )
+    return result

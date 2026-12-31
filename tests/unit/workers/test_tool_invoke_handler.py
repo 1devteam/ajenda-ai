@@ -5,10 +5,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import JSON, MetaData, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from backend.domain.execution_task import ExecutionTask
+from backend.domain.mission import Mission
 from backend.domain.provider_runtime_credential import ProviderRuntimeCredential
 from backend.services.abilities.catalog import ABILITY_MANIFESTS_BY_ACTION
 from backend.services.abilities.runtime_governance import AbilityAuthorizationV1, manifest_fingerprint
@@ -19,6 +20,11 @@ from backend.workers.handlers.tool_invoke import tool_invoke_handler
 
 
 class SessionStub:
+    def scalar(self, statement):
+        from tests.unit.tools.test_tool_runtime_authority import _Session
+
+        return _Session().scalar(statement)
+
     def close(self) -> None:
         return None
 
@@ -193,6 +199,9 @@ def test_tool_invoke_handler_uses_live_sqlalchemy_credential_repository(
 
     engine = create_engine("sqlite+pysqlite:///:memory:", future=True)
     ProviderRuntimeCredential.__table__.create(engine)
+    mission_table = Mission.__table__.to_metadata(MetaData())
+    mission_table.c.metadata_json.type = JSON()
+    mission_table.create(engine)
     local_session_factory = sessionmaker(
         bind=engine,
         autoflush=False,
@@ -232,6 +241,12 @@ def test_tool_invoke_handler_uses_live_sqlalchemy_credential_repository(
             },
         },
     )
+
+    with local_session_factory() as session:
+        session.add(
+            Mission(id=task.mission_id, tenant_id=tenant_id, objective="Credential adapter test", status="running")
+        )
+        session.commit()
 
     manifest = ABILITY_MANIFESTS_BY_ACTION["provider.external_read"]
     assert manifest.approval_required is True

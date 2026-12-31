@@ -464,3 +464,22 @@ def test_canonical_reference_keeps_relational_scope_check() -> None:
     lease.tenant_id = "other-tenant"
     with pytest.raises(CanonicalToolEvidenceError, match="runtime scope disagrees"):
         _validate_canonical(record, session)
+
+
+def test_declared_artifact_is_replayed_from_existing_runtime_contract():
+    from backend.services.tools.evidence_bridge import declared_materialized_artifact_reference
+
+    task, _, _, record, session = _canonical_fixture()
+    task.metadata_json["expected_output_contract"] = {"artifact": "crm_records"}
+    reference = declared_materialized_artifact_reference(task, str(record.id))
+    task.metadata_json["materialized_artifacts"] = [reference]
+    record.artifact_references = [*record.artifact_references, reference]
+    _validate_canonical(record, session)
+    original = list(record.artifact_references)
+    record.artifact_references = [*original[:-1], {**reference, "evidence_id": str(uuid.uuid4())}]
+    with pytest.raises(CanonicalToolEvidenceError):
+        _validate_canonical(record, session)
+    record.artifact_references = original
+    task.metadata_json["materialized_artifacts"] = [{**reference, "artifact_key": "forged"}]
+    with pytest.raises(CanonicalToolEvidenceError):
+        _validate_canonical(record, session)

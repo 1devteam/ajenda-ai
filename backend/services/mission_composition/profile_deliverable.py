@@ -56,11 +56,42 @@ def assemble_profile_deliverable(
         if str(evidence.tenant_id) != tenant_id or evidence.mission_id != mission.id:
             raise ValueError("profile deliverable evidence ownership mismatch")
 
-    artifacts = {
-        artifact.artifact_key: artifact.payload
+    profile_artifacts = [
+        artifact
         for artifact in collect_materialized_artifacts(list(tasks))
         if artifact.artifact_key == "business_profile_facts"
-    }
+    ]
+    scoped_artifacts = [a for a in profile_artifacts if a.objective_scope_id is not None]
+    scoped_complete = None
+    if scoped_artifacts:
+        if len(profile_artifacts) != 1:
+            raise ValueError("multiple profile objectives require scoped runtime evidence")
+        artifact = scoped_artifacts[0]
+        scoped_tasks = [
+            task
+            for task in tasks
+            if (task.metadata_json or {}).get("expected_output_contract", {}).get("objective_scope_id")
+            == artifact.objective_scope_id
+        ]
+        acceptance = (mission.metadata_json or {}).get("acceptance", {})
+        matches = [
+            outcome
+            for outcome in acceptance.get("objective_results", [])
+            if outcome.get("scope_id") == artifact.objective_scope_id
+            and outcome.get("artifact_key") == artifact.artifact_key
+            and outcome.get("status") == "verified"
+        ]
+        task_ids = {str(task.id) for task in scoped_tasks}
+        scoped_evidence = [e for e in evidence_records if str(e.execution_task_id) in task_ids]
+        scoped_complete = (
+            len(matches) == 1
+            and len(scoped_tasks) == 1
+            and matches[0].get("task_id") in task_ids
+            and matches[0].get("evidence_id") in {str(e.id) for e in scoped_evidence}
+        )
+        tasks = scoped_tasks
+        evidence_records = scoped_evidence
+    artifacts = {artifact.artifact_key: artifact.payload for artifact in profile_artifacts}
     payload = artifacts.get("business_profile_facts")
     if not isinstance(payload, dict):
         raise ValueError("business profile deliverable artifact is absent")
@@ -76,7 +107,19 @@ def assemble_profile_deliverable(
         raise ValueError("business profile deliverable profile_id is invalid") from exc
 
     status_counts = Counter(str(task.status) for task in tasks)
-    complete = bool(tasks) and all(str(task.status) == "completed" for task in tasks)
+    complete = (
+        scoped_complete
+        if scoped_complete is not None
+        else bool(tasks) and all(str(task.status) == "completed" for task in tasks)
+    )
+    if scoped_complete is None:
+        # Existing missions without an acceptance envelope retain their legacy
+        # projection. For a verified profile mission, a completed handler alone
+        # does not authorize the report to label the result complete.
+        acceptance = (mission.metadata_json or {}).get("acceptance", {})
+        if "status" in acceptance:
+            complete = complete and acceptance["status"] == "met"
+
     return ProfileDeliverableRead(
         mission_id=mission.id,
         objective=mission.objective,

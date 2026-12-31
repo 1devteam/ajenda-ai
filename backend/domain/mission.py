@@ -63,6 +63,7 @@ def build_mission_intake_metadata(
     allowed_tools: list[str],
     allow_legacy_v1: bool = False,
     objective_interpretation: dict[str, Any] | None = None,
+    requested_allowed_actions: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the durable metadata envelope for mission intake v1.
 
@@ -85,6 +86,8 @@ def build_mission_intake_metadata(
         "allowed_tools": allowed_tools,
         "allow_legacy_v1": allow_legacy_v1,
     }
+    if requested_allowed_actions is not None:
+        intake["requested_allowed_actions"] = list(requested_allowed_actions)
     if objective_interpretation is not None:
         # Informational snapshot only. Structured constraints and explicit
         # allowlists remain the source of authority for this intake.

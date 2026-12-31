@@ -13,6 +13,7 @@ from backend.main import create_app
 from backend.services.credentials.secret_protector import RuntimeCredentialSecretProtector
 from backend.services.network_egress import NetworkEgressResponse, VettedNetworkDestination
 from backend.workers.handlers.tool_invoke import tool_invoke_handler
+from tests.integration.credentials._invoke_authority_helpers import seed_direct_invoke_mission
 from tests.integration.credentials.credential_e2e_support import auth_headers, provision_operational_tenant
 
 from ._invoke_authority_helpers import approve_ability_for_direct_invoke
@@ -159,7 +160,7 @@ def test_crm_research_and_upsert_happy_path_via_adapter_contract(
     research_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="crm research",
         description="crm research",
         status="running",
@@ -188,7 +189,7 @@ def test_crm_research_and_upsert_happy_path_via_adapter_contract(
     upsert_task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="crm upsert",
         description="crm upsert",
         status="running",
@@ -250,7 +251,7 @@ def test_crm_research_falls_back_when_adapter_returns_error(
     task = ExecutionTask(
         id=uuid.uuid4(),
         tenant_id=tenant_id,
-        mission_id=uuid.uuid4(),
+        mission_id=seed_direct_invoke_mission(pg_session, tenant_id=tenant_id),
         title="crm research",
         description="crm research",
         status="running",
